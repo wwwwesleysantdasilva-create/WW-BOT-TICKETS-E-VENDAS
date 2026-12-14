@@ -1,14 +1,14 @@
 const { env } = require('../config/env');
 
 const theme = {
-  // Edite apenas os codigos hexadecimais abaixo para trocar toda a paleta do bot
+  // Null = sem faixa lateral | Hexadecimal = ativa a barra lateral colorida
   colors: {
-    primary: 0xd4af37,   // Dourado
+    primary: null,       // Sem faixa lateral por padrao
     dark: 0x111214,      // Preto fosco
-    success: 0x2ecc71,   // Verde aprovacao
-    warning: 0xf39c12,   // Amarelo alerta
-    danger: 0xe74c3c,    // Vermelho erro / MED / risco
-    neutral: 0x2b2d31,   // Cinza neutro
+    success: 0x2ecc71,   // Verde: pagamento aprovado, entrega concluida, ticket atendido
+    warning: 0xf39c12,   // Amarelo: avisos moderados, estoque baixo, aguardando cliente
+    danger: 0xe74c3c,    // Vermelho: severo (MED, blacklist, risco alto, estoque zerado, erros)
+    neutral: null,       // Sem faixa lateral
   },
 
   brand: {
