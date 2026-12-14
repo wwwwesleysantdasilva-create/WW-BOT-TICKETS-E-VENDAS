@@ -16,6 +16,7 @@ const QRCode = require('qrcode');
 const { getDb, getSetting, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
 const theme = require('../ui/theme');
 const { createContainer, buildV2Payload, buildV2UpdatePayload, buildStatusPayload } = require('../ui/containerHelper');
+const { translateError } = require('../utils/errorTranslator');
 const salesService = require('./salesService');
 const dataCross = require('./dataCross');
 const { logEvent } = require('./auditService');
@@ -26,6 +27,11 @@ const scheduledCartClosures = new Map();
 function getCustomerSlug(user) {
   const raw = user?.username || user?.tag || 'cliente';
   return raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 22) || 'cliente';
+}
+
+function formatInlineCode(raw) {
+  const clean = String(raw || '').replace(/`/g, '').trim();
+  return clean ? `\`${clean}\`` : '`Codigo indisponivel`';
 }
 
 // -------------------- PAINEL PUBLICO DE PRODUTO --------------------
@@ -225,8 +231,8 @@ async function buildPixPaymentPayload(order) {
   ];
 
   const copyPasteSection = [
-    '**Pix Copia e Cola:**',
-    `\`\`\`\n${order.pix_copy_paste}\n\`\`\``,
+    '**Pix Copia e Cola (toque no codigo para copiar):**',
+    formatInlineCode(order.pix_copy_paste),
     'Apos o pagamento, a confirmacao e a entrega acontecem automaticamente em poucos segundos.',
   ].join('\n');
 
@@ -496,7 +502,7 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
       buildStatusPayload({
         type: 'danger',
         title: 'Erro ao Gerar Pix',
-        message: `Nao foi possivel gerar a cobranca Pix: \`${err.message}\``,
+        message: `Nao foi possivel gerar a cobranca Pix: \`${translateError(err)}\``,
         ephemeral: true,
       })
     );
@@ -525,7 +531,7 @@ async function handleCartInteraction(interaction) {
       await interaction.update(buildV2UpdatePayload(buildCartContainer(updated)));
     } catch (err) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: 'Erro', message: err.message, ephemeral: true })
+        buildStatusPayload({ type: 'danger', title: 'Erro', message: translateError(err), ephemeral: true })
       );
     }
     return true;
@@ -606,7 +612,8 @@ async function handleCartInteraction(interaction) {
         buildStatusPayload({
           type: 'neutral',
           title: 'Pix Copia e Cola',
-          message: `\`\`\`\n${order.pix_copy_paste || 'Codigo indisponivel'}\n\`\`\``,
+          message: formatInlineCode(order.pix_copy_paste),
+          footer: 'Toque no codigo acima para copiar.',
           ephemeral: true,
         })
       );
@@ -678,7 +685,7 @@ async function handleCartInteraction(interaction) {
         );
       } catch (err) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: 'Erro', message: err.message, ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: 'Erro', message: translateError(err), ephemeral: true })
         );
       }
       return true;
@@ -704,7 +711,7 @@ async function handleCartInteraction(interaction) {
         );
       } catch (err) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: 'Cupom Invalido', message: err.message, ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: 'Cupom Invalido', message: translateError(err), ephemeral: true })
         );
       }
       return true;
