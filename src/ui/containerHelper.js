@@ -5,6 +5,7 @@ const {
   SeparatorSpacingSize,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
+  FileBuilder,
   MessageFlags,
 } = require('discord.js');
 const theme = require('./theme');
@@ -74,14 +75,46 @@ function createContainer({
   return container;
 }
 
+function buildFileComponents(list, files = []) {
+  if (!Array.isArray(files) || files.length === 0) return [];
+
+  const serialized = JSON.stringify(
+    list.map((c) => (c && typeof c.toJSON === 'function' ? c.toJSON() : c))
+  );
+
+  const fileComponents = [];
+
+  for (const file of files) {
+    const fileName =
+      file?.name || (typeof file === 'string' ? file.split(/[\\/]/).pop() : null);
+    if (!fileName) continue;
+
+    // Evita duplicar arquivos ja exibidos em MediaGallery (ex.: QR Code Pix)
+    if (serialized.includes(`attachment://${fileName}`)) continue;
+
+    const url = `attachment://${fileName}`;
+    if (typeof FileBuilder === 'function') {
+      fileComponents.push(new FileBuilder().setURL(url));
+    } else {
+      fileComponents.push({
+        type: 13,
+        file: { url },
+      });
+    }
+  }
+
+  return fileComponents;
+}
+
 function buildV2Payload(containers, { ephemeral = false, files = [] } = {}) {
-  const list = Array.isArray(containers) ? containers : [containers];
+  const list = Array.isArray(containers) ? [...containers] : [containers];
+  const fileComponents = buildFileComponents(list, files);
   const flags = ephemeral
     ? MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral
     : MessageFlags.IsComponentsV2;
 
   const payload = {
-    components: list,
+    components: [...list, ...fileComponents],
     flags,
   };
 
@@ -93,9 +126,10 @@ function buildV2Payload(containers, { ephemeral = false, files = [] } = {}) {
 }
 
 function buildV2UpdatePayload(containers, { files = [] } = {}) {
-  const list = Array.isArray(containers) ? containers : [containers];
+  const list = Array.isArray(containers) ? [...containers] : [containers];
+  const fileComponents = buildFileComponents(list, files);
   const payload = {
-    components: list,
+    components: [...list, ...fileComponents],
   };
   if (files && files.length > 0) {
     payload.files = files;
