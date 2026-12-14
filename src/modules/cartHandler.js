@@ -69,7 +69,7 @@ function buildProductPanelContainer(product) {
   }
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: product.name,
     sections: [product.description, `**Opcoes Disponiveis:**\n${varsLines}`],
     imageUrl: product.banner_url || null,
@@ -96,19 +96,31 @@ async function publishProductPanel(client, productId, channelId) {
   return msg;
 }
 
-async function refreshProductPanel(client, productId) {
+async function refreshProductPanel(client, productId, { strict = false } = {}) {
   try {
     const product = salesService.getProductWithVariations(productId);
-    if (!product || !product.panel_channel_id || !product.panel_message_id) return;
+    if (!product || !product.panel_channel_id || !product.panel_message_id) {
+      if (strict) throw new Error('Este produto ainda nao possui uma vitrine publicada. Clique em Publicar Painel primeiro.');
+      return null;
+    }
     const channel = await client.channels.fetch(product.panel_channel_id).catch(() => null);
-    if (!channel || !channel.isTextBased()) return;
+    if (!channel || !channel.isTextBased()) {
+      if (strict) throw new Error('O canal onde a vitrine estava publicada nao foi encontrado.');
+      return null;
+    }
     const msg = await channel.messages.fetch(product.panel_message_id).catch(() => null);
-    if (!msg) return;
+    if (!msg) {
+      if (strict) throw new Error('A mensagem da vitrine foi apagada no Discord. Clique em Publicar Painel para reenviar.');
+      return null;
+    }
 
     const container = buildProductPanelContainer(product);
     await msg.edit(buildV2Payload(container));
+    return { channelId: product.panel_channel_id, messageId: product.panel_message_id };
   } catch (err) {
+    if (strict) throw err;
     console.warn(`[PANEL] Nao foi possivel atualizar painel do produto ${productId}:`, err.message);
+    return null;
   }
 }
 
@@ -186,7 +198,7 @@ function buildCartContainer(order) {
   actionRows.push(new ActionRowBuilder().addComponents(buttons));
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Carrinho de Compra',
     sections: [infoLines.join('\n')],
     actionRows,
@@ -230,7 +242,7 @@ async function buildPixPaymentPayload(order) {
   );
 
   const container = createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Pagamento Pix Gerado',
     sections: [infoLines.join('\n'), copyPasteSection],
     imageUrl: `attachment://${fileName}`,
@@ -383,7 +395,7 @@ async function openCartChannel(interaction, productId, variationId) {
 
   return interaction.editReply(
     buildStatusPayload({
-      type: 'success',
+      type: 'neutral',
       title: 'Carrinho Criado',
       message: `Seu carrinho privado foi aberto em <#${thread.id}>.\n**Pedido:** \`${order.order_id}\``,
       ephemeral: true,
@@ -473,7 +485,7 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
 
     await interaction.editReply(
       buildStatusPayload({
-        type: 'success',
+        type: 'neutral',
         title: 'Pix Gerado',
         message: 'QR Code e codigo Copia e Cola atualizados no carrinho acima.',
         ephemeral: true,
@@ -494,20 +506,17 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
 async function handleCartInteraction(interaction) {
   const customId = interaction.customId || '';
 
-  // 1. Abertura via botao (produto com 1 variacao)
   if (interaction.isButton() && customId.startsWith('buy_open:')) {
     const [, productId, variationId] = customId.split(':');
     return openCartChannel(interaction, Number(productId), Number(variationId));
   }
 
-  // 2. Abertura via select menu (produto com multiplas variacoes)
   if (interaction.isStringSelectMenu() && customId.startsWith('buy_select:')) {
     const [, productId] = customId.split(':');
     const variationId = Number(interaction.values[0]);
     return openCartChannel(interaction, Number(productId), variationId);
   }
 
-  // 3. Alterar variacao no carrinho
   if (interaction.isStringSelectMenu() && customId.startsWith('cart_change_var:')) {
     const [, orderId] = customId.split(':');
     const variationId = Number(interaction.values[0]);
@@ -522,7 +531,6 @@ async function handleCartInteraction(interaction) {
     return true;
   }
 
-  // 4. Botoes do carrinho
   if (interaction.isButton() && customId.startsWith('cart_')) {
     const [action, orderId] = customId.split(':');
     const order = salesService.getOrderById(orderId);
@@ -596,7 +604,7 @@ async function handleCartInteraction(interaction) {
     if (action === 'cart_copy_pix') {
       await interaction.reply(
         buildStatusPayload({
-          type: 'primary',
+          type: 'neutral',
           title: 'Pix Copia e Cola',
           message: `\`\`\`\n${order.pix_copy_paste || 'Codigo indisponivel'}\n\`\`\``,
           ephemeral: true,
@@ -648,7 +656,6 @@ async function handleCartInteraction(interaction) {
     }
   }
 
-  // 5. Modals do carrinho
   if (interaction.isModalSubmit() && customId.startsWith('cart_modal_')) {
     const [action, orderId] = customId.split(':');
 
