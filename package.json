@@ -1,0 +1,21 @@
+{
+  "name": "discord-sales-bot-v2",
+  "version": "1.0.0",
+  "description": "Bot de vendas Discord com Multi-Gateway Pix, Estoque Misto, Tickets HTML, Cruzamento de Dados e Defesa de MED",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy": "node src/deploy-commands.js"
+  },
+  "dependencies": {
+    "axios": "^1.7.9",
+    "better-sqlite3": "^11.8.1",
+    "discord.js": "^14.19.3",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4"
+  }
+}

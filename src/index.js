@@ -1,0 +1,187 @@
+const fs = require('fs');
+const path = require('path');
+const {
+  Client,
+  Collection,
+  GatewayIntentBits,
+  Partials,
+  Events,
+  MessageFlags,
+} = require('discord.js');
+
+const { validateEnv, ensureStorageDirectories, env } = require('./config/env');
+const { initDatabase, closeDatabase } = require('./database/db');
+const { deploySlashCommands } = require('./deploy-commands');
+const { startWebhookServer, stopWebhookServer } = require('./server/webhookServer');
+const { startPaymentPoller, stopPaymentPoller } = require('./jobs/paymentPoller');
+const { startTicketInactivityJob, stopTicketInactivityJob } = require('./jobs/ticketInactivity');
+const { startAutoBackupJob, stopAutoBackupJob } = require('./jobs/autoBackup');
+const { buildV2Payload, buildStatusPayload } = require('./ui/containerHelper');
+const { ensureStaff } = require('./utils/permissions');
+const dataCross = require('./modules/dataCross');
+const salesService = require('./modules/salesService');
+const cartHandler = require('./modules/cartHandler');
+const ticketService = require('./modules/ticketService');
+const medDefense = require('./modules/medDefense');
+const { handlePanelInteraction } = require('./handlers/panelHandler');
+
+validateEnv();
+ensureStorageDirectories();
+initDatabase();
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.DirectMessages,
+  ],
+  partials: [Partials.Channel, Partials.Message, Partials.User],
+});
+
+client.commands = new Collection();
+const commandsDir = path.join(__dirname, 'commands');
+for (const file of fs.readdirSync(commandsDir).filter((f) => f.endsWith('.js'))) {
+  const cmd = require(path.join(commandsDir, file));
+  if (cmd?.data?.name && typeof cmd.execute === 'function') {
+    client.commands.set(cmd.data.name, cmd);
+  }
+}
+
+async function handleQuickDossierButtons(interaction) {
+  if (!interaction.isButton()) return false;
+  const customId = interaction.customId || '';
+
+  if (customId.startsWith('med_quick:')) {
+    if (!(await ensureStaff(interaction))) return true;
+    const orderId = customId.split(':')[1];
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      const res = await medDefense.generateMedDefensePackage({
+        client: interaction.client,
+        orderQuery: orderId,
+        actorId: interaction.user.id,
+        autoBlacklist: true,
+      });
+      await interaction.editReply(buildV2Payload(res.summaryContainer, { ephemeral: true, files: res.attachments }));
+    } catch (err) {
+      await interaction.editReply(buildStatusPayload({ type: 'danger', title: 'Erro MED', message: err.message, ephemeral: true }));
+    }
+    return true;
+  }
+
+  if (customId.startsWith('bl_quick_add:')) {
+    if (!(await ensureStaff(interaction))) return true;
+    const targetId = customId.split(':')[1];
+    dataCross.addToBlacklist({
+      type: 'DISCORD_ID',
+      value: targetId,
+      reason: 'Bloqueio rapido via /dossie',
+      addedBy: interaction.user.id,
+    });
+    const dossier = dataCross.buildDossierData(targetId);
+    await interaction.update({ components: [dataCross.formatDossierContainer(dossier)] });
+    return true;
+  }
+
+  if (customId.startsWith('bl_quick_remove:')) {
+    if (!(await ensureStaff(interaction))) return true;
+    const targetId = customId.split(':')[1];
+    dataCross.removeFromBlacklist({ type: 'DISCORD_ID', value: targetId, actorId: interaction.user.id });
+    const dossier = dataCross.buildDossierData(targetId);
+    await interaction.update({ components: [dataCross.formatDossierContainer(dossier)] });
+    return true;
+  }
+
+  return false;
+}
+
+client.once(Events.ClientReady, async (readyClient) => {
+  console.log(`[BOT] Online como ${readyClient.user.tag} (${readyClient.user.id})`);
+
+  try {
+    await deploySlashCommands();
+  } catch (err) {
+    console.error('[DEPLOY] Aviso ao registrar comandos na inicializacao:', err.message);
+  }
+
+  startWebhookServer({
+    client: readyClient,
+    onPaymentConfirmed: async (paymentInfo, source) => {
+      await salesService.processConfirmedPayment(readyClient, paymentInfo, source, async (deliveredOrder) => {
+        await cartHandler.refreshProductPanel(readyClient, deliveredOrder.product_id);
+        cartHandler.scheduleCartAutoClose(readyClient, deliveredOrder.order_id);
+      });
+    },
+  });
+
+  startPaymentPoller(readyClient, 20000);
+  startTicketInactivityJob(readyClient, 15 * 60 * 1000);
+  startAutoBackupJob(6 * 60 * 60 * 1000);
+});
+
+client.on(Events.MessageCreate, (message) => {
+  if (!message.guild || message.author?.bot) return;
+  ticketService.recordTicketMessageActivity(message.channelId);
+});
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  try {
+    if (interaction.user) {
+      dataCross.upsertDiscordUser(interaction.user, interaction.member || null);
+    }
+
+    if (interaction.isChatInputCommand()) {
+      const cmd = client.commands.get(interaction.commandName);
+      if (!cmd) return;
+      await cmd.execute(interaction);
+      return;
+    }
+
+    if (await handlePanelInteraction(interaction)) return;
+    if (await cartHandler.handleCartInteraction(interaction)) return;
+    if (await ticketService.handleTicketInteraction(interaction)) return;
+    if (await handleQuickDossierButtons(interaction)) return;
+  } catch (err) {
+    console.error('[INTERACTION] Erro nao tratado:', err);
+    const errorPayload = buildStatusPayload({
+      type: 'danger',
+      title: 'Erro Interno',
+      message: `Ocorreu um erro ao processar sua solicitacao: \`${err.message || 'Erro desconhecido'}\``,
+      ephemeral: true,
+    });
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(errorPayload).catch(() => {});
+    } else {
+      await interaction.reply(errorPayload).catch(() => {});
+    }
+  }
+});
+
+// Protecao global contra quedas
+process.on('unhandledRejection', (reason) => {
+  console.error('[PROCESS] unhandledRejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[PROCESS] uncaughtException:', err);
+});
+
+async function gracefulShutdown(signal) {
+  console.log(`[SHUTDOWN] Recebido ${signal}. Encerrando servicos...`);
+  stopPaymentPoller();
+  stopTicketInactivityJob();
+  stopAutoBackupJob();
+  await stopWebhookServer();
+  try {
+    client.destroy();
+  } catch {}
+  closeDatabase();
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+client.login(env.discordToken);

@@ -1,0 +1,666 @@
+const path = require('path');
+const {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  ChannelType,
+  PermissionFlagsBits,
+  AttachmentBuilder,
+  MessageFlags,
+} = require('discord.js');
+const { getDb, getSetting, getSettingJson, setSetting } = require('../database/db');
+const { generateId } = require('../utils/crypto');
+const theme = require('../ui/theme');
+const { createContainer, buildV2Payload, buildV2UpdatePayload, buildStatusPayload } = require('../ui/containerHelper');
+const { isStaff, ensureStaff } = require('../utils/permissions');
+const dataCross = require('./dataCross');
+const { logEvent } = require('./auditService');
+const { generateChannelTranscript } = require('../utils/transcriptGenerator');
+
+function getTicketCategories() {
+  return getSettingJson('ticket_categories', [
+    { key: 'suporte', label: 'Suporte Tecnico', description: 'Ajuda com produtos adquiridos e configuracao.' },
+    { key: 'pre_venda', label: 'Duvidas Pre-Venda', description: 'Informacoes antes de realizar sua compra.' },
+    { key: 'financeiro', label: 'Financeiro / MED', description: 'Pagamentos, comprovantes e questoes financeiras.' },
+    { key: 'parcerias', label: 'Parcerias', description: 'Propostas comerciais e divulgacao.' },
+  ]);
+}
+
+function buildTicketPanelContainer() {
+  const storeName = getSetting('store_name', 'Central de Vendas');
+  const categories = getTicketCategories();
+
+  const catLines = categories
+    .map((c) => `- **${c.label}** — ${c.description || 'Atendimento especializado.'}`)
+    .join('\n');
+
+  const select = new StringSelectMenuBuilder()
+    .setCustomId('ticket_open_select')
+    .setPlaceholder('Selecione a categoria do seu atendimento')
+    .addOptions(
+      categories.slice(0, 25).map((c) =>
+        new StringSelectMenuOptionBuilder()
+          .setLabel(theme.truncate(c.label, 95))
+          .setDescription(theme.truncate(c.description || 'Abrir atendimento', 95))
+          .setValue(c.key)
+      )
+    );
+
+  return createContainer({
+    color: theme.colors.primary,
+    title: `Central de Atendimento — ${storeName}`,
+    sections: [
+      'Selecione abaixo a categoria correspondente ao seu assunto para abrir um canal privado com a equipe.',
+      `**Categorias Disponiveis:**\n${catLines}`,
+    ],
+    actionRows: [new ActionRowBuilder().addComponents(select)],
+    footer: 'Todos os atendimentos sao registrados e possuem transcript automatico.',
+  });
+}
+
+async function publishTicketPanel(client, channelId) {
+  const channel = await client.channels.fetch(channelId);
+  if (!channel || !channel.isTextBased()) throw new Error('Canal invalido para painel de tickets.');
+
+  const msg = await channel.send(buildV2Payload(buildTicketPanelContainer()));
+  setSetting('ticket_panel_channel_id', channelId);
+  setSetting('ticket_panel_message_id', msg.id);
+  return msg;
+}
+
+function buildTicketControlContainer(ticket, dossierSummary) {
+  const statusLabels = {
+    OPEN: 'ABERTO (Aguardando Staff)',
+    CLAIMED: 'EM ATENDIMENTO',
+    WAITING_STAFF: 'AGUARDANDO STAFF',
+    WAITING_CUSTOMER: 'AGUARDANDO CLIENTE',
+    CLOSED: 'FECHADO',
+  };
+
+  const infoLines = [
+    `**Ticket:** \`${ticket.ticket_id}\``,
+    `**Categoria:** **${ticket.category_label}**`,
+    `**Cliente:** <@${ticket.discord_id}> (\`${ticket.discord_id}\`)`,
+    `**Status:** \`${statusLabels[ticket.status] || ticket.status}\``,
+    `**Atendente:** ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : '`Nenhum (Aguardando Claim)`'}`,
+  ];
+
+  const row1 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`ticket_claim:${ticket.ticket_id}`)
+      .setLabel(ticket.claimed_by ? 'Ticket Assumido' : 'Assumir Ticket')
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(Boolean(ticket.claimed_by)),
+    new ButtonBuilder()
+      .setCustomId(`ticket_notify:${ticket.ticket_id}`)
+      .setLabel('Notificar Cliente (DM)')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`ticket_members:${ticket.ticket_id}`)
+      .setLabel('Gerenciar Membros')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`ticket_close:${ticket.ticket_id}`)
+      .setLabel('Fechar Ticket')
+      .setStyle(ButtonStyle.Danger)
+  );
+
+  const statusSelect = new StringSelectMenuBuilder()
+    .setCustomId(`ticket_status:${ticket.ticket_id}`)
+    .setPlaceholder('Alterar status / renomear canal (Staff)')
+    .addOptions(
+      new StringSelectMenuOptionBuilder().setLabel('Aguardando Staff').setValue('WAITING_STAFF'),
+      new StringSelectMenuOptionBuilder().setLabel('Em Atendimento').setValue('CLAIMED'),
+      new StringSelectMenuOptionBuilder().setLabel('Aguardando Cliente').setValue('WAITING_CUSTOMER')
+    );
+
+  const row2 = new ActionRowBuilder().addComponents(statusSelect);
+
+  return createContainer({
+    color: theme.colors.primary,
+    title: `Atendimento #${ticket.ticket_id}`,
+    sections: [infoLines.join('\n'), dossierSummary],
+    actionRows: [row1, row2],
+    footer: `Aberto em ${theme.formatDateBR(ticket.created_at)}`,
+  });
+}
+
+async function openTicket(interaction, categoryKey) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const db = getDb();
+  const categories = getTicketCategories();
+  const category = categories.find((c) => c.key === categoryKey);
+  if (!category) {
+    return interaction.editReply(
+      buildStatusPayload({ type: 'danger', title: 'Categoria Invalida', message: 'Categoria nao encontrada.', ephemeral: true })
+    );
+  }
+
+  const user = interaction.user;
+  dataCross.upsertDiscordUser(user, interaction.member);
+
+  const existing = db
+    .prepare("SELECT * FROM tickets WHERE discord_id = ? AND category_key = ? AND status != 'CLOSED' LIMIT 1")
+    .get(user.id, categoryKey);
+
+  if (existing && existing.channel_id) {
+    const ch = await interaction.guild.channels.fetch(existing.channel_id).catch(() => null);
+    if (ch) {
+      return interaction.editReply(
+        buildStatusPayload({
+          type: 'warning',
+          title: 'Ticket Ja Aberto',
+          message: `Voce ja possui um ticket aberto nesta categoria: <#${ch.id}> (\`${existing.ticket_id}\`).`,
+          ephemeral: true,
+        })
+      );
+    }
+    db.prepare("UPDATE tickets SET status = 'CLOSED', closed_at = datetime('now') WHERE ticket_id = ?").run(existing.ticket_id);
+  }
+
+  const ticketCategoryId = getSetting('ticket_category_id', '') || null;
+  const staffRoleIds = getSettingJson('staff_role_ids', []);
+  const adminRoleIds = getSettingJson('admin_role_ids', []);
+
+  const overwrites = [
+    { id: interaction.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
+    {
+      id: user.id,
+      allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ReadMessageHistory],
+    },
+    {
+      id: interaction.client.user.id,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ManageChannels,
+        PermissionFlagsBits.AttachFiles,
+        PermissionFlagsBits.ReadMessageHistory,
+      ],
+    },
+  ];
+
+  for (const roleId of new Set([...staffRoleIds, ...adminRoleIds])) {
+    overwrites.push({
+      id: roleId,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.AttachFiles,
+        PermissionFlagsBits.ReadMessageHistory,
+      ],
+    });
+  }
+
+  const ticketId = generateId('TKT');
+  const safeSlug = user.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'user';
+  const channel = await interaction.guild.channels.create({
+    name: `aguardando-${safeSlug}`,
+    type: ChannelType.GuildText,
+    parent: ticketCategoryId || undefined,
+    permissionOverwrites: overwrites,
+    topic: `Ticket ${ticketId} | Categoria: ${category.label} | Usuario: ${user.id}`,
+  });
+
+  db.prepare(
+    `INSERT INTO tickets (ticket_id, channel_id, discord_id, category_key, category_label, status)
+     VALUES (?, ?, ?, ?, ?, 'OPEN')`
+  ).run(ticketId, channel.id, user.id, category.key, category.label);
+
+  const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+  const dossier = dataCross.buildDossierData(user.id);
+
+  const staffMentions = staffRoleIds.map((id) => `<@&${id}>`).join(' ');
+  const dossierSummary = [
+    '**Resumo Rapido do Cliente (Cruzamento Automatico):**',
+    `- **Compras Aprovadas:** \`${dossier?.user?.total_orders || 0}\` | **Total Gasto:** \`${theme.formatCurrency(dossier?.user?.total_spent_cents || 0)}\``,
+    `- **Score de Risco:** \`${dossier?.risk?.riskScore || 0}/100\` | **MEDs:** \`${dossier?.user?.med_count || 0}\` | **Blacklist:** \`${dossier?.risk?.isBlacklisted ? 'SIM' : 'NAO'}\``,
+    dossier?.risk?.flags?.length ? `- **Alertas:** ${dossier.risk.flags.map((f) => `\`${f}\``).join(' | ')}` : '- **Alertas:** `Nenhum alerta ativo`',
+    staffMentions ? `\n**Equipe Notificada:** ${staffMentions}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  await channel.send(buildV2Payload(buildTicketControlContainer(ticket, dossierSummary)));
+
+  logEvent({
+    eventType: 'TICKET_OPENED',
+    discordId: user.id,
+    ticketId,
+    details: { categoryKey, channelId: channel.id },
+  });
+
+  return interaction.editReply(
+    buildStatusPayload({
+      type: 'success',
+      title: 'Ticket Criado',
+      message: `Seu ticket foi aberto em <#${channel.id}> (\`${ticketId}\`).`,
+      ephemeral: true,
+    })
+  );
+}
+
+async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason = 'Atendimento encerrado' } = {}) {
+  const db = getDb();
+  const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+  if (!ticket || ticket.status === 'CLOSED') return null;
+
+  const channel = ticket.channel_id ? await client.channels.fetch(ticket.channel_id).catch(() => null) : null;
+  let transcriptPath = null;
+
+  if (channel && channel.isTextBased()) {
+    try {
+      transcriptPath = await generateChannelTranscript(channel, {
+        prefix: 'ticket',
+        referenceId: ticket.ticket_id,
+        title: `Transcript Ticket ${ticket.ticket_id} — ${ticket.category_label}`,
+        metadata: {
+          Ticket: ticket.ticket_id,
+          Categoria: ticket.category_label,
+          Cliente: ticket.discord_id,
+          Atendente: ticket.claimed_by || 'Nao assumido',
+          FechadoPor: closedBy,
+          Motivo: reason,
+        },
+      });
+    } catch (err) {
+      console.error(`[TICKET] Erro ao gerar transcript do ticket ${ticketId}:`, err.message);
+    }
+  }
+
+  db.prepare(
+    `UPDATE tickets
+     SET status = 'CLOSED',
+         close_reason = ?,
+         closed_by = ?,
+         transcript_path = ?,
+         closed_at = datetime('now')
+     WHERE ticket_id = ?`
+  ).run(reason, closedBy, transcriptPath, ticketId);
+
+  logEvent({
+    eventType: 'TICKET_CLOSED',
+    discordId: ticket.discord_id,
+    ticketId,
+    actorId: closedBy,
+    details: { reason, transcriptPath },
+  });
+
+  // Enviar log + arquivo HTML no canal de logs de tickets
+  const logChannelId = getSetting('log_tickets_channel_id', '');
+  if (logChannelId) {
+    const logChannel = await client.channels.fetch(logChannelId).catch(() => null);
+    if (logChannel && logChannel.isTextBased()) {
+      const files = transcriptPath
+        ? [new AttachmentBuilder(transcriptPath, { name: path.basename(transcriptPath) })]
+        : [];
+      const container = createContainer({
+        color: theme.colors.neutral,
+        title: `Ticket Encerrado — ${ticket.ticket_id}`,
+        sections: [
+          [
+            `**Cliente:** <@${ticket.discord_id}> (\`${ticket.discord_id}\`)`,
+            `**Categoria:** **${ticket.category_label}**`,
+            `**Atendente:** ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : '`Nao assumido`'}`,
+            `**Fechado por:** ${closedBy === 'SYSTEM' ? '`Sistema (Inatividade)`' : `<@${closedBy}>`}`,
+            `**Motivo:** \`${reason}\``,
+          ].join('\n'),
+        ],
+        footer: `Transcript visual anexado em HTML | ${theme.formatDateBR(new Date())}`,
+      });
+      await logChannel.send(buildV2Payload(container, { files })).catch(() => {});
+    }
+  }
+
+  // Enviar DM pedindo avaliacao 1 a 5 estrelas
+  try {
+    const userObj = await client.users.fetch(ticket.discord_id);
+    const rateRow = new ActionRowBuilder().addComponents(
+      [1, 2, 3, 4, 5].map((star) =>
+        new ButtonBuilder()
+          .setCustomId(`ticket_rate:${ticket.ticket_id}:${star}`)
+          .setLabel(`${star} Estrela${star > 1 ? 's' : ''}`)
+          .setStyle(star >= 4 ? ButtonStyle.Success : star === 3 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      )
+    );
+    const dmContainer = createContainer({
+      color: theme.colors.primary,
+      title: `Avalie seu Atendimento — ${ticket.ticket_id}`,
+      sections: [
+        `Seu ticket na categoria **${ticket.category_label}** foi encerrado.\n**Motivo:** \`${reason}\``,
+        'Como voce avalia o atendimento recebido? Clique em uma nota abaixo (1 a 5 estrelas).',
+      ],
+      actionRows: [rateRow],
+      footer: 'Sua avaliacao ajuda a melhorar nosso suporte.',
+    });
+    await userObj.send(buildV2Payload(dmContainer));
+  } catch {
+    // DM fechada — ignora silenciosamente
+  }
+
+  if (channel) {
+    await channel.delete(`Ticket ${ticketId} encerrado: ${reason}`).catch(() => {});
+  }
+
+  return transcriptPath;
+}
+
+function recordTicketMessageActivity(channelId) {
+  const db = getDb();
+  db.prepare(
+    `UPDATE tickets
+     SET last_message_at = datetime('now'), inactivity_warned_at = NULL
+     WHERE channel_id = ? AND status != 'CLOSED'`
+  ).run(channelId);
+}
+
+async function handleTicketInteraction(interaction) {
+  const customId = interaction.customId || '';
+  const db = getDb();
+
+  // 1. Abertura de ticket pelo select menu do painel
+  if (interaction.isStringSelectMenu() && customId === 'ticket_open_select') {
+    await openTicket(interaction, interaction.values[0]);
+    return true;
+  }
+
+  // 2. Botoes dentro do ticket
+  if (interaction.isButton() && customId.startsWith('ticket_')) {
+    const parts = customId.split(':');
+    const action = parts[0];
+    const ticketId = parts[1];
+
+    // Avaliacao via DM
+    if (action === 'ticket_rate') {
+      const stars = Number(parts[2]);
+      const modal = new ModalBuilder()
+        .setCustomId(`ticket_modal_rate:${ticketId}:${stars}`)
+        .setTitle(`Avaliacao: ${stars} Estrela(s)`);
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder()
+            .setCustomId('comment')
+            .setLabel('Deixe um comentario (opcional)')
+            .setStyle(TextInputStyle.Paragraph)
+            .setRequired(false)
+            .setMaxLength(500)
+        )
+      );
+      await interaction.showModal(modal);
+      return true;
+    }
+
+    const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+    if (!ticket) {
+      await interaction.reply(
+        buildStatusPayload({ type: 'danger', title: 'Ticket Nao Encontrado', message: 'Este ticket nao existe mais.', ephemeral: true })
+      );
+      return true;
+    }
+
+    if (action === 'ticket_claim') {
+      if (!(await ensureStaff(interaction))) return true;
+      if (ticket.claimed_by) {
+        await interaction.reply(
+          buildStatusPayload({
+            type: 'warning',
+            title: 'Ja Assumido',
+            message: `Este ticket ja foi assumido por <@${ticket.claimed_by}>.`,
+            ephemeral: true,
+          })
+        );
+        return true;
+      }
+
+      db.prepare("UPDATE tickets SET claimed_by = ?, status = 'CLAIMED' WHERE ticket_id = ?").run(
+        interaction.user.id,
+        ticketId
+      );
+      const updated = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+      await interaction.channel.setName(`atendimento-${interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)}`).catch(() => {});
+
+      logEvent({
+        eventType: 'TICKET_CLAIMED',
+        discordId: ticket.discord_id,
+        ticketId,
+        actorId: interaction.user.id,
+      });
+
+      await interaction.update(
+        buildV2UpdatePayload(
+          buildTicketControlContainer(updated, `Atendimento assumido por <@${interaction.user.id}> em \`${theme.formatDateBR(new Date())}\`.`)
+        )
+      );
+      return true;
+    }
+
+    if (action === 'ticket_notify') {
+      if (!(await ensureStaff(interaction))) return true;
+      try {
+        const userObj = await interaction.client.users.fetch(ticket.discord_id);
+        const linkBtn = new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setLabel('Ir para o Ticket')
+            .setStyle(ButtonStyle.Link)
+            .setURL(`https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`)
+        );
+        const container = createContainer({
+          color: theme.colors.primary,
+          title: 'Sua Resposta e Aguardada no Ticket',
+          sections: [
+            `A equipe respondeu o seu ticket \`${ticket.ticket_id}\` (**${ticket.category_label}**). Clique abaixo para acessar.`,
+          ],
+          actionRows: [linkBtn],
+        });
+        await userObj.send(buildV2Payload(container));
+        await interaction.reply(
+          buildStatusPayload({ type: 'success', title: 'Cliente Notificado', message: 'Aviso enviado na DM do cliente.', ephemeral: true })
+        );
+      } catch {
+        await interaction.reply(
+          buildStatusPayload({ type: 'warning', title: 'DM Fechada', message: 'Nao foi possivel enviar DM para este usuario.', ephemeral: true })
+        );
+      }
+      return true;
+    }
+
+    if (action === 'ticket_members') {
+      if (!(await ensureStaff(interaction))) return true;
+      const modal = new ModalBuilder()
+        .setCustomId(`ticket_modal_members:${ticketId}`)
+        .setTitle('Adicionar ou Remover Membro');
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder()
+            .setCustomId('action')
+            .setLabel('Acao: ADD ou REMOVE')
+            .setStyle(TextInputStyle.Short)
+            .setValue('ADD')
+            .setRequired(true)
+        ),
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder()
+            .setCustomId('user_id')
+            .setLabel('ID do usuario no Discord')
+            .setStyle(TextInputStyle.Short)
+            .setRequired(true)
+        )
+      );
+      await interaction.showModal(modal);
+      return true;
+    }
+
+    if (action === 'ticket_close') {
+      if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
+        await interaction.reply(
+          buildStatusPayload({ type: 'danger', title: 'Sem Permissao', message: 'Apenas o dono do ticket ou a Staff pode fechar.', ephemeral: true })
+        );
+        return true;
+      }
+      const modal = new ModalBuilder()
+        .setCustomId(`ticket_modal_close:${ticketId}`)
+        .setTitle('Confirmar Fechamento de Ticket');
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder()
+            .setCustomId('reason')
+            .setLabel('Motivo do fechamento (opcional)')
+            .setStyle(TextInputStyle.Short)
+            .setPlaceholder('Problema resolvido')
+            .setRequired(false)
+        )
+      );
+      await interaction.showModal(modal);
+      return true;
+    }
+  }
+
+  // 3. Alterar status / renomear canal
+  if (interaction.isStringSelectMenu() && customId.startsWith('ticket_status:')) {
+    if (!(await ensureStaff(interaction))) return true;
+    const [, ticketId] = customId.split(':');
+    const newStatus = interaction.values[0];
+    const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+    if (!ticket) return true;
+
+    db.prepare('UPDATE tickets SET status = ? WHERE ticket_id = ?').run(newStatus, ticketId);
+    const prefixMap = {
+      WAITING_STAFF: 'aguardando-staff',
+      CLAIMED: 'em-atendimento',
+      WAITING_CUSTOMER: 'aguardando-cliente',
+    };
+    const suffix = ticket.ticket_id.slice(-4).toLowerCase();
+    await interaction.channel.setName(`${prefixMap[newStatus] || 'ticket'}-${suffix}`).catch(() => {});
+
+    const updated = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+    await interaction.update(
+      buildV2UpdatePayload(
+        buildTicketControlContainer(updated, `Status atualizado para \`${newStatus}\` por <@${interaction.user.id}>.`)
+      )
+    );
+    return true;
+  }
+
+  // 4. Modals do ticket
+  if (interaction.isModalSubmit() && customId.startsWith('ticket_modal_')) {
+    const parts = customId.split(':');
+    const action = parts[0];
+    const ticketId = parts[1];
+
+    if (action === 'ticket_modal_members') {
+      const op = interaction.fields.getTextInputValue('action').trim().toUpperCase();
+      const targetId = interaction.fields.getTextInputValue('user_id').replace(/\D/g, '');
+      if (!targetId) {
+        await interaction.reply(buildStatusPayload({ type: 'danger', title: 'ID Invalido', message: 'Informe um ID numerico valido.', ephemeral: true }));
+        return true;
+      }
+      try {
+        if (op === 'REMOVE') {
+          await interaction.channel.permissionOverwrites.delete(targetId);
+          await interaction.reply(buildStatusPayload({ type: 'success', title: 'Membro Removido', message: `<@${targetId}> foi removido deste ticket.`, ephemeral: true }));
+        } else {
+          await interaction.channel.permissionOverwrites.edit(targetId, {
+            ViewChannel: true,
+            SendMessages: true,
+            ReadMessageHistory: true,
+            AttachFiles: true,
+          });
+          await interaction.reply(buildStatusPayload({ type: 'success', title: 'Membro Adicionado', message: `<@${targetId}> foi adicionado a este ticket.`, ephemeral: true }));
+        }
+      } catch (err) {
+        await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Erro', message: err.message, ephemeral: true }));
+      }
+      return true;
+    }
+
+    if (action === 'ticket_modal_close') {
+      const reason = interaction.fields.getTextInputValue('reason').trim() || 'Atendimento concluido';
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'neutral',
+          title: 'Encerrando Ticket',
+          message: 'Gerando transcript visual HTML e salvando no volume `/data`. O canal sera fechado em instantes...',
+          ephemeral: true,
+        })
+      );
+      setTimeout(() => {
+        closeTicketById(interaction.client, ticketId, { closedBy: interaction.user.id, reason }).catch(() => {});
+      }, 2000);
+      return true;
+    }
+
+    if (action === 'ticket_modal_rate') {
+      const stars = Number(parts[2]);
+      const comment = interaction.fields.getTextInputValue('comment').trim() || null;
+      const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+      if (!ticket) {
+        await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Erro', message: 'Ticket nao encontrado.', ephemeral: true }));
+        return true;
+      }
+      if (ticket.rating) {
+        await interaction.reply(buildStatusPayload({ type: 'warning', title: 'Ja Avaliado', message: 'Voce ja enviou sua avaliacao para este atendimento.', ephemeral: true }));
+        return true;
+      }
+
+      db.prepare('UPDATE tickets SET rating = ?, rating_comment = ? WHERE ticket_id = ?').run(stars, comment, ticketId);
+
+      logEvent({
+        eventType: 'TICKET_RATED',
+        discordId: ticket.discord_id,
+        ticketId,
+        details: { stars, comment, claimedBy: ticket.claimed_by },
+      });
+
+      // Publicar no canal de avaliacoes se configurado
+      const ratingsChannelId = getSetting('log_ratings_channel_id', '');
+      if (ratingsChannelId) {
+        const ch = await interaction.client.channels.fetch(ratingsChannelId).catch(() => null);
+        if (ch && ch.isTextBased()) {
+          const starsBar = '★'.repeat(stars) + '☆'.repeat(5 - stars);
+          const container = createContainer({
+            color: stars >= 4 ? theme.colors.success : stars === 3 ? theme.colors.primary : theme.colors.warning,
+            title: `Nova Avaliacao de Atendimento — ${stars}/5`,
+            sections: [
+              [
+                `**Nota:** \`${starsBar}\` (${stars}/5)`,
+                `**Cliente:** <@${ticket.discord_id}>`,
+                `**Atendente:** ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : '`Equipe`'}`,
+                `**Categoria:** \`${ticket.category_label}\` | **Ticket:** \`${ticket.ticket_id}\``,
+                comment ? `**Comentario:** ${comment}` : '**Comentario:** `Sem comentario adicional`',
+              ].join('\n'),
+            ],
+            footer: theme.formatDateBR(new Date()),
+          });
+          await ch.send(buildV2Payload(container)).catch(() => {});
+        }
+      }
+
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'success',
+          title: 'Avaliacao Registrada',
+          message: `Obrigado! Sua nota **${stars}/5** foi registrada com sucesso.`,
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+  }
+
+  return false;
+}
+
+module.exports = {
+  getTicketCategories,
+  buildTicketPanelContainer,
+  publishTicketPanel,
+  closeTicketById,
+  recordTicketMessageActivity,
+  handleTicketInteraction,
+};
