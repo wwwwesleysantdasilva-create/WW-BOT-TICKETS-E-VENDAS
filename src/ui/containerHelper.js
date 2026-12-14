@@ -10,14 +10,18 @@ const {
 const theme = require('./theme');
 
 function createContainer({
-  color = theme.colors.primary,
+  color = null,
   title = '',
   sections = [],
   imageUrl = null,
   actionRows = [],
   footer = '',
 } = {}) {
-  const container = new ContainerBuilder().setAccentColor(color);
+  const container = new ContainerBuilder();
+
+  if (color !== null && color !== undefined) {
+    container.setAccentColor(color);
+  }
 
   if (title) {
     container.addTextDisplayComponents(
@@ -109,15 +113,15 @@ function buildStatusPayload({
   files = [],
 }) {
   const colorMap = {
-    primary: theme.colors.primary,
+    primary: null,
     success: theme.colors.success,
     warning: theme.colors.warning,
     danger: theme.colors.danger,
-    neutral: theme.colors.neutral,
+    neutral: null,
   };
 
   const container = createContainer({
-    color: colorMap[type] ?? theme.colors.neutral,
+    color: type in colorMap ? colorMap[type] : null,
     title,
     sections: [message],
     actionRows,
