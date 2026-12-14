@@ -8,6 +8,7 @@ const theme = require('../ui/theme');
 const { createContainer, buildV2Payload } = require('../ui/containerHelper');
 const dataCross = require('./dataCross');
 const { logEvent, getEventsByOrder } = require('./auditService');
+const { generateChannelTranscript } = require('../utils/transcriptGenerator');
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -26,7 +27,10 @@ function findOrderForMed(identifier) {
        FROM orders o
        LEFT JOIN products p ON p.id = o.product_id
        LEFT JOIN product_variations v ON v.id = o.variation_id
-       WHERE o.order_id = ? OR o.txid = ? OR o.end_to_end_id = ? OR o.external_id = ?
+       WHERE o.order_id = ? COLLATE NOCASE
+          OR o.txid = ? COLLATE NOCASE
+          OR o.end_to_end_id = ? COLLATE NOCASE
+          OR o.external_id = ? COLLATE NOCASE
        ORDER BY o.created_at DESC LIMIT 1`
     )
     .get(q, q, q, q);
@@ -51,13 +55,11 @@ async function generateMedDefensePackage({
   const nowIso = new Date().toISOString();
   const nowBR = theme.formatDateBR(nowIso);
 
-  // Atualiza pedido e usuario
   if (order.status !== 'MED') {
     db.prepare("UPDATE orders SET status = 'MED' WHERE order_id = ?").run(order.order_id);
     db.prepare('UPDATE users SET med_count = med_count + 1, risk_score = 100 WHERE discord_id = ?').run(order.discord_id);
   }
 
-  // Auto-blacklist de todas as entidades ligadas ao pedido
   if (autoBlacklist) {
     const blReason = `MED registrado (${medId} | Pedido ${order.order_id})`;
     dataCross.addToBlacklist({ type: 'DISCORD_ID', value: order.discord_id, reason: blReason, addedBy: actorId, orderId: order.order_id });
@@ -69,14 +71,60 @@ async function generateMedDefensePackage({
     }
   }
 
+  // Gera transcript ao vivo do carrinho caso ainda esteja aberto
+  let cartTranscriptPath = order.cart_transcript_path;
+  if ((!cartTranscriptPath || !fs.existsSync(cartTranscriptPath)) && order.cart_channel_id && client) {
+    const cartCh = await client.channels.fetch(order.cart_channel_id).catch(() => null);
+    if (cartCh && cartCh.isTextBased()) {
+      cartTranscriptPath = await generateChannelTranscript(cartCh, {
+        prefix: 'cart_med',
+        referenceId: order.order_id,
+        title: `Carrinho ${order.order_id}`,
+        metadata: {
+          Pedido: order.order_id,
+          Cliente: order.discord_id,
+          Status: 'MED',
+        },
+      }).catch(() => null);
+      if (cartTranscriptPath) {
+        db.prepare('UPDATE orders SET cart_transcript_path = ? WHERE order_id = ?').run(cartTranscriptPath, order.order_id);
+      }
+    }
+  }
+
   const user = db.prepare('SELECT * FROM users WHERE discord_id = ?').get(order.discord_id) || {};
   const linkedAccounts = dataCross.findLinkedAccounts(order.discord_id);
   const events = getEventsByOrder(order.order_id, 200);
   const userTickets = db
-    .prepare('SELECT * FROM tickets WHERE discord_id = ? ORDER BY created_at DESC LIMIT 15')
+    .prepare('SELECT * FROM tickets WHERE discord_id = ? ORDER BY created_at DESC LIMIT 10')
     .all(order.discord_id);
 
-  // 1. Geracao do TXT estruturado
+  // Gera transcript ao vivo para tickets ainda abertos
+  const resolvedTicketFiles = [];
+  for (const t of userTickets.slice(0, 3)) {
+    let tPath = t.transcript_path;
+    if ((!tPath || !fs.existsSync(tPath)) && t.channel_id && client) {
+      const tCh = await client.channels.fetch(t.channel_id).catch(() => null);
+      if (tCh && tCh.isTextBased()) {
+        tPath = await generateChannelTranscript(tCh, {
+          prefix: 'ticket_med',
+          referenceId: t.ticket_id,
+          title: `Ticket ${t.ticket_id} — ${t.category_label}`,
+          metadata: {
+            Ticket: t.ticket_id,
+            Cliente: t.discord_id,
+            Categoria: t.category_label,
+            Status: t.status,
+          },
+        }).catch(() => null);
+      }
+    }
+    if (tPath && fs.existsSync(tPath)) {
+      t._resolved_transcript = tPath;
+      resolvedTicketFiles.push({ ticketId: t.ticket_id, filePath: tPath });
+    }
+  }
+
   const txtLines = [
     '========================================================================',
     `DOSSIE TECNICO DE DEFESA DE MED (MECANISMO ESPECIAL DE DEVOLUCAO - PIX)`,
@@ -125,7 +173,7 @@ async function generateMedDefensePackage({
     '------------------------------------------------------------------------',
     `Data/Hora da Entrega: ${theme.formatDateBR(order.delivered_at)} (UTC: ${theme.formatDateISO(order.delivered_at)})`,
     `Entrega via DM Discord: ${order.delivery_dm_ok ? `ENTREGUE (Message ID: ${order.delivery_dm_msg_id})` : 'NAO ENTREGUE NA DM (DM bloqueada pelo usuario)'}`,
-    `Entrega no Canal Privado do Carrinho: ${order.delivery_channel_ok ? `ENTREGUE (Canal: ${order.cart_channel_id} | Message ID: ${order.delivery_channel_msg_id})` : 'NAO REGISTRADA'}`,
+    `Entrega no Topico Privado do Carrinho: ${order.delivery_channel_ok ? `ENTREGUE (Canal: ${order.cart_channel_id} | Message ID: ${order.delivery_channel_msg_id})` : 'NAO REGISTRADA'}`,
     `Atribuicao Automatica de Cargo: ${order.delivery_role_ok ? 'ATRIBUIDO COM SUCESSO' : 'NAO APLICAVEL / NAO CONFIGURADO'}`,
     `Hash Criptografico de Integridade (SHA-256): ${order.delivery_proof_hash || 'N/A'}`,
     'Conteudo Exato Entregue (Snapshot):',
@@ -141,10 +189,10 @@ async function generateMedDefensePackage({
     '',
     '6. PROVAS ANEXAS (TRANSCRIPTS DE CARRINHO E TICKETS)',
     '------------------------------------------------------------------------',
-    `Transcript HTML do Carrinho: ${order.cart_transcript_path || 'Ainda nao gerado (carrinho aberto ou sem transcript)'}`,
+    `Transcript HTML do Carrinho: ${cartTranscriptPath ? path.basename(cartTranscriptPath) : 'Nao disponivel'}`,
     'Tickets Vinculados ao Comprador:',
     ...(userTickets.length
-      ? userTickets.map((t) => `- ${t.ticket_id} | ${t.category_label} | Status: ${t.status} | Criado: ${theme.formatDateBR(t.created_at)} | Transcript: ${t.transcript_path || 'N/A'}`)
+      ? userTickets.map((t) => `- ${t.ticket_id} | ${t.category_label} | Status: ${t.status} | Criado: ${theme.formatDateBR(t.created_at)} | Transcript: ${t._resolved_transcript ? path.basename(t._resolved_transcript) : 'N/A'}`)
       : ['- Nenhum ticket aberto por este usuario.']),
   ];
 
@@ -155,7 +203,6 @@ async function generateMedDefensePackage({
 
   fs.writeFileSync(txtPath, txtLines.join('\n'), 'utf8');
 
-  // 2. Geracao do HTML otimizado para Impressao / PDF (@media print)
   const timelineRows = events
     .map(
       (ev) => `<tr>
@@ -173,7 +220,7 @@ async function generateMedDefensePackage({
         <td>${escapeHtml(t.category_label)}</td>
         <td>${escapeHtml(t.status)}</td>
         <td>${escapeHtml(theme.formatDateBR(t.created_at))}</td>
-        <td>${escapeHtml(t.transcript_path ? path.basename(t.transcript_path) : 'N/A')}</td>
+        <td>${escapeHtml(t._resolved_transcript ? path.basename(t._resolved_transcript) : 'N/A')}</td>
       </tr>`
     )
     .join('');
@@ -248,7 +295,7 @@ async function generateMedDefensePackage({
     <table>
       <tr><th>Data/Hora Exata da Entrega</th><td>${escapeHtml(theme.formatDateBR(order.delivered_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.delivered_at))})</td></tr>
       <tr><th>Entrega na DM do Comprador</th><td>${order.delivery_dm_ok ? `<strong>CONFIRMADA</strong> (Message ID: <code>${escapeHtml(order.delivery_dm_msg_id)}</code>)` : 'DM bloqueada pelo usuario'}</td></tr>
-      <tr><th>Entrega no Canal Privado</th><td>${order.delivery_channel_ok ? `<strong>CONFIRMADA</strong> (Canal: <code>${escapeHtml(order.cart_channel_id)}</code> | Message ID: <code>${escapeHtml(order.delivery_channel_msg_id)}</code>)` : 'Nao registrada'}</td></tr>
+      <tr><th>Entrega no Topico Privado</th><td>${order.delivery_channel_ok ? `<strong>CONFIRMADA</strong> (Topico: <code>${escapeHtml(order.cart_channel_id)}</code> | Message ID: <code>${escapeHtml(order.delivery_channel_msg_id)}</code>)` : 'Nao registrada'}</td></tr>
       <tr><th>Cargo Automatico no Servidor</th><td>${order.delivery_role_ok ? 'Atribuido com sucesso' : 'Nao aplicavel'}</td></tr>
       <tr><th>Hash de Integridade (SHA-256)</th><td><code>${escapeHtml(order.delivery_proof_hash || 'N/A')}</code></td></tr>
     </table>
@@ -263,7 +310,7 @@ async function generateMedDefensePackage({
 
     <h2>5. Provas Anexas (Transcripts de Carrinho e Tickets)</h2>
     <table>
-      <tr><th>Transcript do Carrinho da Compra</th><td><code>${escapeHtml(order.cart_transcript_path ? path.basename(order.cart_transcript_path) : 'Nao disponivel')}</code></td></tr>
+      <tr><th>Transcript do Carrinho da Compra</th><td><code>${escapeHtml(cartTranscriptPath ? path.basename(cartTranscriptPath) : 'Nao disponivel')}</code></td></tr>
     </table>
     <table>
       <tr><th>Ticket ID</th><th>Categoria</th><th>Status</th><th>Data</th><th>Arquivo Transcript</th></tr>
@@ -292,24 +339,21 @@ async function generateMedDefensePackage({
     details: { medId, protocol, htmlPath, txtPath, autoBlacklist },
   });
 
-  // Monta anexos (HTML + TXT + Transcript do carrinho se existir)
   const attachments = [
     new AttachmentBuilder(htmlPath, { name: path.basename(htmlPath) }),
     new AttachmentBuilder(txtPath, { name: path.basename(txtPath) }),
   ];
 
-  if (order.cart_transcript_path && fs.existsSync(order.cart_transcript_path)) {
+  if (cartTranscriptPath && fs.existsSync(cartTranscriptPath)) {
     attachments.push(
-      new AttachmentBuilder(order.cart_transcript_path, { name: `CARRINHO_${path.basename(order.cart_transcript_path)}` })
+      new AttachmentBuilder(cartTranscriptPath, { name: `CARRINHO_${path.basename(cartTranscriptPath)}` })
     );
   }
 
-  for (const t of userTickets.slice(0, 2)) {
-    if (t.transcript_path && fs.existsSync(t.transcript_path)) {
-      attachments.push(
-        new AttachmentBuilder(t.transcript_path, { name: `TICKET_${path.basename(t.transcript_path)}` })
-      );
-    }
+  for (const tf of resolvedTicketFiles) {
+    attachments.push(
+      new AttachmentBuilder(tf.filePath, { name: `TICKET_${tf.ticketId}_${path.basename(tf.filePath)}` })
+    );
   }
 
   const summaryContainer = createContainer({
@@ -328,14 +372,13 @@ async function generateMedDefensePackage({
         '**Arquivos Anexados:**',
         `- Dossie HTML pronto para salvar em PDF (\`${path.basename(htmlPath)}\`)`,
         `- Dossie TXT auditavel (\`${path.basename(txtPath)}\`)`,
-        order.cart_transcript_path ? '- Transcript HTML do carrinho da compra' : '- Carrinho sem transcript fechado ainda',
-        `- Tickets anexados: \`${userTickets.filter((t) => t.transcript_path && fs.existsSync(t.transcript_path)).slice(0, 2).length}\``,
+        cartTranscriptPath ? '- Transcript HTML do carrinho da compra' : '- Carrinho sem transcript disponivel',
+        `- Tickets anexados: \`${resolvedTicketFiles.length}\``,
       ].join('\n'),
     ],
     footer: `Salvo permanentemente no volume /data/med | ${nowBR}`,
   });
 
-  // Envia no canal privado de Defesa de MED se configurado
   const medChannelId = getSetting('log_med_channel_id', '');
   if (medChannelId && client) {
     const ch = await client.channels.fetch(medChannelId).catch(() => null);
@@ -354,6 +397,56 @@ async function generateMedDefensePackage({
   };
 }
 
+function revertMedCase(medOrOrderId, actorId = 'STAFF') {
+  const db = getDb();
+  const q = String(medOrOrderId || '').trim();
+  const medCase = db
+    .prepare('SELECT * FROM med_cases WHERE med_id = ? COLLATE NOCASE OR order_id = ? COLLATE NOCASE ORDER BY created_at DESC LIMIT 1')
+    .get(q, q);
+
+  if (!medCase) {
+    throw new Error(`Nenhum registro de MED encontrado para \`${q}\`.`);
+  }
+
+  const order = db.prepare('SELECT * FROM orders WHERE order_id = ?').get(medCase.order_id);
+  const nextOrderStatus = order?.delivered_at ? 'DELIVERED' : 'PAID';
+
+  const tx = db.transaction(() => {
+    db.prepare('DELETE FROM med_cases WHERE med_id = ?').run(medCase.med_id);
+    if (order) {
+      db.prepare('UPDATE orders SET status = ? WHERE order_id = ?').run(nextOrderStatus, order.order_id);
+    }
+    db.prepare('UPDATE users SET med_count = MAX(0, med_count - 1) WHERE discord_id = ?').run(medCase.discord_id);
+    db.prepare('DELETE FROM blacklist WHERE order_id = ?').run(medCase.order_id);
+
+    const stillBlacklisted = db
+      .prepare("SELECT 1 FROM blacklist WHERE type = 'DISCORD_ID' AND normalized_value = ?")
+      .get(medCase.discord_id);
+
+    if (!stillBlacklisted) {
+      db.prepare('UPDATE users SET is_blacklisted = 0, blacklist_reason = NULL WHERE discord_id = ?').run(medCase.discord_id);
+    }
+  });
+
+  tx();
+
+  logEvent({
+    eventType: 'MED_REVERTED',
+    discordId: medCase.discord_id,
+    orderId: medCase.order_id,
+    actorId,
+    details: { medId: medCase.med_id, restoredStatus: nextOrderStatus },
+  });
+
+  return {
+    medId: medCase.med_id,
+    orderId: medCase.order_id,
+    discordId: medCase.discord_id,
+    restoredStatus: nextOrderStatus,
+  };
+}
+
 module.exports = {
   generateMedDefensePackage,
+  revertMedCase,
 };
