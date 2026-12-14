@@ -23,6 +23,11 @@ const { generateChannelTranscript } = require('../utils/transcriptGenerator');
 
 const scheduledCartClosures = new Map();
 
+function getCustomerSlug(user) {
+  const raw = user?.username || user?.tag || 'cliente';
+  return raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 22) || 'cliente';
+}
+
 // -------------------- PAINEL PUBLICO DE PRODUTO --------------------
 
 function buildProductPanelContainer(product) {
@@ -135,7 +140,6 @@ function buildCartContainer(order) {
 
   const actionRows = [];
 
-  // Troca de variacao (se houver mais de 1)
   if (product && product.variations.length > 1) {
     const varSelect = new StringSelectMenuBuilder()
       .setCustomId(`cart_change_var:${order.order_id}`)
@@ -270,7 +274,7 @@ async function openCartChannel(interaction, productId, variationId) {
   const existing = salesService.getActiveCartForUserProduct(user.id, productId);
   if (existing && existing.cart_channel_id) {
     const ch = await interaction.guild.channels.fetch(existing.cart_channel_id).catch(() => null);
-    if (ch) {
+    if (ch && !ch.archived) {
       return interaction.editReply(
         buildStatusPayload({
           type: 'warning',
@@ -280,7 +284,7 @@ async function openCartChannel(interaction, productId, variationId) {
         })
       );
     }
-    salesService.cancelOrder(existing.order_id, 'Canal de carrinho anterior removido');
+    salesService.cancelOrder(existing.order_id, 'Topico de carrinho anterior encerrado');
   }
 
   const variation = salesService.getVariationById(variationId);
@@ -295,53 +299,71 @@ async function openCartChannel(interaction, productId, variationId) {
     );
   }
 
-  const cartCategoryId = getSetting('cart_category_id', '') || null;
-  const staffRoleIds = getSettingJson('staff_role_ids', []);
-  const adminRoleIds = getSettingJson('admin_role_ids', []);
-
-  const overwrites = [
-    { id: interaction.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
-    {
-      id: user.id,
-      allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
-    },
-    {
-      id: interaction.client.user.id,
-      allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ManageChannels,
-        PermissionFlagsBits.AttachFiles,
-        PermissionFlagsBits.ReadMessageHistory,
-      ],
-    },
-  ];
-
-  for (const roleId of new Set([...staffRoleIds, ...adminRoleIds])) {
-    overwrites.push({
-      id: roleId,
-      allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
-    });
+  let parentChannel = interaction.channel;
+  if (parentChannel?.isThread()) {
+    parentChannel = parentChannel.parent;
   }
 
-  const safeSlug = user.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'cliente';
-  const channel = await interaction.guild.channels.create({
-    name: `carrinho-${safeSlug}`,
-    type: ChannelType.GuildText,
-    parent: cartCategoryId || undefined,
-    permissionOverwrites: overwrites,
-    topic: `Carrinho de compra de ${user.tag} (${user.id})`,
+  if (!parentChannel || !parentChannel.isTextBased()) {
+    return interaction.editReply(
+      buildStatusPayload({
+        type: 'danger',
+        title: 'Canal Invalido',
+        message: 'Nao foi possivel identificar o canal da vitrine para abrir o carrinho.',
+        ephemeral: true,
+      })
+    );
+  }
+
+  const me = interaction.guild.members.me || (await interaction.guild.members.fetchMe());
+  const perms = parentChannel.permissionsFor(me);
+  if (!perms?.has([PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads])) {
+    return interaction.editReply(
+      buildStatusPayload({
+        type: 'danger',
+        title: 'Permissao Insuficiente',
+        message: 'O bot precisa das permissoes **Criar Topicos Privados** e **Enviar Mensagens em Topicos** neste canal.',
+        ephemeral: true,
+      })
+    );
+  }
+
+  const safeSlug = getCustomerSlug(user);
+  const threadType =
+    parentChannel.type === ChannelType.GuildText
+      ? ChannelType.PrivateThread
+      : ChannelType.PublicThread;
+
+  const thread = await parentChannel.threads.create({
+    name: `🛒・carrinho-${safeSlug}`,
+    autoArchiveDuration: 1440,
+    type: threadType,
+    invitable: false,
+    reason: `Carrinho de compra de ${user.tag} (${user.id})`,
   });
+
+  await thread.members.add(user.id).catch(() => {});
+
+  const staffRoleIds = getSettingJson('staff_role_ids', []);
+  const adminRoleIds = getSettingJson('admin_role_ids', []);
+  const teamRoleSet = new Set([...staffRoleIds, ...adminRoleIds]);
+  if (teamRoleSet.size > 0) {
+    for (const [, guildMember] of interaction.guild.members.cache) {
+      if (!guildMember.user.bot && guildMember.roles.cache.some((r) => teamRoleSet.has(r.id))) {
+        await thread.members.add(guildMember.id).catch(() => {});
+      }
+    }
+  }
 
   const order = salesService.createCartOrder({
     discordId: user.id,
     productId: Number(productId),
     variationId: Number(variationId),
     quantity: 1,
-    cartChannelId: channel.id,
+    cartChannelId: thread.id,
   });
 
-  const cartMsg = await channel.send(buildV2Payload(buildCartContainer(order)));
+  const cartMsg = await thread.send(buildV2Payload(buildCartContainer(order)));
   getDb()
     .prepare('UPDATE orders SET cart_message_id = ? WHERE order_id = ?')
     .run(cartMsg.id, order.order_id);
@@ -352,7 +374,7 @@ async function openCartChannel(interaction, productId, variationId) {
       severity: risk.riskScore >= 70 ? 'danger' : 'warning',
       details: [
         `**Usuario:** <@${user.id}> (\`${user.id}\`)`,
-        `**Carrinho:** <#${channel.id}> | **Pedido:** \`${order.order_id}\``,
+        `**Carrinho:** <#${thread.id}> | **Pedido:** \`${order.order_id}\``,
         `**Score:** \`${risk.riskScore}/100\``,
         `**Flags:** ${risk.flags.map((f) => `\`${f}\``).join(' | ')}`,
       ].join('\n'),
@@ -363,7 +385,7 @@ async function openCartChannel(interaction, productId, variationId) {
     buildStatusPayload({
       type: 'success',
       title: 'Carrinho Criado',
-      message: `Seu carrinho privado foi aberto em <#${channel.id}>.\n**Pedido:** \`${order.order_id}\``,
+      message: `Seu carrinho privado foi aberto em <#${thread.id}>.\n**Pedido:** \`${order.order_id}\``,
       ephemeral: true,
     })
   );
@@ -409,7 +431,10 @@ async function finalizeAndCloseCartChannel(client, orderId, reason = 'Encerrado'
     console.error(`[CART] Falha ao salvar transcript do carrinho ${orderId}:`, err.message);
   }
 
-  await channel.delete(`Carrinho ${orderId}: ${reason}`).catch(() => {});
+  await channel.delete(`Carrinho ${orderId}: ${reason}`).catch(async () => {
+    await channel.setLocked(true).catch(() => {});
+    await channel.setArchived(true).catch(() => {});
+  });
 }
 
 function scheduleCartAutoClose(client, orderId) {
@@ -597,7 +622,7 @@ async function handleCartInteraction(interaction) {
         buildStatusPayload({
           type: 'neutral',
           title: 'Carrinho Cancelado',
-          message: 'Salvando registro e encerrando este canal em 3 segundos...',
+          message: 'Salvando registro e encerrando este topico em 3 segundos...',
           ephemeral: true,
         })
       );
@@ -612,7 +637,7 @@ async function handleCartInteraction(interaction) {
         buildStatusPayload({
           type: 'success',
           title: 'Encerrando Carrinho',
-          message: 'Salvando transcript de entrega e fechando o canal...',
+          message: 'Salvando transcript de entrega e fechando o topico...',
           ephemeral: true,
         })
       );
