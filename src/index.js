@@ -6,6 +6,10 @@ const {
   GatewayIntentBits,
   Partials,
   Events,
+  ModalBuilder,
+  ActionRowBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   MessageFlags,
 } = require('discord.js');
 
@@ -18,6 +22,7 @@ const { startTicketInactivityJob, stopTicketInactivityJob } = require('./jobs/ti
 const { startAutoBackupJob, stopAutoBackupJob } = require('./jobs/autoBackup');
 const { buildV2Payload, buildStatusPayload } = require('./ui/containerHelper');
 const { ensureStaff } = require('./utils/permissions');
+const { translateError } = require('./utils/errorTranslator');
 const dataCross = require('./modules/dataCross');
 const salesService = require('./modules/salesService');
 const cartHandler = require('./modules/cartHandler');
@@ -49,29 +54,97 @@ for (const file of fs.readdirSync(commandsDir).filter((f) => f.endsWith('.js')))
   }
 }
 
-async function handleQuickDossierButtons(interaction) {
-  if (!interaction.isButton()) return false;
+async function handleQuickDossierInteractions(interaction) {
   const customId = interaction.customId || '';
 
-  if (customId.startsWith('med_quick:')) {
+  if (interaction.isButton() && customId.startsWith('med_quick:')) {
     if (!(await ensureStaff(interaction))) return true;
     const orderId = customId.split(':')[1];
+    const modal = new ModalBuilder()
+      .setCustomId(`med_quick_modal:${orderId}`)
+      .setTitle(`Defesa MED — ${orderId.slice(-8)}`);
+
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('protocol')
+          .setLabel('Protocolo do Banco / MED (opcional)')
+          .setPlaceholder('Ex: 20261214998877')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('reason')
+          .setLabel('Motivo da contestacao')
+          .setValue('Contestacao Pix / MED aberta pelo pagador')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('auto_blacklist')
+          .setLabel('Aplicar Blacklist automatica? (SIM ou NAO)')
+          .setValue('SIM')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      )
+    );
+
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId.startsWith('med_quick_modal:')) {
+    if (!(await ensureStaff(interaction))) return true;
+    const orderId = customId.split(':')[1];
+    const protocol = interaction.fields.getTextInputValue('protocol').trim();
+    const reason = interaction.fields.getTextInputValue('reason').trim() || 'Contestacao Pix / MED aberta pelo pagador';
+    const autoBlacklist = interaction.fields.getTextInputValue('auto_blacklist').trim().toUpperCase() !== 'NAO';
+
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
       const res = await medDefense.generateMedDefensePackage({
         client: interaction.client,
         orderQuery: orderId,
+        protocol,
+        reason,
         actorId: interaction.user.id,
-        autoBlacklist: true,
+        autoBlacklist,
       });
       await interaction.editReply(buildV2Payload(res.summaryContainer, { ephemeral: true, files: res.attachments }));
     } catch (err) {
-      await interaction.editReply(buildStatusPayload({ type: 'danger', title: 'Erro MED', message: err.message, ephemeral: true }));
+      await interaction.editReply(
+        buildStatusPayload({ type: 'danger', title: 'Erro na Defesa MED', message: translateError(err), ephemeral: true })
+      );
     }
     return true;
   }
 
-  if (customId.startsWith('bl_quick_add:')) {
+  if (interaction.isButton() && customId.startsWith('med_revert:')) {
+    if (!(await ensureStaff(interaction))) return true;
+    const medId = customId.split(':')[1];
+    try {
+      const reverted = medDefense.revertMedCase(medId, interaction.user.id);
+      const dossier = dataCross.buildDossierData(reverted.discordId);
+      await interaction.update({ components: [dataCross.formatDossierContainer(dossier)] });
+      await interaction.followUp(
+        buildStatusPayload({
+          type: 'success',
+          title: 'MED Revertido',
+          message: `Registro \`${reverted.medId}\` removido, pedido \`${reverted.orderId}\` restaurado para \`${reverted.restoredStatus}\` e bloqueios vinculados limpos.`,
+          ephemeral: true,
+        })
+      );
+    } catch (err) {
+      await interaction.reply(
+        buildStatusPayload({ type: 'danger', title: 'Erro ao Reverter MED', message: translateError(err), ephemeral: true })
+      );
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('bl_quick_add:')) {
     if (!(await ensureStaff(interaction))) return true;
     const targetId = customId.split(':')[1];
     dataCross.addToBlacklist({
@@ -85,7 +158,7 @@ async function handleQuickDossierButtons(interaction) {
     return true;
   }
 
-  if (customId.startsWith('bl_quick_remove:')) {
+  if (interaction.isButton() && customId.startsWith('bl_quick_remove:')) {
     if (!(await ensureStaff(interaction))) return true;
     const targetId = customId.split(':')[1];
     dataCross.removeFromBlacklist({ type: 'DISCORD_ID', value: targetId, actorId: interaction.user.id });
@@ -142,13 +215,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (await handlePanelInteraction(interaction)) return;
     if (await cartHandler.handleCartInteraction(interaction)) return;
     if (await ticketService.handleTicketInteraction(interaction)) return;
-    if (await handleQuickDossierButtons(interaction)) return;
+    if (await handleQuickDossierInteractions(interaction)) return;
   } catch (err) {
     console.error('[INTERACTION] Erro nao tratado:', err);
     const errorPayload = buildStatusPayload({
       type: 'danger',
       title: 'Erro Interno',
-      message: `Ocorreu um erro ao processar sua solicitacao: \`${err.message || 'Erro desconhecido'}\``,
+      message: `Ocorreu um erro ao processar sua solicitacao: \`${translateError(err)}\``,
       ephemeral: true,
     });
     if (interaction.replied || interaction.deferred) {
