@@ -23,7 +23,7 @@ function translateError(err, fallback = 'Ocorreu uma falha interna inesperada.')
   const apiDetail = extractGatewayDetail(err);
 
   if (status === 401 || status === 403) {
-    return `Autenticacao recusada pelo gateway (HTTP ${status}). Verifique se o token/chave da API esta correto e ativo.`;
+    return `Autenticacao recusada pelo gateway (HTTP ${status}). Verifique se o token da API esta correto e ativo.`;
   }
   if (status === 404) {
     return 'Endpoint ou cobranca nao encontrada no gateway (HTTP 404). Verifique a Base URL configurada.';
@@ -31,7 +31,7 @@ function translateError(err, fallback = 'Ocorreu uma falha interna inesperada.')
   if (status === 422) {
     return apiDetail
       ? `O gateway recusou os dados enviados (HTTP 422): ${apiDetail}`
-      : 'O gateway recusou os dados enviados (HTTP 422). Verifique o valor minimo, token ou formato da PUBLIC_BASE_URL.';
+      : 'O gateway recusou os dados enviados (HTTP 422). Verifique o valor minimo ou a PUBLIC_BASE_URL.';
   }
   if (status === 429) {
     return 'Muitas requisicoes seguidas no gateway (HTTP 429). Aguarde alguns segundos e tente novamente.';
