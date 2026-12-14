@@ -143,7 +143,6 @@ function checkBlacklist({ discordId = null, document = null, email = null }) {
     }
   }
 
-  // Verifica tambem identificadores ja vinculados historicamente ao discordId
   if (discordId) {
     const known = db
       .prepare("SELECT type, normalized_value FROM user_identifiers WHERE discord_id = ? AND type IN ('DOCUMENT', 'EMAIL')")
@@ -172,7 +171,11 @@ function findLinkedAccounts(discordId) {
         AND ui1.normalized_value = ui2.normalized_value
         AND ui1.discord_id != ui2.discord_id
        LEFT JOIN users u ON u.discord_id = ui2.discord_id
-       WHERE ui1.discord_id = ?`
+       WHERE ui1.discord_id = ?
+         AND (
+           ui1.type IN ('DOCUMENT', 'EMAIL')
+           OR (ui1.type = 'PAYER_NAME' AND INSTR(TRIM(ui1.normalized_value), ' ') > 0)
+         )`
     )
     .all(discordId);
 
@@ -293,7 +296,6 @@ function resolveDiscordIdFromQuery(rawQuery) {
   const q = String(rawQuery || '').trim();
   if (!q) return null;
 
-  // 1. Mencao ou Discord ID direto
   const mentionMatch = q.match(/^<@!?(\d{17,20})>$/);
   const directId = mentionMatch ? mentionMatch[1] : (/^\d{17,20}$/.test(q) ? q : null);
   if (directId) {
@@ -301,17 +303,18 @@ function resolveDiscordIdFromQuery(rawQuery) {
     return u ? u.discord_id : directId;
   }
 
-  // 2. Order ID, TxID, EndToEndId ou External ID
   const orderRow = db
     .prepare(
       `SELECT discord_id FROM orders
-       WHERE order_id = ? OR txid = ? OR end_to_end_id = ? OR external_id = ?
+       WHERE order_id = ? COLLATE NOCASE
+          OR txid = ? COLLATE NOCASE
+          OR end_to_end_id = ? COLLATE NOCASE
+          OR external_id = ? COLLATE NOCASE
        ORDER BY created_at DESC LIMIT 1`
     )
     .get(q, q, q, q);
   if (orderRow) return orderRow.discord_id;
 
-  // 3. Identificador (Email, CPF/CNPJ ou Nome Pagador)
   const normEmail = normalizeIdentifier('EMAIL', q);
   const normDoc = normalizeIdentifier('DOCUMENT', q);
   const normName = normalizeIdentifier('PAYER_NAME', q);
@@ -326,13 +329,11 @@ function resolveDiscordIdFromQuery(rawQuery) {
     .get(normEmail, normDoc, normName, `%${q}%`);
   if (idRow) return idRow.discord_id;
 
-  // 4. Username no Discord
   const userRow = db
     .prepare('SELECT discord_id FROM users WHERE username LIKE ? OR global_name LIKE ? LIMIT 1')
     .get(`%${q}%`, `%${q}%`);
   if (userRow) return userRow.discord_id;
 
-  // 5. Fallback busca em pedidos
   const pixMatches = searchPixTransactions(q, 1);
   if (pixMatches.length > 0) return pixMatches[0].discord_id;
 
@@ -362,20 +363,30 @@ function buildDossierData(rawQuery) {
     .prepare('SELECT type, value, first_seen_at, last_seen_at FROM user_identifiers WHERE discord_id = ? ORDER BY type, last_seen_at DESC')
     .all(discordId);
 
-  const orders = db
+  const paidOrders = db
     .prepare(
       `SELECT o.*, p.name AS product_name, v.name AS variation_name
        FROM orders o
        LEFT JOIN products p ON p.id = o.product_id
        LEFT JOIN product_variations v ON v.id = o.variation_id
-       WHERE o.discord_id = ?
-       ORDER BY o.created_at DESC
-       LIMIT 15`
+       WHERE o.discord_id = ? AND o.status IN ('PAID', 'DELIVERED', 'MED')
+       ORDER BY o.paid_at DESC, o.created_at DESC
+       LIMIT 10`
     )
     .all(discordId);
 
+  const cartCounts = db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
+         SUM(CASE WHEN status IN ('CART', 'PENDING') THEN 1 ELSE 0 END) AS open_carts
+       FROM orders
+       WHERE discord_id = ?`
+    )
+    .get(discordId) || { cancelled: 0, open_carts: 0 };
+
   const tickets = db
-    .prepare('SELECT * FROM tickets WHERE discord_id = ? ORDER BY created_at DESC LIMIT 10')
+    .prepare('SELECT * FROM tickets WHERE discord_id = ? ORDER BY created_at DESC LIMIT 8')
     .all(discordId);
 
   const medCases = db
@@ -388,7 +399,11 @@ function buildDossierData(rawQuery) {
     discordId,
     user,
     identifiers,
-    orders,
+    paidOrders,
+    cartCounts: {
+      cancelled: Number(cartCounts.cancelled || 0),
+      open_carts: Number(cartCounts.open_carts || 0),
+    },
     tickets,
     medCases,
     risk,
@@ -396,7 +411,7 @@ function buildDossierData(rawQuery) {
 }
 
 function formatDossierContainer(dossier) {
-  const { discordId, user, identifiers, orders, tickets, medCases, risk } = dossier;
+  const { discordId, user, identifiers, paidOrders, cartCounts, tickets, medCases, risk } = dossier;
 
   const docs = identifiers.filter((i) => i.type === 'DOCUMENT').map((i) => `\`${i.value}\``);
   const emails = identifiers.filter((i) => i.type === 'EMAIL').map((i) => `\`${i.value}\``);
@@ -408,7 +423,8 @@ function formatDossierContainer(dossier) {
     `**Conta Criada:** \`${theme.formatDateBR(user.account_created_at)}\` (${risk.accountAgeDays !== null ? `${risk.accountAgeDays} dias` : 'N/A'})`,
     `**Entrada no Servidor:** \`${theme.formatDateBR(user.joined_server_at)}\``,
     `**Score de Risco:** \`${risk.riskScore}/100\` | **Blacklist:** \`${risk.isBlacklisted ? 'SIM' : 'NAO'}\` | **MEDs:** \`${user.med_count || 0}\``,
-    `**Total Gasto:** \`${theme.formatCurrency(user.total_spent_cents)}\` em \`${user.total_orders || 0}\` compra(s)`,
+    `**Total Gasto:** \`${theme.formatCurrency(user.total_spent_cents)}\` em \`${user.total_orders || 0}\` compra(s) aprovada(s)`,
+    `**Carrinhos Nao Concluidos:** \`${cartCounts.open_carts}\` aberto(s) | \`${cartCounts.cancelled}\` cancelado(s)`,
   ];
 
   if (risk.flags.length > 0) {
@@ -434,15 +450,21 @@ function formatDossierContainer(dossier) {
     crossLines.push('**Contas Alternativas Cruzadas:** `Nenhuma conta vinculada encontrada`');
   }
 
-  const ordersText = orders.length
-    ? orders
+  const statusPt = {
+    PAID: 'PAGO',
+    DELIVERED: 'ENTREGUE',
+    MED: 'MED / CONTESTADO',
+  };
+
+  const ordersText = paidOrders.length
+    ? paidOrders
         .slice(0, 6)
         .map(
           (o) =>
-            `- \`${o.order_id}\` | **${o.product_name || 'Produto'}** (${o.variation_name || '-'}) | \`${theme.formatCurrency(o.amount_net_cents)}\` | Status: \`${o.status}\` | Pix: \`${o.gateway || '-'}\` | ${theme.formatDateBR(o.paid_at || o.created_at)}`
+            `- \`${o.order_id}\` | **${o.product_name || 'Produto'}** (${o.variation_name || '-'}) | \`${theme.formatCurrency(o.amount_net_cents)}\` | \`${statusPt[o.status] || o.status}\` | Pagador: \`${o.payer_name || '-'}\` | ${theme.formatDateBR(o.paid_at || o.created_at)}`
         )
         .join('\n')
-    : '`Nenhum pedido registrado.`';
+    : '`Nenhuma compra aprovada registrada.`';
 
   const ticketsText = tickets.length
     ? tickets
@@ -463,22 +485,31 @@ function formatDossierContainer(dossier) {
   const sections = [
     profileLines.join('\n'),
     crossLines.join('\n'),
-    `**Historico de Compras (ultimas 6):**\n${ordersText}`,
+    `**Compras Aprovadas (ultimas 6):**\n${ordersText}`,
     `**Historico de Tickets (ultimos 5):**\n${ticketsText}`,
   ];
   if (medText) {
     sections.push(`**Casos de MED Registrados:**\n${medText}`);
   }
 
-  const latestPaidOrder = orders.find((o) => ['PAID', 'DELIVERED', 'MED'].includes(o.status));
+  const latestEligibleOrder = paidOrders.find((o) => ['PAID', 'DELIVERED'].includes(o.status));
   const buttons = [];
 
-  if (latestPaidOrder) {
+  if (latestEligibleOrder) {
     buttons.push(
       new ButtonBuilder()
-        .setCustomId(`med_quick:${latestPaidOrder.order_id}`)
-        .setLabel(`Gerar Defesa MED (${latestPaidOrder.order_id.slice(-6)})`)
+        .setCustomId(`med_quick:${latestEligibleOrder.order_id}`)
+        .setLabel(`Gerar Defesa MED (${latestEligibleOrder.order_id.slice(-6)})`)
         .setStyle(ButtonStyle.Danger)
+    );
+  }
+
+  if (medCases.length > 0) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`med_revert:${medCases[0].med_id}`)
+        .setLabel(`Reverter MED (${medCases[0].med_id.slice(-6)})`)
+        .setStyle(ButtonStyle.Secondary)
     );
   }
 
@@ -496,7 +527,7 @@ function formatDossierContainer(dossier) {
       ? theme.colors.danger
       : risk.riskScore >= 30
         ? theme.colors.warning
-        : theme.colors.primary;
+        : null;
 
   return createContainer({
     color: accentColor,
