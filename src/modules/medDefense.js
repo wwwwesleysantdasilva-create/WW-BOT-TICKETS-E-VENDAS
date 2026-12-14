@@ -6,9 +6,14 @@ const { paths } = require('../config/env');
 const { generateId } = require('../utils/crypto');
 const theme = require('../ui/theme');
 const { createContainer, buildV2Payload } = require('../ui/containerHelper');
+const { COMPANY_NAME, LOGO_DATA_URI } = require('../ui/brandAssets');
 const dataCross = require('./dataCross');
 const { logEvent, getEventsByOrder } = require('./auditService');
-const { generateChannelTranscript } = require('../utils/transcriptGenerator');
+const {
+  generateChannelTranscript,
+  extractTranscriptMessagesHtml,
+  renderLiveChannelMessagesHtml,
+} = require('../utils/transcriptGenerator');
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -50,7 +55,8 @@ async function generateMedDefensePackage({
     throw new Error(`Nenhum pedido encontrado para \`${orderQuery}\`.`);
   }
 
-  const storeName = getSetting('store_name', 'Central de Vendas');
+  const companyName = COMPANY_NAME;
+  const storeName = getSetting('store_name', COMPANY_NAME);
   const medId = generateId('MED');
   const nowIso = new Date().toISOString();
   const nowBR = theme.formatDateBR(nowIso);
@@ -71,23 +77,26 @@ async function generateMedDefensePackage({
     }
   }
 
-  // Gera transcript ao vivo do carrinho caso ainda esteja aberto
+  // Captura o historico do carrinho (de transcript salvo ou direto do topico aberto)
   let cartTranscriptPath = order.cart_transcript_path;
-  if ((!cartTranscriptPath || !fs.existsSync(cartTranscriptPath)) && order.cart_channel_id && client) {
+  let cartMessagesHtml = extractTranscriptMessagesHtml(cartTranscriptPath);
+
+  if (!cartMessagesHtml && order.cart_channel_id && client) {
     const cartCh = await client.channels.fetch(order.cart_channel_id).catch(() => null);
     if (cartCh && cartCh.isTextBased()) {
-      cartTranscriptPath = await generateChannelTranscript(cartCh, {
-        prefix: 'cart_med',
-        referenceId: order.order_id,
-        title: `Carrinho ${order.order_id}`,
-        metadata: {
-          Pedido: order.order_id,
-          Cliente: order.discord_id,
-          Status: 'MED',
-        },
-      }).catch(() => null);
-      if (cartTranscriptPath) {
-        db.prepare('UPDATE orders SET cart_transcript_path = ? WHERE order_id = ?').run(cartTranscriptPath, order.order_id);
+      const live = await renderLiveChannelMessagesHtml(cartCh).catch(() => null);
+      if (live?.html) cartMessagesHtml = live.html;
+
+      if (!cartTranscriptPath || !fs.existsSync(cartTranscriptPath)) {
+        cartTranscriptPath = await generateChannelTranscript(cartCh, {
+          prefix: 'cart_med',
+          referenceId: order.order_id,
+          title: `Carrinho ${order.order_id}`,
+          metadata: { Pedido: order.order_id, Cliente: order.discord_id, Status: 'MED' },
+        }).catch(() => null);
+        if (cartTranscriptPath) {
+          db.prepare('UPDATE orders SET cart_transcript_path = ? WHERE order_id = ?').run(cartTranscriptPath, order.order_id);
+        }
       }
     }
   }
@@ -99,109 +108,24 @@ async function generateMedDefensePackage({
     .prepare('SELECT * FROM tickets WHERE discord_id = ? ORDER BY created_at DESC LIMIT 10')
     .all(order.discord_id);
 
-  // Gera transcript ao vivo para tickets ainda abertos
-  const resolvedTicketFiles = [];
-  for (const t of userTickets.slice(0, 3)) {
-    let tPath = t.transcript_path;
-    if ((!tPath || !fs.existsSync(tPath)) && t.channel_id && client) {
+  // Captura os historicos dos tickets (salvos ou ao vivo se abertos) para embutir no mesmo HTML
+  const embeddedTickets = [];
+  for (const t of userTickets.slice(0, 5)) {
+    let tHtml = extractTranscriptMessagesHtml(t.transcript_path);
+    if (!tHtml && t.channel_id && client) {
       const tCh = await client.channels.fetch(t.channel_id).catch(() => null);
       if (tCh && tCh.isTextBased()) {
-        tPath = await generateChannelTranscript(tCh, {
-          prefix: 'ticket_med',
-          referenceId: t.ticket_id,
-          title: `Ticket ${t.ticket_id} — ${t.category_label}`,
-          metadata: {
-            Ticket: t.ticket_id,
-            Cliente: t.discord_id,
-            Categoria: t.category_label,
-            Status: t.status,
-          },
-        }).catch(() => null);
+        const live = await renderLiveChannelMessagesHtml(tCh).catch(() => null);
+        if (live?.html) tHtml = live.html;
       }
     }
-    if (tPath && fs.existsSync(tPath)) {
-      t._resolved_transcript = tPath;
-      resolvedTicketFiles.push({ ticketId: t.ticket_id, filePath: tPath });
+    if (tHtml) {
+      embeddedTickets.push({
+        ticket: t,
+        messagesHtml: tHtml,
+      });
     }
   }
-
-  const txtLines = [
-    '========================================================================',
-    `DOSSIE TECNICO DE DEFESA DE MED (MECANISMO ESPECIAL DE DEVOLUCAO - PIX)`,
-    '========================================================================',
-    `Estabelecimento: ${storeName}`,
-    `ID do Dossie MED: ${medId}`,
-    `Protocolo Informado: ${protocol || 'Nao informado'}`,
-    `Motivo da Contestacao: ${reason}`,
-    `Data de Geracao do Laudo: ${nowBR} (UTC: ${nowIso})`,
-    '',
-    '1. DECLARACAO DE ENTREGA DIGITAL INTEGRAL',
-    '------------------------------------------------------------------------',
-    'Declaramos que o produto/servico digital adquirido foi disponibilizado de',
-    'forma automatica, integral e imediata ao comprador imediatamente apos a',
-    'confirmacao bancaria da transacao Pix abaixo identificada, nao havendo',
-    'falha na prestacao do servico ou desacordo comercial.',
-    '',
-    '2. DADOS BANCARIOS E DA TRANSACAO PIX',
-    '------------------------------------------------------------------------',
-    `Pedido Interno (Order ID): ${order.order_id}`,
-    `Gateway Processador: ${order.gateway || 'N/A'}`,
-    `ID Externo Gateway: ${order.external_id || 'N/A'}`,
-    `TxID: ${order.txid || 'N/A'}`,
-    `EndToEndId (E2E): ${order.end_to_end_id || 'N/A'}`,
-    `Produto / Variacao: ${order.product_name || 'N/A'} — ${order.variation_name || 'N/A'} (Qtd: ${order.quantity})`,
-    `Valor Bruto: ${theme.formatCurrency(order.amount_gross_cents)}`,
-    `Desconto: ${theme.formatCurrency(order.amount_discount_cents)} (Cupom: ${order.coupon_code || 'Nenhum'})`,
-    `Valor Liquido Pago: ${theme.formatCurrency(order.amount_net_cents)}`,
-    `Nome do Pagador: ${order.payer_name || 'Nao retornado pela API'}`,
-    `CPF/CNPJ do Pagador: ${order.payer_document || 'Nao retornado pela API'}`,
-    `Banco / Instituicao Pagadora: ${order.payer_bank || 'Nao retornado pela API'}`,
-    `Criacao da Cobranca: ${theme.formatDateBR(order.created_at)} (UTC: ${theme.formatDateISO(order.created_at)})`,
-    `Confirmacao do Pagamento: ${theme.formatDateBR(order.paid_at)} (UTC: ${theme.formatDateISO(order.paid_at)})`,
-    '',
-    '3. PROVA DE VINCULO E IDENTIDADE DIGITAL DO COMPRADOR',
-    '------------------------------------------------------------------------',
-    `Discord ID: ${order.discord_id}`,
-    `Username / Tag: ${user.username || 'N/A'} | Nome de Exibicao: ${user.global_name || 'N/A'}`,
-    `Criacao da Conta Discord: ${theme.formatDateBR(user.account_created_at)}`,
-    `Entrada no Servidor: ${theme.formatDateBR(user.joined_server_at)}`,
-    `E-mail Informado no Checkout: ${order.customer_email || 'Nao solicitado / Nao informado'}`,
-    `Total Historico de Compras do Usuario: ${user.total_orders || 0} (${theme.formatCurrency(user.total_spent_cents || 0)})`,
-    `Contas Alternativas Cruzadas: ${linkedAccounts.length ? linkedAccounts.map((a) => `${a.discord_id} via ${a.type}`).join(', ') : 'Nenhuma'}`,
-    '',
-    '4. LOG TECNICO AUDITAVEL DA ENTREGA AUTOMATICA',
-    '------------------------------------------------------------------------',
-    `Data/Hora da Entrega: ${theme.formatDateBR(order.delivered_at)} (UTC: ${theme.formatDateISO(order.delivered_at)})`,
-    `Entrega via DM Discord: ${order.delivery_dm_ok ? `ENTREGUE (Message ID: ${order.delivery_dm_msg_id})` : 'NAO ENTREGUE NA DM (DM bloqueada pelo usuario)'}`,
-    `Entrega no Topico Privado do Carrinho: ${order.delivery_channel_ok ? `ENTREGUE (Canal: ${order.cart_channel_id} | Message ID: ${order.delivery_channel_msg_id})` : 'NAO REGISTRADA'}`,
-    `Atribuicao Automatica de Cargo: ${order.delivery_role_ok ? 'ATRIBUIDO COM SUCESSO' : 'NAO APLICAVEL / NAO CONFIGURADO'}`,
-    `Hash Criptografico de Integridade (SHA-256): ${order.delivery_proof_hash || 'N/A'}`,
-    'Conteudo Exato Entregue (Snapshot):',
-    '--- INICIO SNAPSHOT ---',
-    order.delivery_payload_snapshot || 'Sem snapshot registrado',
-    '--- FIM SNAPSHOT ---',
-    '',
-    '5. LINHA DO TEMPO CRONOLOGICA (AUDIT TRAIL)',
-    '------------------------------------------------------------------------',
-    ...(events.length
-      ? events.map((ev) => `[${theme.formatDateBR(ev.created_at)} | UTC ${theme.formatDateISO(ev.created_at)}] ${ev.event_type} — ${ev.details_json || '{}'}`)
-      : ['Nenhum evento adicional registrado.']),
-    '',
-    '6. PROVAS ANEXAS (TRANSCRIPTS DE CARRINHO E TICKETS)',
-    '------------------------------------------------------------------------',
-    `Transcript HTML do Carrinho: ${cartTranscriptPath ? path.basename(cartTranscriptPath) : 'Nao disponivel'}`,
-    'Tickets Vinculados ao Comprador:',
-    ...(userTickets.length
-      ? userTickets.map((t) => `- ${t.ticket_id} | ${t.category_label} | Status: ${t.status} | Criado: ${theme.formatDateBR(t.created_at)} | Transcript: ${t._resolved_transcript ? path.basename(t._resolved_transcript) : 'N/A'}`)
-      : ['- Nenhum ticket aberto por este usuario.']),
-  ];
-
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const baseName = `MED_${order.order_id}_${stamp}`;
-  const txtPath = path.join(paths.medDir, `${baseName}.txt`);
-  const htmlPath = path.join(paths.medDir, `${baseName}.html`);
-
-  fs.writeFileSync(txtPath, txtLines.join('\n'), 'utf8');
 
   const timelineRows = events
     .map(
@@ -213,60 +137,116 @@ async function generateMedDefensePackage({
     )
     .join('');
 
-  const ticketRows = userTickets
+  const ticketSummaryRows = userTickets
     .map(
       (t) => `<tr>
         <td><code>${escapeHtml(t.ticket_id)}</code></td>
         <td>${escapeHtml(t.category_label)}</td>
         <td>${escapeHtml(t.status)}</td>
         <td>${escapeHtml(theme.formatDateBR(t.created_at))}</td>
-        <td>${escapeHtml(t._resolved_transcript ? path.basename(t._resolved_transcript) : 'N/A')}</td>
       </tr>`
     )
     .join('');
+
+  const cartSectionHtml = cartMessagesHtml
+    ? `<div class="chat-box">${cartMessagesHtml}</div>`
+    : `<div class="empty-box">Historico de mensagens do carrinho nao disponivel (topico encerrado sem mensagens registradas).</div>`;
+
+  const ticketsAnnexHtml = embeddedTickets.length
+    ? embeddedTickets
+        .map(
+          ({ ticket: t, messagesHtml }) => `
+          <div class="ticket-block">
+            <div class="ticket-meta">
+              <strong>Ticket <code>${escapeHtml(t.ticket_id)}</code></strong> — ${escapeHtml(t.category_label)}
+              | Status: <code>${escapeHtml(t.status)}</code>
+              | Aberto em: ${escapeHtml(theme.formatDateBR(t.created_at))}
+            </div>
+            <div class="chat-box">${messagesHtml}</div>
+          </div>`
+        )
+        .join('\n')
+    : `<div class="empty-box">Nenhum historico de ticket encontrado para este comprador.</div>`;
 
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<title>Dossie Defesa MED — ${escapeHtml(order.order_id)}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${escapeHtml(companyName)} — Dossie Defesa MED ${escapeHtml(order.order_id)}</title>
 <style>
-  body { font-family: "Segoe UI", Arial, sans-serif; color: #1a1a1a; background: #f4f5f7; margin: 0; padding: 24px; }
-  .sheet { max-width: 900px; margin: 0 auto; background: #ffffff; padding: 32px; border: 1px solid #d0d7de; border-radius: 8px; }
-  .top { border-bottom: 3px solid #111; padding-bottom: 16px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-  .top h1 { margin: 0 0 6px 0; font-size: 20px; text-transform: uppercase; letter-spacing: 0.4px; }
-  .badge { background: #b91c1c; color: #fff; padding: 6px 12px; border-radius: 4px; font-weight: 700; font-size: 12px; white-space: nowrap; }
-  h2 { font-size: 15px; background: #f1f5f9; padding: 8px 12px; border-left: 4px solid #111; margin: 22px 0 10px 0; text-transform: uppercase; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 13px; }
-  th, td { border: 1px solid #cbd5e1; padding: 7px 10px; text-align: left; vertical-align: top; }
-  th { background: #f8fafc; font-weight: 700; width: 32%; }
-  pre { background: #f8fafc; border: 1px solid #cbd5e1; padding: 12px; border-radius: 4px; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
-  code { font-family: Consolas, monospace; font-size: 12px; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
-  .decl { background: #fefce8; border: 1px solid #eab308; padding: 12px 14px; border-radius: 4px; font-size: 13px; }
-  .foot { margin-top: 28px; padding-top: 12px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #475569; text-align: center; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; color: #111827; background: #f3f4f6; margin: 0; padding: 24px; line-height: 1.5; }
+  .sheet { max-width: 940px; margin: 0 auto; background: #ffffff; padding: 36px; border: 1px solid #d1d5db; border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.05); }
+  .top { border-bottom: 3px solid #111827; padding-bottom: 18px; margin-bottom: 22px; display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+  .brand-left { display: flex; align-items: center; gap: 16px; }
+  .brand-logo { width: 64px; height: 64px; border-radius: 12px; object-fit: contain; background: #111214; padding: 6px; border: 1px solid #d4af37; flex-shrink: 0; }
+  .company-name { font-size: 13px; font-weight: 800; letter-spacing: 1.2px; color: #9a7b1c; text-transform: uppercase; margin-bottom: 2px; }
+  .top h1 { margin: 0 0 4px 0; font-size: 20px; text-transform: uppercase; letter-spacing: 0.3px; color: #111827; }
+  .top-sub { font-size: 12.5px; color: #4b5563; }
+  .badge-med { background: #b91c1c; color: #ffffff; padding: 7px 14px; border-radius: 6px; font-weight: 700; font-size: 12px; white-space: nowrap; letter-spacing: 0.5px; }
+  h2 { font-size: 14px; background: #f8fafc; padding: 9px 14px; border-left: 4px solid #111827; margin: 26px 0 12px 0; text-transform: uppercase; letter-spacing: 0.4px; color: #111827; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 13px; }
+  th, td { border: 1px solid #cbd5e1; padding: 8px 11px; text-align: left; vertical-align: top; }
+  th { background: #f8fafc; font-weight: 700; width: 32%; color: #1f2937; }
+  pre { background: #f8fafc; border: 1px solid #cbd5e1; padding: 12px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 6px 0 14px 0; }
+  code { font-family: Consolas, Monaco, monospace; font-size: 12px; background: #f1f5f9; padding: 1px 5px; border-radius: 4px; color: #0f172a; }
+  .decl { background: #fffbeb; border: 1px solid #d4af37; padding: 14px 16px; border-radius: 6px; font-size: 13px; color: #1f2937; }
+  .empty-box { padding: 14px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; font-size: 13px; color: #64748b; }
+  .ticket-block { margin-bottom: 20px; }
+  .ticket-meta { font-size: 13px; background: #f1f5f9; padding: 8px 12px; border: 1px solid #cbd5e1; border-bottom: none; border-radius: 6px 6px 0 0; }
+  .chat-box { border: 1px solid #cbd5e1; border-radius: 0 0 6px 6px; background: #ffffff; padding: 8px 14px; }
+  .annex-cart .chat-box { border-radius: 6px; }
+  .msg { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid #e2e8f0; }
+  .msg:last-child { border-bottom: none; }
+  .avatar img, .avatar-ph { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; background: #e2e8f0; flex-shrink: 0; }
+  .msg-body { flex: 1; min-width: 0; }
+  .msg-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; font-size: 12.5px; }
+  .author { font-weight: 700; color: #111827; }
+  .author-id { font-size: 11px; color: #64748b; font-family: monospace; }
+  .ts { font-size: 11px; color: #64748b; margin-left: auto; }
+  .badge.bot { background: #4f46e5; color: #fff; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px; }
+  .msg-text, .v2-text { word-wrap: break-word; font-size: 13px; margin-bottom: 5px; color: #1f2937; }
+  .v2-container { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #64748b; border-radius: 5px; padding: 10px 12px; margin: 5px 0; }
+  .embed { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #4f46e5; border-radius: 5px; padding: 9px 11px; margin: 5px 0; }
+  .embed-title { font-weight: 700; margin-bottom: 3px; color: #111827; }
+  .embed-field { margin-top: 5px; }
+  .md-h3 { font-size: 14px; font-weight: 700; color: #111827; margin: 3px 0; }
+  .md-sub { font-size: 11.5px; color: #64748b; margin-top: 3px; }
+  code.inline { background: #e2e8f0; padding: 1px 4px; border-radius: 3px; font-size: 12px; color: #0f172a; }
+  .att-img img { max-width: 280px; max-height: 240px; border-radius: 5px; margin-top: 5px; border: 1px solid #cbd5e1; }
+  .att-file { margin-top: 5px; font-size: 12px; }
+  .att-file a { color: #2563eb; }
+  .page-break { margin-top: 28px; }
+  .foot { margin-top: 32px; padding-top: 14px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #4b5563; text-align: center; }
   @media print {
-    body { background: #fff; padding: 0; }
-    .sheet { border: none; border-radius: 0; padding: 0; max-width: 100%; }
+    body { background: #ffffff; padding: 0; }
+    .sheet { border: none; border-radius: 0; box-shadow: none; padding: 0; max-width: 100%; }
     h2 { break-after: avoid; }
-    tr { break-inside: avoid; }
+    tr, .msg { break-inside: avoid; }
+    .page-break { page-break-before: always; break-before: page; }
   }
 </style>
 </head>
 <body>
   <div class="sheet">
     <div class="top">
-      <div>
-        <h1>Dossie de Defesa de Contestacao Pix (MED)</h1>
-        <div style="font-size:13px;color:#475569;">
-          Estabelecimento: <strong>${escapeHtml(storeName)}</strong> | Laudo: <code>${escapeHtml(medId)}</code> | Gerado em: ${escapeHtml(nowBR)}
+      <div class="brand-left">
+        <img class="brand-logo" src="${LOGO_DATA_URI}" alt="${escapeHtml(companyName)}">
+        <div>
+          <div class="company-name">${escapeHtml(companyName)}${storeName && storeName !== companyName ? ` — ${escapeHtml(storeName)}` : ''}</div>
+          <h1>Dossie Unificado de Defesa Pix (MED)</h1>
+          <div class="top-sub">
+            Laudo: <code>${escapeHtml(medId)}</code> | Pedido: <code>${escapeHtml(order.order_id)}</code> | Emitido em: ${escapeHtml(nowBR)}
+          </div>
         </div>
       </div>
-      <div class="badge">DEFESA DE MED</div>
+      <div class="badge-med">DEFESA DE MED</div>
     </div>
 
     <div class="decl">
-      <strong>Resumo Executivo e Declaracao de Entrega Digital:</strong>
-      O estabelecimento <strong>${escapeHtml(storeName)}</strong> comprova por meio dos registros tecnicos abaixo que a transacao Pix <code>${escapeHtml(order.end_to_end_id || order.txid || order.order_id)}</code> foi devidamente liquidada e teve seu bem digital entregue automaticamente ao comprador em <strong>${escapeHtml(theme.formatDateBR(order.delivered_at))}</strong>.
+      <strong>Declaracao Oficial de Entrega Digital Integral (${escapeHtml(companyName)}):</strong><br>
+      A empresa <strong>${escapeHtml(companyName)}</strong> comprova por meio dos registros bancarios, criptograficos e conversas anexas neste documento unico que a transacao Pix <code>${escapeHtml(order.end_to_end_id || order.txid || order.order_id)}</code> foi devidamente liquidada e teve o bem digital entregue automaticamente ao comprador em <strong>${escapeHtml(theme.formatDateBR(order.delivered_at))}</strong>, inexistindo falha na entrega ou desacordo comercial.
       ${protocol ? `<br><strong>Protocolo da Contestacao:</strong> <code>${escapeHtml(protocol)}</code>` : ''}
       <br><strong>Motivo Registrado:</strong> ${escapeHtml(reason)}
     </div>
@@ -277,15 +257,15 @@ async function generateMedDefensePackage({
       <tr><th>Gateway Processador</th><td>${escapeHtml(order.gateway || 'N/A')} (ID Externo: <code>${escapeHtml(order.external_id || 'N/A')}</code>)</td></tr>
       <tr><th>TxID</th><td><code>${escapeHtml(order.txid || 'N/A')}</code></td></tr>
       <tr><th>EndToEndId (E2E)</th><td><code>${escapeHtml(order.end_to_end_id || 'N/A')}</code></td></tr>
-      <tr><th>Item Adquirido</th><td><strong>${escapeHtml(order.product_name || 'N/A')}</strong> — ${escapeHtml(order.variation_name || 'N/A')} (Qtd: ${escapeHtml(order.quantity)})</td></tr>
+      <tr><th>Produto / Variacao</th><td><strong>${escapeHtml(order.product_name || 'N/A')}</strong> — ${escapeHtml(order.variation_name || 'N/A')} (Qtd: ${escapeHtml(order.quantity)})</td></tr>
       <tr><th>Valor Pago</th><td><strong>${escapeHtml(theme.formatCurrency(order.amount_net_cents))}</strong> (Bruto: ${escapeHtml(theme.formatCurrency(order.amount_gross_cents))} | Desconto: ${escapeHtml(theme.formatCurrency(order.amount_discount_cents))})</td></tr>
       <tr><th>Pagador (Nome / Documento / Banco)</th><td>${escapeHtml(order.payer_name || 'N/A')} | Doc: <code>${escapeHtml(order.payer_document || 'N/A')}</code> | Banco: ${escapeHtml(order.payer_bank || 'N/A')}</td></tr>
-      <tr><th>Timestamp Criacao / Aprovacao</th><td>Criado: ${escapeHtml(theme.formatDateBR(order.created_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.created_at))})<br>Aprovado: ${escapeHtml(theme.formatDateBR(order.paid_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.paid_at))})</td></tr>
+      <tr><th>Timestamps (Criacao / Confirmacao)</th><td>Criado: ${escapeHtml(theme.formatDateBR(order.created_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.created_at))})<br>Confirmado: ${escapeHtml(theme.formatDateBR(order.paid_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.paid_at))})</td></tr>
     </table>
 
-    <h2>2. Prova de Vinculo e Identidade Digital</h2>
+    <h2>2. Prova de Vinculo e Identidade Digital do Comprador</h2>
     <table>
-      <tr><th>Discord ID / Username</th><td><code>${escapeHtml(order.discord_id)}</code> — ${escapeHtml(user.username || 'N/A')} (${escapeHtml(user.global_name || 'N/A')})</td></tr>
+      <tr><th>Discord ID / Usuario</th><td><code>${escapeHtml(order.discord_id)}</code> — ${escapeHtml(user.username || 'N/A')} (${escapeHtml(user.global_name || 'N/A')})</td></tr>
       <tr><th>Criacao da Conta / Entrada no Servidor</th><td>Conta criada: ${escapeHtml(theme.formatDateBR(user.account_created_at))} | Entrada no servidor: ${escapeHtml(theme.formatDateBR(user.joined_server_at))}</td></tr>
       <tr><th>E-mail no Checkout</th><td>${escapeHtml(order.customer_email || 'Nao informado')}</td></tr>
       <tr><th>Contas Alternativas Cruzadas</th><td>${linkedAccounts.length ? escapeHtml(linkedAccounts.map((a) => `${a.discord_id} (${a.type})`).join(', ')) : 'Nenhuma'}</td></tr>
@@ -308,57 +288,54 @@ async function generateMedDefensePackage({
       ${timelineRows || '<tr><td colspan="3">Sem eventos registrados.</td></tr>'}
     </table>
 
-    <h2>5. Provas Anexas (Transcripts de Carrinho e Tickets)</h2>
+    <h2>5. Resumo de Atendimentos (Tickets)</h2>
     <table>
-      <tr><th>Transcript do Carrinho da Compra</th><td><code>${escapeHtml(cartTranscriptPath ? path.basename(cartTranscriptPath) : 'Nao disponivel')}</code></td></tr>
-    </table>
-    <table>
-      <tr><th>Ticket ID</th><th>Categoria</th><th>Status</th><th>Data</th><th>Arquivo Transcript</th></tr>
-      ${ticketRows || '<tr><td colspan="5">Nenhum ticket registrado para este usuario.</td></tr>'}
+      <tr><th>Ticket ID</th><th>Categoria</th><th>Status</th><th>Data de Abertura</th></tr>
+      ${ticketSummaryRows || '<tr><td colspan="4">Nenhum ticket registrado para este usuario.</td></tr>'}
     </table>
 
+    <div class="page-break annex-cart">
+      <h2>Anexo I — Historico Completo do Carrinho (${escapeHtml(order.order_id)})</h2>
+      ${cartSectionHtml}
+    </div>
+
+    <div class="page-break">
+      <h2>Anexo II — Historico Completo de Tickets do Comprador (${embeddedTickets.length})</h2>
+      ${ticketsAnnexHtml}
+    </div>
+
     <div class="foot">
-      Documento gerado automaticamente pelo sistema auditavel de vendas e logs — Pronto para impressao em PDF (Ctrl+P / Salvar como PDF).
+      <strong>${escapeHtml(companyName)}</strong> — Documento Unificado de Defesa de MED (${escapeHtml(medId)}) | Pronto para salvar/imprimir em PDF (Ctrl+P / Compartilhar &gt; Imprimir).
     </div>
   </div>
 </body>
 </html>`;
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const fileName = `DEFESA_MED_WW_SENSI_${order.order_id}_${stamp}.html`;
+  const htmlPath = path.join(paths.medDir, fileName);
 
   fs.writeFileSync(htmlPath, html, 'utf8');
 
   db.prepare(
     `INSERT INTO med_cases (med_id, order_id, discord_id, protocol, reason, html_path, txt_path, created_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(medId, order.order_id, order.discord_id, protocol || null, reason, htmlPath, txtPath, actorId);
+  ).run(medId, order.order_id, order.discord_id, protocol || null, reason, htmlPath, '', actorId);
 
   logEvent({
     eventType: 'MED_DEFENSE_GENERATED',
     discordId: order.discord_id,
     orderId: order.order_id,
     actorId,
-    details: { medId, protocol, htmlPath, txtPath, autoBlacklist },
+    details: { medId, protocol, htmlPath, autoBlacklist, embeddedTickets: embeddedTickets.length },
   });
 
-  const attachments = [
-    new AttachmentBuilder(htmlPath, { name: path.basename(htmlPath) }),
-    new AttachmentBuilder(txtPath, { name: path.basename(txtPath) }),
-  ];
-
-  if (cartTranscriptPath && fs.existsSync(cartTranscriptPath)) {
-    attachments.push(
-      new AttachmentBuilder(cartTranscriptPath, { name: `CARRINHO_${path.basename(cartTranscriptPath)}` })
-    );
-  }
-
-  for (const tf of resolvedTicketFiles) {
-    attachments.push(
-      new AttachmentBuilder(tf.filePath, { name: `TICKET_${tf.ticketId}_${path.basename(tf.filePath)}` })
-    );
-  }
+  // Apenas 1 unico arquivo completo enviado no Discord
+  const attachments = [new AttachmentBuilder(htmlPath, { name: fileName })];
 
   const summaryContainer = createContainer({
     color: theme.colors.danger,
-    title: `Pacote de Defesa de MED Gerado — ${medId}`,
+    title: `${companyName} — Defesa de MED (${medId})`,
     sections: [
       [
         `**Pedido:** \`${order.order_id}\` | **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
@@ -369,11 +346,9 @@ async function generateMedDefensePackage({
         `**Blacklist Automatica:** \`${autoBlacklist ? 'APLICADA (ID + CPF/CNPJ + E-mail)' : 'NAO APLICADA'}\``,
       ].join('\n'),
       [
-        '**Arquivos Anexados:**',
-        `- Dossie HTML pronto para salvar em PDF (\`${path.basename(htmlPath)}\`)`,
-        `- Dossie TXT auditavel (\`${path.basename(txtPath)}\`)`,
-        cartTranscriptPath ? '- Transcript HTML do carrinho da compra' : '- Carrinho sem transcript disponivel',
-        `- Tickets anexados: \`${resolvedTicketFiles.length}\``,
+        '**Arquivo Unificado Anexado (pronto para PDF):**',
+        `- \`${fileName}\``,
+        `- Inclui: Logo **${companyName}**, Laudo Bancario/SHA-256, Audit Trail, Carrinho (${cartMessagesHtml ? 'embutido' : 'sem mensagens'}) e \`${embeddedTickets.length}\` ticket(s).`,
       ].join('\n'),
     ],
     footer: `Salvo permanentemente no volume /data/med | ${nowBR}`,
@@ -391,7 +366,7 @@ async function generateMedDefensePackage({
     medId,
     order,
     htmlPath,
-    txtPath,
+    txtPath: '',
     summaryContainer,
     attachments,
   };
