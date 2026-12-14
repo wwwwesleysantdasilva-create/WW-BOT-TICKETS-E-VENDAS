@@ -6,6 +6,9 @@ const {
   ButtonStyle,
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
+  ChannelSelectMenuBuilder,
+  ChannelType,
+  PermissionFlagsBits,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -43,6 +46,115 @@ function cleanIdList(raw) {
     .split(/[,\s]+/)
     .map((s) => s.replace(/\D/g, '').trim())
     .filter(Boolean);
+}
+
+const CHANNEL_SETTING_LABELS = {
+  cart_category_id: 'Categoria de Carrinhos',
+  ticket_category_id: 'Categoria de Tickets',
+  log_sales_channel_id: 'Log de Vendas',
+  log_stock_channel_id: 'Log de Estoque',
+  log_tickets_channel_id: 'Log de Tickets (Transcripts)',
+  log_security_channel_id: 'Log de Seguranca / Antifraude',
+  log_med_channel_id: 'Log de Defesa MED',
+  log_ratings_channel_id: 'Log de Avaliacoes',
+};
+
+async function autoCreateServerChannels(guild) {
+  const me = guild.members.me || (await guild.members.fetchMe());
+  if (!me.permissions.has(PermissionFlagsBits.ManageChannels)) {
+    throw new Error('O bot precisa da permissao **Gerenciar Canais** (`ManageChannels`) para criar categorias e logs automaticamente.');
+  }
+
+  const staffRoles = getSettingJson('staff_role_ids', []);
+  const adminRoles = getSettingJson('admin_role_ids', []);
+  const allowedRoleIds = [...new Set([...staffRoles, ...adminRoles])].filter(
+    (roleId) => guild.roles.cache.has(roleId)
+  );
+
+  const privateOverwrites = [
+    {
+      id: guild.roles.everyone.id,
+      deny: [PermissionFlagsBits.ViewChannel],
+    },
+    {
+      id: me.id,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.AttachFiles,
+        PermissionFlagsBits.EmbedLinks,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.ManageChannels,
+      ],
+    },
+    ...allowedRoleIds.map((roleId) => ({
+      id: roleId,
+      allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+    })),
+  ];
+
+  const summary = [];
+
+  async function ensureCategory(settingKey, name) {
+    const existingId = getSetting(settingKey, '');
+    const existing = existingId ? guild.channels.cache.get(existingId) : null;
+    if (existing && existing.type === ChannelType.GuildCategory) {
+      summary.push(`- ${CHANNEL_SETTING_LABELS[settingKey]}: <#${existing.id}> *(ja existia)*`);
+      return existing;
+    }
+
+    const created = await guild.channels.create({
+      name,
+      type: ChannelType.GuildCategory,
+      permissionOverwrites: privateOverwrites,
+    });
+    setSetting(settingKey, created.id);
+    summary.push(`- ${CHANNEL_SETTING_LABELS[settingKey]}: <#${created.id}> *(criado)*`);
+    return created;
+  }
+
+  await ensureCategory('cart_category_id', '🛒・CARRINHOS');
+  await ensureCategory('ticket_category_id', '🎫・TICKETS');
+
+  let logsCategory = guild.channels.cache.find(
+    (c) => c.type === ChannelType.GuildCategory && c.name === '📁・LOGS WW BOT'
+  );
+  if (!logsCategory) {
+    logsCategory = await guild.channels.create({
+      name: '📁・LOGS WW BOT',
+      type: ChannelType.GuildCategory,
+      permissionOverwrites: privateOverwrites,
+    });
+  }
+
+  const logDefs = [
+    ['log_sales_channel_id', '📦・log-vendas'],
+    ['log_stock_channel_id', '🔑・log-estoque'],
+    ['log_tickets_channel_id', '🎫・log-tickets'],
+    ['log_security_channel_id', '🛡️・log-antifraude'],
+    ['log_med_channel_id', '⚖️・log-defesa-med'],
+    ['log_ratings_channel_id', '⭐・log-avaliacoes'],
+  ];
+
+  for (const [settingKey, channelName] of logDefs) {
+    const existingId = getSetting(settingKey, '');
+    const existing = existingId ? guild.channels.cache.get(existingId) : null;
+    if (existing && existing.isTextBased()) {
+      summary.push(`- ${CHANNEL_SETTING_LABELS[settingKey]}: <#${existing.id}> *(ja existia)*`);
+      continue;
+    }
+
+    const created = await guild.channels.create({
+      name: channelName,
+      type: ChannelType.GuildText,
+      parent: logsCategory.id,
+      permissionOverwrites: privateOverwrites,
+    });
+    setSetting(settingKey, created.id);
+    summary.push(`- ${CHANNEL_SETTING_LABELS[settingKey]}: <#${created.id}> *(criado)*`);
+  }
+
+  return summary;
 }
 
 // -------------------- VIEWS DO PAINEL --------------------
@@ -271,6 +383,40 @@ function buildProductDetailView(productId) {
   });
 }
 
+function buildProductPublishSelectView(productId, currentChannelId) {
+  const product = salesService.getProductWithVariations(productId);
+  if (!product) return buildProductsView();
+
+  const desc = [
+    `Selecione abaixo o canal onde a vitrine de **${product.name}** (\`#${product.id}\`) sera publicada.`,
+    `Canal atual desta conversa: <#${currentChannelId}>`,
+  ].join('\n');
+
+  const channelSelect = new ChannelSelectMenuBuilder()
+    .setCustomId(`panel_sel_prod_publish:${product.id}`)
+    .setPlaceholder('Selecionar canal para publicar a vitrine')
+    .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+
+  const btnRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`panel_prod_publish_here:${product.id}`)
+      .setLabel('Publicar neste canal')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`panel_prod_back:${product.id}`)
+      .setLabel('Voltar')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  return createContainer({
+    color: theme.colors.primary,
+    title: `Publicar Vitrine — ${product.name}`,
+    sections: [desc],
+    actionRows: [new ActionRowBuilder().addComponents(channelSelect), btnRow],
+    footer: 'Ao selecionar um canal no menu, a vitrine e enviada imediatamente.',
+  });
+}
+
 function buildVariationDetailView(variationId) {
   const v = salesService.getVariationById(variationId);
   if (!v) return buildProductsView();
@@ -390,13 +536,44 @@ function buildTicketsView() {
   });
 }
 
+function buildTicketPublishSelectView(currentChannelId) {
+  const desc = [
+    'Selecione abaixo o canal onde o **Painel de Atendimento (Tickets)** sera publicado.',
+    `Canal atual desta conversa: <#${currentChannelId}>`,
+  ].join('\n');
+
+  const channelSelect = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_sel_tkt_publish')
+    .setPlaceholder('Selecionar canal para publicar painel de tickets')
+    .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+
+  const btnRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('panel_tkt_publish_here')
+      .setLabel('Publicar neste canal')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId('panel_nav:tickets')
+      .setLabel('Voltar')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  return createContainer({
+    color: theme.colors.primary,
+    title: 'Publicar Painel de Tickets',
+    sections: [desc],
+    actionRows: [new ActionRowBuilder().addComponents(channelSelect), btnRow],
+    footer: 'Ao selecionar o canal, o painel e publicado automaticamente.',
+  });
+}
+
 function buildChannelsView() {
   const staffRoles = getSettingJson('staff_role_ids', []);
   const adminRoles = getSettingJson('admin_role_ids', []);
 
   const fmtCh = (key) => {
     const val = getSetting(key, '');
-    return val ? `<#${val}> (\`${val}\`)` : '`Nao definido`';
+    return val ? `<#${val}>` : '`Nao definido`';
   };
 
   const lines = [
@@ -412,9 +589,13 @@ function buildChannelsView() {
     `**Cargos de Admin:** ${adminRoles.length ? adminRoles.map((r) => `<@&${r}>`).join(', ') : '`Apenas Permissao Administrador`'}`,
   ].join('\n');
 
-  const row = new ActionRowBuilder().addComponents(
+  const row1 = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('panel_ch_cats').setLabel('Categorias e Logs Principais').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('panel_ch_logs2').setLabel('Logs Antifraude / MED / Notas').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('panel_ch_auto_create').setLabel('Criar Canais Automaticamente').setStyle(ButtonStyle.Success)
+  );
+
+  const row2 = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('panel_ch_roles').setLabel('Cargos Staff e Admin').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar ao Inicio').setStyle(ButtonStyle.Secondary)
   );
@@ -423,8 +604,120 @@ function buildChannelsView() {
     color: theme.colors.primary,
     title: 'Canais de Logs, Categorias e Cargos',
     sections: [lines],
-    actionRows: [row],
-    footer: 'Cole o ID do canal/categoria/cargo nos modals abaixo.',
+    actionRows: [row1, row2],
+    footer: 'Selecione os canais nos menus nativos ou clique em Criar Canais Automaticamente.',
+  });
+}
+
+function buildChannelsMainSelectView() {
+  const fmtCh = (key) => {
+    const val = getSetting(key, '');
+    return val ? `<#${val}>` : '`Nao definido`';
+  };
+
+  const lines = [
+    'Selecione cada categoria ou canal de log diretamente nos menus abaixo:',
+    '',
+    `**1. Categoria de Carrinhos:** ${fmtCh('cart_category_id')}`,
+    `**2. Categoria de Tickets:** ${fmtCh('ticket_category_id')}`,
+    `**3. Log de Vendas:** ${fmtCh('log_sales_channel_id')}`,
+    `**4. Log de Estoque:** ${fmtCh('log_stock_channel_id')}`,
+  ].join('\n');
+
+  const selCartCat = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_ch_set:main:cart_category_id')
+    .setPlaceholder('1. Selecionar Categoria de Carrinhos')
+    .setChannelTypes([ChannelType.GuildCategory]);
+
+  const selTktCat = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_ch_set:main:ticket_category_id')
+    .setPlaceholder('2. Selecionar Categoria de Tickets')
+    .setChannelTypes([ChannelType.GuildCategory]);
+
+  const selLogSales = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_ch_set:main:log_sales_channel_id')
+    .setPlaceholder('3. Selecionar Canal Log de Vendas')
+    .setChannelTypes([ChannelType.GuildText]);
+
+  const selLogStock = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_ch_set:main:log_stock_channel_id')
+    .setPlaceholder('4. Selecionar Canal Log de Estoque')
+    .setChannelTypes([ChannelType.GuildText]);
+
+  const btnRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('panel_ch_logs2').setLabel('Proximo: Logs Tickets / MED / Notas').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('panel_ch_auto_create').setLabel('Criar Todos Automaticamente').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('panel_nav:channels').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
+  );
+
+  return createContainer({
+    color: theme.colors.primary,
+    title: 'Categorias e Logs Principais (1/2)',
+    sections: [lines],
+    actionRows: [
+      new ActionRowBuilder().addComponents(selCartCat),
+      new ActionRowBuilder().addComponents(selTktCat),
+      new ActionRowBuilder().addComponents(selLogSales),
+      new ActionRowBuilder().addComponents(selLogStock),
+      btnRow,
+    ],
+    footer: 'Cada selecao e salva instantaneamente no SQLite.',
+  });
+}
+
+function buildChannelsLogs2SelectView() {
+  const fmtCh = (key) => {
+    const val = getSetting(key, '');
+    return val ? `<#${val}>` : '`Nao definido`';
+  };
+
+  const lines = [
+    'Selecione os canais restantes diretamente nos menus abaixo:',
+    '',
+    `**5. Log de Tickets (Transcripts):** ${fmtCh('log_tickets_channel_id')}`,
+    `**6. Log de Seguranca / Antifraude:** ${fmtCh('log_security_channel_id')}`,
+    `**7. Log de Defesa MED:** ${fmtCh('log_med_channel_id')}`,
+    `**8. Log de Avaliacoes:** ${fmtCh('log_ratings_channel_id')}`,
+  ].join('\n');
+
+  const selLogTickets = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_ch_set:logs2:log_tickets_channel_id')
+    .setPlaceholder('5. Selecionar Canal Log de Tickets')
+    .setChannelTypes([ChannelType.GuildText]);
+
+  const selLogSec = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_ch_set:logs2:log_security_channel_id')
+    .setPlaceholder('6. Selecionar Canal Alertas Antifraude')
+    .setChannelTypes([ChannelType.GuildText]);
+
+  const selLogMed = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_ch_set:logs2:log_med_channel_id')
+    .setPlaceholder('7. Selecionar Canal Defesa de MED')
+    .setChannelTypes([ChannelType.GuildText]);
+
+  const selLogRatings = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_ch_set:logs2:log_ratings_channel_id')
+    .setPlaceholder('8. Selecionar Canal Avaliacoes')
+    .setChannelTypes([ChannelType.GuildText]);
+
+  const btnRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('panel_ch_cats').setLabel('Anterior: Categorias e Vendas').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('panel_ch_auto_create').setLabel('Criar Todos Automaticamente').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('panel_nav:channels').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
+  );
+
+  return createContainer({
+    color: theme.colors.primary,
+    title: 'Logs de Tickets, Antifraude e MED (2/2)',
+    sections: [lines],
+    actionRows: [
+      new ActionRowBuilder().addComponents(selLogTickets),
+      new ActionRowBuilder().addComponents(selLogSec),
+      new ActionRowBuilder().addComponents(selLogMed),
+      new ActionRowBuilder().addComponents(selLogRatings),
+      btnRow,
+    ],
+    footer: 'Cada selecao e salva instantaneamente no SQLite.',
   });
 }
 
@@ -732,28 +1025,33 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isButton() && customId.startsWith('panel_prod_publish:')) {
     const prodId = Number(customId.split(':')[1]);
-    const modal = new ModalBuilder().setCustomId(`panel_modal_prod_publish:${prodId}`).setTitle('Publicar Painel de Vendas');
-    modal.addComponents(
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('channel_id')
-          .setLabel('ID do canal onde publicar (vazio = canal atual)')
-          .setValue(interaction.channelId)
-          .setStyle(TextInputStyle.Short)
-          .setRequired(false)
-      )
-    );
-    await interaction.showModal(modal);
+    await interaction.update(buildV2UpdatePayload(buildProductPublishSelectView(prodId, interaction.channelId)));
     return true;
   }
 
-  if (interaction.isModalSubmit() && customId.startsWith('panel_modal_prod_publish:')) {
+  if (interaction.isChannelSelectMenu() && customId.startsWith('panel_sel_prod_publish:')) {
     const prodId = Number(customId.split(':')[1]);
-    const chId = cleanId(interaction.fields.getTextInputValue('channel_id')) || interaction.channelId;
+    const chId = interaction.values[0];
     try {
       await cartHandler.publishProductPanel(interaction.client, prodId, chId);
-      await interaction.reply(
-        buildStatusPayload({ type: 'success', title: 'Painel Publicado', message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`, ephemeral: true })
+      await interaction.update(buildV2UpdatePayload(buildProductDetailView(prodId)));
+      await interaction.followUp(
+        buildStatusPayload({ type: 'success', title: 'Vitrine Publicada', message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`, ephemeral: true })
+      );
+    } catch (err) {
+      await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Erro', message: err.message, ephemeral: true }));
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_prod_publish_here:')) {
+    const prodId = Number(customId.split(':')[1]);
+    const chId = interaction.channelId;
+    try {
+      await cartHandler.publishProductPanel(interaction.client, prodId, chId);
+      await interaction.update(buildV2UpdatePayload(buildProductDetailView(prodId)));
+      await interaction.followUp(
+        buildStatusPayload({ type: 'success', title: 'Vitrine Publicada', message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`, ephemeral: true })
       );
     } catch (err) {
       await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Erro', message: err.message, ephemeral: true }));
@@ -976,20 +1274,27 @@ async function handlePanelInteraction(interaction) {
 
   // ---- TICKETS ----
   if (interaction.isButton() && customId === 'panel_tkt_publish') {
-    const modal = new ModalBuilder().setCustomId('panel_modal_tkt_publish').setTitle('Publicar Painel de Tickets');
-    modal.addComponents(
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId('channel_id').setLabel('ID do canal (vazio = canal atual)').setValue(interaction.channelId).setStyle(TextInputStyle.Short).setRequired(false)
-      )
-    );
-    await interaction.showModal(modal);
+    await interaction.update(buildV2UpdatePayload(buildTicketPublishSelectView(interaction.channelId)));
     return true;
   }
 
-  if (interaction.isModalSubmit() && customId === 'panel_modal_tkt_publish') {
-    const chId = cleanId(interaction.fields.getTextInputValue('channel_id')) || interaction.channelId;
+  if (interaction.isChannelSelectMenu() && customId === 'panel_sel_tkt_publish') {
+    const chId = interaction.values[0];
     await ticketService.publishTicketPanel(interaction.client, chId);
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Painel de Tickets Publicado', message: `Enviado em <#${chId}>.`, ephemeral: true }));
+    await interaction.update(buildV2UpdatePayload(buildTicketsView()));
+    await interaction.followUp(
+      buildStatusPayload({ type: 'success', title: 'Painel de Tickets Publicado', message: `Enviado em <#${chId}>.`, ephemeral: true })
+    );
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_publish_here') {
+    const chId = interaction.channelId;
+    await ticketService.publishTicketPanel(interaction.client, chId);
+    await interaction.update(buildV2UpdatePayload(buildTicketsView()));
+    await interaction.followUp(
+      buildStatusPayload({ type: 'success', title: 'Painel de Tickets Publicado', message: `Enviado em <#${chId}>.`, ephemeral: true })
+    );
     return true;
   }
 
@@ -1043,44 +1348,49 @@ async function handlePanelInteraction(interaction) {
     return true;
   }
 
-  // ---- CANAIS E CARGOS ----
+  // ---- CANAIS E CARGOS (COM SELECT MENU NATIVO + CRIACAO AUTOMATICA) ----
   if (interaction.isButton() && customId === 'panel_ch_cats') {
-    const modal = new ModalBuilder().setCustomId('panel_modal_ch_cats').setTitle('Categorias e Logs Principais');
-    modal.addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('cart_category_id').setLabel('ID Categoria de Carrinhos').setValue(getSetting('cart_category_id', '')).setStyle(TextInputStyle.Short).setRequired(false)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('ticket_category_id').setLabel('ID Categoria de Tickets').setValue(getSetting('ticket_category_id', '')).setStyle(TextInputStyle.Short).setRequired(false)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('log_sales_channel_id').setLabel('ID Canal Log de Vendas').setValue(getSetting('log_sales_channel_id', '')).setStyle(TextInputStyle.Short).setRequired(false)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('log_stock_channel_id').setLabel('ID Canal Log de Estoque').setValue(getSetting('log_stock_channel_id', '')).setStyle(TextInputStyle.Short).setRequired(false)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('log_tickets_channel_id').setLabel('ID Canal Log de Tickets').setValue(getSetting('log_tickets_channel_id', '')).setStyle(TextInputStyle.Short).setRequired(false))
-    );
-    await interaction.showModal(modal);
-    return true;
-  }
-
-  if (interaction.isModalSubmit() && customId === 'panel_modal_ch_cats') {
-    for (const k of ['cart_category_id', 'ticket_category_id', 'log_sales_channel_id', 'log_stock_channel_id', 'log_tickets_channel_id']) {
-      setSetting(k, cleanId(interaction.fields.getTextInputValue(k)));
-    }
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Canais Salvos', message: 'Categorias e logs principais atualizados.', ephemeral: true }));
+    await interaction.update(buildV2UpdatePayload(buildChannelsMainSelectView()));
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_ch_logs2') {
-    const modal = new ModalBuilder().setCustomId('panel_modal_ch_logs2').setTitle('Logs Antifraude, MED e Avaliacoes');
-    modal.addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('log_security_channel_id').setLabel('ID Canal Alertas Antifraude').setValue(getSetting('log_security_channel_id', '')).setStyle(TextInputStyle.Short).setRequired(false)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('log_med_channel_id').setLabel('ID Canal Defesa de MED').setValue(getSetting('log_med_channel_id', '')).setStyle(TextInputStyle.Short).setRequired(false)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('log_ratings_channel_id').setLabel('ID Canal Avaliacoes de Tickets').setValue(getSetting('log_ratings_channel_id', '')).setStyle(TextInputStyle.Short).setRequired(false))
-    );
-    await interaction.showModal(modal);
+    await interaction.update(buildV2UpdatePayload(buildChannelsLogs2SelectView()));
     return true;
   }
 
-  if (interaction.isModalSubmit() && customId === 'panel_modal_ch_logs2') {
-    for (const k of ['log_security_channel_id', 'log_med_channel_id', 'log_ratings_channel_id']) {
-      setSetting(k, cleanId(interaction.fields.getTextInputValue(k)));
+  if (interaction.isChannelSelectMenu() && customId.startsWith('panel_ch_set:')) {
+    const [, screen, settingKey] = customId.split(':');
+    const selectedId = interaction.values[0];
+    setSetting(settingKey, selectedId);
+    const nextView = screen === 'logs2' ? buildChannelsLogs2SelectView() : buildChannelsMainSelectView();
+    await interaction.update(buildV2UpdatePayload(nextView));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_ch_auto_create') {
+    await interaction.deferUpdate();
+    try {
+      const summary = await autoCreateServerChannels(interaction.guild);
+      await interaction.editReply(buildV2UpdatePayload(buildChannelsView()));
+      await interaction.followUp(
+        buildStatusPayload({
+          type: 'success',
+          title: 'Canais e Categorias Criados',
+          message: summary.join('\n'),
+          ephemeral: true,
+        })
+      );
+    } catch (err) {
+      await interaction.followUp(
+        buildStatusPayload({
+          type: 'danger',
+          title: 'Erro ao Criar Canais',
+          message: err.message,
+          ephemeral: true,
+        })
+      );
     }
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Logs Salvos', message: 'Canais de Seguranca, MED e Avaliacoes atualizados.', ephemeral: true }));
     return true;
   }
 
