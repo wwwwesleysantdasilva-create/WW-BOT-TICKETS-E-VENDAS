@@ -40,10 +40,54 @@ function updateProduct(productId, patch = {}) {
 
 function deleteProduct(productId) {
   const db = getDb();
-  return db.prepare('DELETE FROM products WHERE id = ?').run(productId).changes > 0;
+  const id = Number(productId);
+
+  const tx = db.transaction(() => {
+    const variations = db.prepare('SELECT id FROM product_variations WHERE product_id = ?').all(id);
+    const varIds = variations.map((v) => v.id);
+
+    const paidCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM orders WHERE product_id = ? AND status IN ('PAID', 'DELIVERED', 'MED')")
+      .get(id).cnt;
+
+    if (paidCount > 0) {
+      if (varIds.length > 0) {
+        const placeholders = varIds.map(() => '?').join(',');
+        db.prepare(`DELETE FROM stock_items WHERE variation_id IN (${placeholders}) AND status = 'AVAILABLE'`).run(...varIds);
+        db.prepare('UPDATE product_variations SET is_active = 0 WHERE product_id = ?').run(id);
+      }
+      db.prepare('UPDATE coupons SET product_id = NULL WHERE product_id = ?').run(id);
+      return (
+        db
+          .prepare(
+            "UPDATE products SET is_active = 0, panel_channel_id = NULL, panel_message_id = NULL, updated_at = datetime('now') WHERE id = ?"
+          )
+          .run(id).changes > 0
+      );
+    }
+
+    const unpaidOrders = db.prepare('SELECT order_id FROM orders WHERE product_id = ?').all(id);
+    if (unpaidOrders.length > 0) {
+      const orderPlaceholders = unpaidOrders.map(() => '?').join(',');
+      const orderIds = unpaidOrders.map((o) => o.order_id);
+      db.prepare(`DELETE FROM coupon_usages WHERE order_id IN (${orderPlaceholders})`).run(...orderIds);
+      db.prepare('DELETE FROM orders WHERE product_id = ?').run(id);
+    }
+
+    if (varIds.length > 0) {
+      const placeholders = varIds.map(() => '?').join(',');
+      db.prepare(`DELETE FROM stock_items WHERE variation_id IN (${placeholders})`).run(...varIds);
+      db.prepare('DELETE FROM product_variations WHERE product_id = ?').run(id);
+    }
+
+    db.prepare('UPDATE coupons SET product_id = NULL WHERE product_id = ?').run(id);
+    return db.prepare('DELETE FROM products WHERE id = ?').run(id).changes > 0;
+  });
+
+  return tx();
 }
 
-function listProducts(onlyActive = false) {
+function listProducts(onlyActive = true) {
   const db = getDb();
   const sql = onlyActive
     ? 'SELECT * FROM products WHERE is_active = 1 ORDER BY id DESC'
@@ -63,7 +107,6 @@ function getVariationStockInfo(variation) {
     return { available: count, label: `${count} unidade(s)` };
   }
 
-  // FIXO
   if (variation.max_sales && variation.max_sales > 0) {
     const remaining = Math.max(0, variation.max_sales - Number(variation.sold_count || 0));
     return { available: remaining, label: `${remaining}/${variation.max_sales} vaga(s)` };
@@ -146,7 +189,31 @@ function updateVariation(variationId, patch = {}) {
 
 function deleteVariation(variationId) {
   const db = getDb();
-  return db.prepare('DELETE FROM product_variations WHERE id = ?').run(variationId).changes > 0;
+  const id = Number(variationId);
+
+  const tx = db.transaction(() => {
+    const paidCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM orders WHERE variation_id = ? AND status IN ('PAID', 'DELIVERED', 'MED')")
+      .get(id).cnt;
+
+    if (paidCount > 0) {
+      db.prepare("DELETE FROM stock_items WHERE variation_id = ? AND status = 'AVAILABLE'").run(id);
+      return db.prepare('UPDATE product_variations SET is_active = 0 WHERE id = ?').run(id).changes > 0;
+    }
+
+    const unpaidOrders = db.prepare('SELECT order_id FROM orders WHERE variation_id = ?').all(id);
+    if (unpaidOrders.length > 0) {
+      const orderPlaceholders = unpaidOrders.map(() => '?').join(',');
+      const orderIds = unpaidOrders.map((o) => o.order_id);
+      db.prepare(`DELETE FROM coupon_usages WHERE order_id IN (${orderPlaceholders})`).run(...orderIds);
+      db.prepare('DELETE FROM orders WHERE variation_id = ?').run(id);
+    }
+
+    db.prepare('DELETE FROM stock_items WHERE variation_id = ?').run(id);
+    return db.prepare('DELETE FROM product_variations WHERE id = ?').run(id).changes > 0;
+  });
+
+  return tx();
 }
 
 function getVariationById(variationId) {
@@ -492,7 +559,7 @@ async function sendSalesLog(client, order, deliverySummary) {
       `**Gateway:** \`${gatewayManager.getGatewayLabel(order.gateway)}\` | **TxID:** \`${order.txid || 'N/A'}\``,
       `**EndToEndId:** \`${order.end_to_end_id || 'N/A'}\``,
       `**Pagador:** \`${order.payer_name || 'N/A'}\` | **Doc:** \`${order.payer_document || 'N/A'}\` | **Banco:** \`${order.payer_bank || 'N/A'}\``,
-      `**Entrega:** DM: \`${deliverySummary.dmOk ? 'ENVIADA' : 'FALHOU (DM fechada)'}\` | Canal: \`${deliverySummary.channelOk ? 'ENVIADA' : 'FALHOU'}\` | Cargo: \`${deliverySummary.roleStatus}\``,
+      `**Entrega:** DM: \`${deliverySummary.dmOk ? 'ENVIADA' : 'FALHOU (DM fechada)'}\` | Topico: \`${deliverySummary.channelOk ? 'ENVIADA' : 'FALHOU'}\` | Cargo: \`${deliverySummary.roleStatus}\``,
       `**Hash Prova (SHA-256):** \`${order.delivery_proof_hash || 'N/A'}\``,
     ];
 
@@ -541,25 +608,24 @@ async function sendStockAlertIfNeeded(client, variationId) {
   }
 }
 
-/**
- * Processa a confirmacao de pagamento de forma 100% idempotente.
- * Protegida contra duplicidade (Webhook + Polling simultaneo) via transacao BEGIN IMMEDIATE no SQLite.
- */
 async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', onCartDeliveredCallback = null) {
   const db = getDb();
 
   const txResult = db.transaction(() => {
+    const extId = String(paymentInfo.external_id || '').trim();
+    const txId = String(paymentInfo.txid || paymentInfo.external_id || '').trim();
+
     const order = db
       .prepare(
         `SELECT o.*, p.name AS product_name, v.name AS variation_name, v.stock_type, v.fixed_content, v.max_sales, v.sold_count, v.role_id
          FROM orders o
          JOIN products p ON p.id = o.product_id
          JOIN product_variations v ON v.id = o.variation_id
-         WHERE (o.external_id = ? OR o.txid = ?)
+         WHERE (o.external_id = ? COLLATE NOCASE OR o.txid = ? COLLATE NOCASE)
          ORDER BY o.created_at DESC
          LIMIT 1`
       )
-      .get(String(paymentInfo.external_id || ''), String(paymentInfo.txid || paymentInfo.external_id || ''));
+      .get(extId, txId);
 
     if (!order) {
       return { status: 'NOT_FOUND' };
@@ -569,7 +635,6 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       return { status: 'ALREADY_PROCESSED', orderId: order.order_id };
     }
 
-    // Consumo atomico de estoque
     let deliveredItems = [];
     let stockInsufficient = false;
 
@@ -598,7 +663,6 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
         );
       }
     } else {
-      // FIXO
       if (order.max_sales && Number(order.sold_count || 0) >= Number(order.max_sales)) {
         stockInsufficient = true;
       } else {
@@ -678,7 +742,6 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     },
   });
 
-  // Cruzamento de dados com informacoes retornadas pelo Pix
   if (order.payer_document) dataCross.recordIdentifier(order.discord_id, 'DOCUMENT', order.payer_document);
   if (order.payer_name) dataCross.recordIdentifier(order.discord_id, 'PAYER_NAME', order.payer_name);
   if (order.customer_email) dataCross.recordIdentifier(order.discord_id, 'EMAIL', order.customer_email);
@@ -703,7 +766,6 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     });
   }
 
-  // Monta payload de entrega
   const deliveryText = txResult.stockInsufficient
     ? 'Pagamento confirmado, mas o estoque esgotou no instante exato da aprovacao. A equipe foi notificada para realizar sua entrega manualmente.'
     : txResult.deliveredItems.join('\n');
@@ -734,7 +796,6 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     footer: `Guarde seu produto com seguranca | ${theme.formatDateBR(deliveredAt)}`,
   });
 
-  // 1. Entrega na DM
   let dmOk = false;
   let dmMsgId = null;
   try {
@@ -746,7 +807,6 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     console.warn(`[DELIVERY] DM falhou para ${order.discord_id}:`, err.message);
   }
 
-  // 2. Entrega no canal do carrinho
   let channelOk = false;
   let channelMsgId = null;
   if (order.cart_channel_id) {
@@ -769,7 +829,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
             `**Protocolo SHA-256:** \`${proofHash}\``,
           ],
           actionRows: [closeRow],
-          footer: `Este canal sera encerrado automaticamente em ${getSettingNumber('cart_close_after_delivery_minutes', 10)} minuto(s).`,
+          footer: `Este topico sera encerrado automaticamente em ${getSettingNumber('cart_close_after_delivery_minutes', 10)} minuto(s).`,
         });
 
         const msg = await cartChannel.send(buildV2Payload(cartDeliveryContainer));
@@ -777,11 +837,10 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
         channelMsgId = msg.id;
       }
     } catch (err) {
-      console.warn(`[DELIVERY] Falha ao enviar no canal do carrinho ${order.cart_channel_id}:`, err.message);
+      console.warn(`[DELIVERY] Falha ao enviar no topico do carrinho ${order.cart_channel_id}:`, err.message);
     }
   }
 
-  // 3. Cargo automatico
   let roleOk = false;
   let roleStatus = 'Nao configurado';
   if (order.role_id && !txResult.stockInsufficient) {
@@ -801,7 +860,6 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     }
   }
 
-  // 4. Persiste auditoria completa da entrega
   db.prepare(
     `UPDATE orders
      SET status = ?,
