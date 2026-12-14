@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { paths } = require('../config/env');
 const theme = require('../ui/theme');
+const { COMPANY_NAME, LOGO_DATA_URI } = require('../ui/brandAssets');
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -14,26 +15,16 @@ function escapeHtml(str) {
 
 function formatDiscordMarkdown(text) {
   let safe = escapeHtml(text);
-  // Blocos de codigo
   safe = safe.replace(/```(?:[a-zA-Z0-9]+)?\n?([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
-  // Codigo inline
   safe = safe.replace(/`([^`]+)`/g, '<code class="inline">$1</code>');
-  // Titulos H3
   safe = safe.replace(/^### (.+)$/gm, '<div class="md-h3">$1</div>');
-  // Subtexto -#
   safe = safe.replace(/^-# (.+)$/gm, '<div class="md-sub">$1</div>');
-  // Negrito
   safe = safe.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  // Italico
   safe = safe.replace(/\*(.+?)\*/g, '<em>$1</em>');
-  // Quebras de linha
   safe = safe.replace(/\n/g, '<br>');
   return safe;
 }
 
-/**
- * Extrai recursivamente textos e imagens de Components V2 (Container, Section, TextDisplay, MediaGallery)
- */
 function extractComponentsV2(components = []) {
   const blocks = [];
   if (!Array.isArray(components)) return blocks;
@@ -42,12 +33,10 @@ function extractComponentsV2(components = []) {
     const raw = typeof comp.toJSON === 'function' ? comp.toJSON() : comp;
     if (!raw) continue;
 
-    // TextDisplay (type 10)
     if (raw.type === 10 && raw.content) {
       blocks.push({ kind: 'text', content: raw.content });
     }
 
-    // MediaGallery (type 12)
     if (raw.type === 12 && Array.isArray(raw.items)) {
       for (const item of raw.items) {
         const url = item?.media?.url || item?.url;
@@ -55,13 +44,12 @@ function extractComponentsV2(components = []) {
       }
     }
 
-    // Container (type 17) ou Section (type 9)
     if (Array.isArray(raw.components)) {
       const nested = extractComponentsV2(raw.components);
       if (raw.type === 17 && nested.length > 0) {
         blocks.push({
           kind: 'container',
-          accentColor: raw.accent_color ? `#${Number(raw.accent_color).toString(16).padStart(6, '0')}` : '#d4af37',
+          accentColor: raw.accent_color ? `#${Number(raw.accent_color).toString(16).padStart(6, '0')}` : '#94a3b8',
           children: nested,
         });
       } else {
@@ -116,20 +104,8 @@ async function fetchAllChannelMessages(channel, maxMessages = 2000) {
   return all.reverse();
 }
 
-async function generateChannelTranscript(channel, {
-  prefix = 'ticket',
-  referenceId = 'unknown',
-  title = 'Transcript',
-  metadata = {},
-} = {}) {
-  const messages = await fetchAllChannelMessages(channel);
-  const generatedAt = theme.formatDateBR(new Date());
-
-  const metaHtml = Object.entries(metadata)
-    .map(([k, v]) => `<div class="meta-item"><span class="meta-k">${escapeHtml(k)}:</span> <span class="meta-v">${escapeHtml(v)}</span></div>`)
-    .join('');
-
-  const messagesHtml = messages
+function renderMessagesListHtml(messages = []) {
+  return messages
     .map((msg) => {
       const author = msg.author || { username: 'Desconhecido', id: '0', bot: false };
       const avatar =
@@ -188,19 +164,58 @@ async function generateChannelTranscript(channel, {
       </div>`;
     })
     .join('\n');
+}
+
+async function renderLiveChannelMessagesHtml(channel, maxMessages = 2000) {
+  const messages = await fetchAllChannelMessages(channel, maxMessages);
+  return {
+    count: messages.length,
+    html: renderMessagesListHtml(messages),
+  };
+}
+
+function extractTranscriptMessagesHtml(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const match = raw.match(/<div class="messages">([\s\S]*?)<\/div>\s*<div class="footer">/i);
+    if (!match) return null;
+    return match[1].trim();
+  } catch {
+    return null;
+  }
+}
+
+async function generateChannelTranscript(channel, {
+  prefix = 'ticket',
+  referenceId = 'unknown',
+  title = 'Transcript',
+  metadata = {},
+} = {}) {
+  const messages = await fetchAllChannelMessages(channel);
+  const generatedAt = theme.formatDateBR(new Date());
+
+  const metaHtml = Object.entries(metadata)
+    .map(([k, v]) => `<div class="meta-item"><span class="meta-k">${escapeHtml(k)}:</span> <span class="meta-v">${escapeHtml(v)}</span></div>`)
+    .join('');
+
+  const messagesHtml = renderMessagesListHtml(messages);
 
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>${escapeHtml(title)}</title>
+<title>${escapeHtml(COMPANY_NAME)} — ${escapeHtml(title)}</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; padding: 24px; background: #1e1f22; color: #dbdee1; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.45; }
   .wrap { max-width: 960px; margin: 0 auto; background: #2b2d31; border-radius: 10px; overflow: hidden; border: 1px solid #3f4147; }
-  .header { padding: 20px 24px; background: #111214; border-bottom: 2px solid #d4af37; }
-  .header h1 { margin: 0 0 10px 0; font-size: 20px; color: #ffffff; }
+  .header { padding: 20px 24px; background: #111214; border-bottom: 2px solid #d4af37; display: flex; align-items: center; gap: 16px; }
+  .brand-logo { width: 52px; height: 52px; border-radius: 10px; object-fit: contain; background: #1a1b1e; padding: 4px; border: 1px solid #3f4147; }
+  .header-info { flex: 1; }
+  .brand-tag { font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: #d4af37; font-weight: 700; margin-bottom: 2px; }
+  .header h1 { margin: 0 0 8px 0; font-size: 20px; color: #ffffff; }
   .meta-grid { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: #b5bac1; }
   .meta-k { color: #d4af37; font-weight: 600; }
   .messages { padding: 16px 24px; }
@@ -231,18 +246,22 @@ async function generateChannelTranscript(channel, {
 <body>
   <div class="wrap">
     <div class="header">
-      <h1>${escapeHtml(title)}</h1>
-      <div class="meta-grid">
-        <div class="meta-item"><span class="meta-k">Canal:</span> <span class="meta-v">#${escapeHtml(channel.name)} (${escapeHtml(channel.id)})</span></div>
-        <div class="meta-item"><span class="meta-k">Total Mensagens:</span> <span class="meta-v">${messages.length}</span></div>
-        <div class="meta-item"><span class="meta-k">Gerado em:</span> <span class="meta-v">${escapeHtml(generatedAt)}</span></div>
-        ${metaHtml}
+      <img class="brand-logo" src="${LOGO_DATA_URI}" alt="${escapeHtml(COMPANY_NAME)}">
+      <div class="header-info">
+        <div class="brand-tag">${escapeHtml(COMPANY_NAME)}</div>
+        <h1>${escapeHtml(title)}</h1>
+        <div class="meta-grid">
+          <div class="meta-item"><span class="meta-k">Canal:</span> <span class="meta-v">#${escapeHtml(channel.name)} (${escapeHtml(channel.id)})</span></div>
+          <div class="meta-item"><span class="meta-k">Total Mensagens:</span> <span class="meta-v">${messages.length}</span></div>
+          <div class="meta-item"><span class="meta-k">Gerado em:</span> <span class="meta-v">${escapeHtml(generatedAt)}</span></div>
+          ${metaHtml}
+        </div>
       </div>
     </div>
     <div class="messages">
       ${messagesHtml || '<div style="color:#80848e;">Nenhuma mensagem encontrada neste canal.</div>'}
     </div>
-    <div class="footer">Transcript visual auditavel gerado automaticamente — Armazenamento persistente em volume /data</div>
+    <div class="footer">${escapeHtml(COMPANY_NAME)} — Transcript visual auditavel gerado automaticamente</div>
   </div>
 </body>
 </html>`;
@@ -258,4 +277,6 @@ async function generateChannelTranscript(channel, {
 
 module.exports = {
   generateChannelTranscript,
+  renderLiveChannelMessagesHtml,
+  extractTranscriptMessagesHtml,
 };
