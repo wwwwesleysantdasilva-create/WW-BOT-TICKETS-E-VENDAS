@@ -58,7 +58,7 @@ function buildTicketPanelContainer() {
     );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: `Central de Atendimento — ${storeName}`,
     sections: [
       'Selecione abaixo a categoria correspondente ao seu assunto para abrir um topico privado com a equipe.',
@@ -86,6 +86,14 @@ function buildTicketControlContainer(ticket, dossierSummary) {
     WAITING_STAFF: 'AGUARDANDO STAFF',
     WAITING_CUSTOMER: 'AGUARDANDO CLIENTE',
     CLOSED: 'FECHADO',
+  };
+
+  const statusColorMap = {
+    OPEN: null,
+    WAITING_STAFF: null,
+    CLAIMED: theme.colors.success,
+    WAITING_CUSTOMER: theme.colors.warning,
+    CLOSED: null,
   };
 
   const infoLines = [
@@ -128,7 +136,7 @@ function buildTicketControlContainer(ticket, dossierSummary) {
   const row2 = new ActionRowBuilder().addComponents(statusSelect);
 
   return createContainer({
-    color: theme.colors.primary,
+    color: statusColorMap[ticket.status] ?? null,
     title: `Atendimento #${ticket.ticket_id}`,
     sections: [infoLines.join('\n'), dossierSummary],
     actionRows: [row1, row2],
@@ -150,7 +158,7 @@ function buildTicketMembersManageView(ticket) {
     .setMaxValues(5);
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: `Gerenciar Membros — ${ticket.ticket_id}`,
     sections: [
       `Cliente titular: <@${ticket.discord_id}>\nSelecione direto nos menus abaixo quem voce deseja adicionar ou remover deste topico privado:`,
@@ -284,7 +292,7 @@ async function openTicket(interaction, categoryKey) {
 
   return interaction.editReply(
     buildStatusPayload({
-      type: 'success',
+      type: 'neutral',
       title: 'Ticket Criado',
       message: `Seu ticket privado foi aberto em <#${thread.id}> (\`${ticketId}\`).`,
       ephemeral: true,
@@ -346,7 +354,7 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
         ? [new AttachmentBuilder(transcriptPath, { name: path.basename(transcriptPath) })]
         : [];
       const container = createContainer({
-        color: theme.colors.neutral,
+        color: null,
         title: `Ticket Encerrado — ${ticket.ticket_id}`,
         sections: [
           [
@@ -374,7 +382,7 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
       )
     );
     const dmContainer = createContainer({
-      color: theme.colors.primary,
+      color: null,
       title: `Avalie seu Atendimento — ${ticket.ticket_id}`,
       sections: [
         `Seu ticket na categoria **${ticket.category_label}** foi encerrado.\n**Motivo:** \`${reason}\``,
@@ -500,7 +508,7 @@ async function handleTicketInteraction(interaction) {
             .setURL(`https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`)
         );
         const container = createContainer({
-          color: theme.colors.primary,
+          color: theme.colors.warning,
           title: 'Sua Resposta e Aguardada no Ticket',
           sections: [
             `A equipe respondeu o seu ticket \`${ticket.ticket_id}\` (**${ticket.category_label}**). Clique abaixo para acessar.`,
@@ -685,7 +693,7 @@ async function handleTicketInteraction(interaction) {
         if (ch && ch.isTextBased()) {
           const starsBar = '★'.repeat(stars) + '☆'.repeat(5 - stars);
           const container = createContainer({
-            color: stars >= 4 ? theme.colors.success : stars === 3 ? theme.colors.primary : theme.colors.warning,
+            color: stars >= 4 ? theme.colors.success : stars === 3 ? theme.colors.warning : theme.colors.danger,
             title: `Nova Avaliacao de Atendimento — ${stars}/5`,
             sections: [
               [
