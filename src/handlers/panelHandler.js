@@ -7,6 +7,7 @@ const {
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
   ChannelSelectMenuBuilder,
+  RoleSelectMenuBuilder,
   ChannelType,
   PermissionFlagsBits,
   ModalBuilder,
@@ -37,15 +38,12 @@ const cartHandler = require('../modules/cartHandler');
 const ticketService = require('../modules/ticketService');
 const { runBackupNow } = require('../jobs/autoBackup');
 
-function cleanId(raw) {
-  return String(raw || '').replace(/\D/g, '').trim();
-}
-
-function cleanIdList(raw) {
-  return String(raw || '')
-    .split(/[,\s]+/)
-    .map((s) => s.replace(/\D/g, '').trim())
-    .filter(Boolean);
+function backRow(customId, label = 'Voltar') {
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(customId).setLabel(label).setStyle(ButtonStyle.Secondary)
+    ),
+  ];
 }
 
 const CHANNEL_SETTING_LABELS = {
@@ -194,7 +192,7 @@ function buildHomeView() {
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: `Painel Administrativo — ${storeName}`,
     sections: [overview],
     actionRows: [row1, row2],
@@ -265,11 +263,11 @@ function buildGatewaysView() {
 
   const btnRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('panel_gw_test').setLabel('Testar Gateway Ativo').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar ao Inicio').setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Gestao de Multiplos Gateways Pix',
     sections: [lines, webhookInfo],
     actionRows: [
@@ -283,7 +281,7 @@ function buildGatewaysView() {
 }
 
 function buildProductsView() {
-  const products = salesService.listProducts(false);
+  const products = salesService.listProducts(true);
 
   const lines = products.length
     ? products
@@ -315,22 +313,24 @@ function buildProductsView() {
   actionRows.push(
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('panel_prod_create').setLabel('Criar Produto').setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar ao Inicio').setStyle(ButtonStyle.Secondary)
+      new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
     )
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Produtos, Variacoes e Estoque Misto',
     sections: [lines],
     actionRows,
-    footer: `Total de produtos: ${products.length}`,
+    footer: `Total de produtos ativos: ${products.length}`,
   });
 }
 
 function buildProductDetailView(productId) {
   const product = salesService.getProductWithVariations(productId);
-  if (!product) return buildProductsView();
+  if (!product || !product.is_active) return buildProductsView();
+
+  const isPublished = Boolean(product.panel_channel_id && product.panel_message_id);
 
   const headerInfo = [
     `**ID:** \`#${product.id}\` | **Nome:** **${product.name}**`,
@@ -352,7 +352,7 @@ function buildProductDetailView(productId) {
   if (product.variations.length > 0) {
     const varSelect = new StringSelectMenuBuilder()
       .setCustomId(`panel_var_manage:${product.id}`)
-      .setPlaceholder('Selecionar variacao para gerenciar estoque ou editar')
+      .setPlaceholder('Selecionar variacao para alterar preco, estoque ou cargo')
       .addOptions(
         product.variations.slice(0, 25).map((v) =>
           new StringSelectMenuOptionBuilder()
@@ -368,6 +368,16 @@ function buildProductDetailView(productId) {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`panel_var_create:${product.id}`).setLabel('Adicionar Variacao').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`panel_prod_publish:${product.id}`).setLabel('Publicar Painel').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`panel_prod_sync:${product.id}`)
+        .setLabel('Sincronizar Vitrine')
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(!isPublished)
+    )
+  );
+
+  actionRows.push(
+    new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`panel_prod_edit:${product.id}`).setLabel('Editar Produto').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`panel_prod_delete:${product.id}`).setLabel('Excluir Produto').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId('panel_nav:products').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
@@ -375,11 +385,11 @@ function buildProductDetailView(productId) {
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: `Gerenciar Produto #${product.id} — ${product.name}`,
     sections: [headerInfo, `**Variacoes:**\n${varsText}`],
     actionRows,
-    footer: 'Selecione uma variacao acima para abastecer estoque unitario ou fixo.',
+    footer: 'Selecione uma variacao acima para alterar preco, estoque ou cargo.',
   });
 }
 
@@ -409,7 +419,7 @@ function buildProductPublishSelectView(productId, currentChannelId) {
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: `Publicar Vitrine — ${product.name}`,
     sections: [desc],
     actionRows: [new ActionRowBuilder().addComponents(channelSelect), btnRow],
@@ -419,11 +429,12 @@ function buildProductPublishSelectView(productId, currentChannelId) {
 
 function buildVariationDetailView(variationId) {
   const v = salesService.getVariationById(variationId);
-  if (!v) return buildProductsView();
+  if (!v || !v.is_active) return buildProductsView();
 
   const details = [
     `**Variacao:** **${v.name}** (\`#${v.id}\`)`,
     `**Preco:** \`${theme.formatCurrency(v.price_cents)}\``,
+    `**Descricao:** ${v.description ? v.description : '`Nenhuma`'}`,
     `**Tipo de Estoque:** \`${v.stock_type}\``,
     `**Disponivel:** \`${v.stock.label}\` | **Vendidos:** \`${v.sold_count || 0}\``,
     `**Cargo Automatico:** ${v.role_id ? `<@&${v.role_id}>` : '`Nenhum`'}`,
@@ -435,30 +446,46 @@ function buildVariationDetailView(variationId) {
     .filter(Boolean)
     .join('\n');
 
-  const buttons = [];
+  const roleSelect = new RoleSelectMenuBuilder()
+    .setCustomId(`panel_var_role:${v.id}`)
+    .setPlaceholder('Selecionar Cargo Automatico ao comprar (opcional)')
+    .setMinValues(1)
+    .setMaxValues(1);
+
+  const stockButtons = [];
   if (v.stock_type === 'UNITARIO') {
-    buttons.push(
+    stockButtons.push(
       new ButtonBuilder().setCustomId(`panel_stock_add:${v.id}`).setLabel('Abastecer Estoque').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`panel_stock_peek:${v.id}`).setLabel('Ver Estoque').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId(`panel_stock_clear:${v.id}`).setLabel('Limpar Estoque').setStyle(ButtonStyle.Danger)
     );
   } else {
-    buttons.push(
+    stockButtons.push(
       new ButtonBuilder().setCustomId(`panel_stock_fixed:${v.id}`).setLabel('Editar Entrega Fixa').setStyle(ButtonStyle.Success)
     );
   }
 
-  buttons.push(
+  const manageButtons = [
+    new ButtonBuilder().setCustomId(`panel_var_edit:${v.id}`).setLabel('Editar Preco / Dados').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`panel_var_role_clear:${v.id}`)
+      .setLabel('Remover Cargo')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(!v.role_id),
     new ButtonBuilder().setCustomId(`panel_var_delete:${v.product_id}:${v.id}`).setLabel('Excluir Variacao').setStyle(ButtonStyle.Danger),
-    new ButtonBuilder().setCustomId(`panel_prod_back:${v.product_id}`).setLabel('Voltar ao Produto').setStyle(ButtonStyle.Secondary)
-  );
+    new ButtonBuilder().setCustomId(`panel_prod_back:${v.product_id}`).setLabel('Voltar').setStyle(ButtonStyle.Secondary),
+  ];
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: `Estoque e Configuracao — ${v.name}`,
     sections: [details],
-    actionRows: [new ActionRowBuilder().addComponents(buttons)],
-    footer: `Produto #${v.product_id}`,
+    actionRows: [
+      new ActionRowBuilder().addComponents(roleSelect),
+      new ActionRowBuilder().addComponents(stockButtons),
+      new ActionRowBuilder().addComponents(manageButtons),
+    ],
+    footer: `Produto #${v.product_id} | Alteracoes de preco sincronizam com a vitrine automaticamente.`,
   });
 }
 
@@ -495,12 +522,12 @@ function buildCouponsView() {
   actionRows.push(
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('panel_coupon_create').setLabel('Criar Cupom').setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar ao Inicio').setStyle(ButtonStyle.Secondary)
+      new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
     )
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Gestao de Cupons de Desconto',
     sections: [lines],
     actionRows,
@@ -525,11 +552,11 @@ function buildTicketsView() {
     new ButtonBuilder().setCustomId('panel_tkt_publish').setLabel('Publicar Painel de Tickets').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('panel_tkt_add_cat').setLabel('Adicionar Categoria').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('panel_tkt_del_cat').setLabel('Remover Categoria').setStyle(ButtonStyle.Danger),
-    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar ao Inicio').setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Configuracao de Tickets e Transcripts HTML',
     sections: [lines],
     actionRows: [row],
@@ -559,7 +586,7 @@ function buildTicketPublishSelectView(currentChannelId) {
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Publicar Painel de Tickets',
     sections: [desc],
     actionRows: [new ActionRowBuilder().addComponents(channelSelect), btnRow],
@@ -597,15 +624,15 @@ function buildChannelsView() {
 
   const row2 = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('panel_ch_roles').setLabel('Cargos Staff e Admin').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar ao Inicio').setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Canais de Logs, Categorias e Cargos',
     sections: [lines],
     actionRows: [row1, row2],
-    footer: 'Selecione os canais nos menus nativos ou clique em Criar Canais Automaticamente.',
+    footer: 'Selecione canais e cargos nos menus nativos ou crie os logs automaticamente.',
   });
 }
 
@@ -651,7 +678,7 @@ function buildChannelsMainSelectView() {
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Categorias e Logs Principais (1/2)',
     sections: [lines],
     actionRows: [
@@ -707,7 +734,7 @@ function buildChannelsLogs2SelectView() {
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Logs de Tickets, Antifraude e MED (2/2)',
     sections: [lines],
     actionRows: [
@@ -718,6 +745,56 @@ function buildChannelsLogs2SelectView() {
       btnRow,
     ],
     footer: 'Cada selecao e salva instantaneamente no SQLite.',
+  });
+}
+
+function buildRolesSelectView() {
+  const staffRoles = getSettingJson('staff_role_ids', []);
+  const adminRoles = getSettingJson('admin_role_ids', []);
+
+  const lines = [
+    'Selecione os cargos diretamente nos menus nativos abaixo (voce pode marcar varios):',
+    '',
+    `**Cargos de Staff (Atendimento/Tickets):** ${staffRoles.length ? staffRoles.map((r) => `<@&${r}>`).join(', ') : '`Nenhum`'}`,
+    `**Cargos de Admin (Acesso ao /painel):** ${adminRoles.length ? adminRoles.map((r) => `<@&${r}>`).join(', ') : '`Apenas Permissao Administrador`'}`,
+  ].join('\n');
+
+  const staffSelect = new RoleSelectMenuBuilder()
+    .setCustomId('panel_sel_roles:staff')
+    .setPlaceholder('Selecionar Cargos de Staff (marque 1 ou mais)')
+    .setMinValues(1)
+    .setMaxValues(10);
+
+  const adminSelect = new RoleSelectMenuBuilder()
+    .setCustomId('panel_sel_roles:admin')
+    .setPlaceholder('Selecionar Cargos de Admin (marque 1 ou mais)')
+    .setMinValues(1)
+    .setMaxValues(10);
+
+  const btnRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('panel_clear_roles:staff')
+      .setLabel('Limpar Staff')
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(staffRoles.length === 0),
+    new ButtonBuilder()
+      .setCustomId('panel_clear_roles:admin')
+      .setLabel('Limpar Admin')
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(adminRoles.length === 0),
+    new ButtonBuilder().setCustomId('panel_nav:channels').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
+  );
+
+  return createContainer({
+    color: null,
+    title: 'Cargos de Staff e Admin',
+    sections: [lines],
+    actionRows: [
+      new ActionRowBuilder().addComponents(staffSelect),
+      new ActionRowBuilder().addComponents(adminSelect),
+      btnRow,
+    ],
+    footer: 'Os cargos selecionados sao salvos na hora no SQLite.',
   });
 }
 
@@ -745,11 +822,11 @@ function buildRulesView() {
       .setLabel(`Coleta de E-mail: ${requireEmail ? 'ATIVADO (Clique p/ Desativar)' : 'DESATIVADO (Clique p/ Ativar)'}`)
       .setStyle(requireEmail ? ButtonStyle.Success : ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('panel_rule_edit').setLabel('Editar Nome e Tempos').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar ao Inicio').setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
-    color: theme.colors.primary,
+    color: null,
     title: 'Regras de Negocio e Toggles',
     sections: [lines],
     actionRows: [row],
@@ -796,11 +873,11 @@ function buildStatsView() {
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('panel_backup_now').setLabel('Fazer Backup Manual Agora').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar ao Inicio').setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
-    color: theme.colors.success,
+    color: null,
     title: 'Estatisticas Financeiras e Saude do Volume /data',
     sections: [finLines, volLines],
     actionRows: [row],
@@ -856,6 +933,7 @@ async function handlePanelInteraction(interaction) {
         type: res.ok ? 'success' : 'danger',
         title: `Teste de Conexao — ${gatewayManager.getGatewayLabel(active)}`,
         message: res.message,
+        actionRows: backRow('panel_nav:gateways', 'Voltar'),
         ephemeral: true,
       })
     );
@@ -939,6 +1017,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: 'Credenciais Salvas',
         message: `Credenciais de **${gatewayManager.getGatewayLabel(gw)}** criptografadas e gravadas no banco com sucesso.`,
+        actionRows: backRow('panel_nav:gateways', 'Voltar'),
         ephemeral: true,
       })
     );
@@ -984,6 +1063,40 @@ async function handlePanelInteraction(interaction) {
     return true;
   }
 
+  if (interaction.isButton() && customId.startsWith('panel_var_back:')) {
+    const varId = Number(customId.split(':')[1]);
+    await interaction.update(buildV2UpdatePayload(buildVariationDetailView(varId)));
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_prod_sync:')) {
+    const prodId = Number(customId.split(':')[1]);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      const synced = await cartHandler.refreshProductPanel(interaction.client, prodId, { strict: true });
+      await interaction.editReply(
+        buildStatusPayload({
+          type: 'success',
+          title: 'Vitrine Sincronizada',
+          message: `A vitrine do produto \`#${prodId}\` em <#${synced.channelId}> foi atualizada com os precos e estoques atuais.`,
+          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          ephemeral: true,
+        })
+      );
+    } catch (err) {
+      await interaction.editReply(
+        buildStatusPayload({
+          type: 'warning',
+          title: 'Nao Foi Possivel Sincronizar',
+          message: err.message,
+          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          ephemeral: true,
+        })
+      );
+    }
+    return true;
+  }
+
   if (interaction.isButton() && customId.startsWith('panel_prod_edit:')) {
     const prodId = Number(customId.split(':')[1]);
     const prod = salesService.getProductWithVariations(prodId);
@@ -1012,12 +1125,28 @@ async function handlePanelInteraction(interaction) {
       banner_url: interaction.fields.getTextInputValue('banner_url').trim() || null,
     });
     await cartHandler.refreshProductPanel(interaction.client, prodId);
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Produto Atualizado', message: 'Alteracoes salvas e painel sincronizado.', ephemeral: true }));
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: 'Produto Atualizado',
+        message: 'Alteracoes salvas e vitrine sincronizada automaticamente.',
+        actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+        ephemeral: true,
+      })
+    );
     return true;
   }
 
   if (interaction.isButton() && customId.startsWith('panel_prod_delete:')) {
     const prodId = Number(customId.split(':')[1]);
+    const prod = salesService.getProductWithVariations(prodId);
+    if (prod?.panel_channel_id && prod?.panel_message_id) {
+      const ch = await interaction.client.channels.fetch(prod.panel_channel_id).catch(() => null);
+      if (ch && ch.isTextBased()) {
+        const msg = await ch.messages.fetch(prod.panel_message_id).catch(() => null);
+        if (msg) await msg.delete().catch(() => {});
+      }
+    }
     salesService.deleteProduct(prodId);
     await interaction.update(buildV2UpdatePayload(buildProductsView()));
     return true;
@@ -1036,10 +1165,24 @@ async function handlePanelInteraction(interaction) {
       await cartHandler.publishProductPanel(interaction.client, prodId, chId);
       await interaction.update(buildV2UpdatePayload(buildProductDetailView(prodId)));
       await interaction.followUp(
-        buildStatusPayload({ type: 'success', title: 'Vitrine Publicada', message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`, ephemeral: true })
+        buildStatusPayload({
+          type: 'success',
+          title: 'Vitrine Publicada',
+          message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`,
+          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          ephemeral: true,
+        })
       );
     } catch (err) {
-      await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Erro', message: err.message, ephemeral: true }));
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: 'Erro',
+          message: err.message,
+          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          ephemeral: true,
+        })
+      );
     }
     return true;
   }
@@ -1051,10 +1194,24 @@ async function handlePanelInteraction(interaction) {
       await cartHandler.publishProductPanel(interaction.client, prodId, chId);
       await interaction.update(buildV2UpdatePayload(buildProductDetailView(prodId)));
       await interaction.followUp(
-        buildStatusPayload({ type: 'success', title: 'Vitrine Publicada', message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`, ephemeral: true })
+        buildStatusPayload({
+          type: 'success',
+          title: 'Vitrine Publicada',
+          message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`,
+          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          ephemeral: true,
+        })
       );
     } catch (err) {
-      await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Erro', message: err.message, ephemeral: true }));
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: 'Erro',
+          message: err.message,
+          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          ephemeral: true,
+        })
+      );
     }
     return true;
   }
@@ -1073,9 +1230,6 @@ async function handlePanelInteraction(interaction) {
         new TextInputBuilder().setCustomId('stock_type').setLabel('Tipo de Estoque: UNITARIO ou FIXO').setValue('UNITARIO').setStyle(TextInputStyle.Short).setRequired(true)
       ),
       new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId('role_id').setLabel('ID do Cargo Automatico (opcional)').setStyle(TextInputStyle.Short).setRequired(false)
-      ),
-      new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('description').setLabel('Descricao curta (opcional)').setStyle(TextInputStyle.Short).setRequired(false)
       )
     );
@@ -1089,11 +1243,27 @@ async function handlePanelInteraction(interaction) {
     const priceCents = Math.round(Number(rawPrice) * 100);
     const stockType = interaction.fields.getTextInputValue('stock_type').trim().toUpperCase();
     if (!Number.isFinite(priceCents) || priceCents < 100) {
-      await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Preco Invalido', message: 'Informe um preco minimo de R$ 1,00.', ephemeral: true }));
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: 'Preco Invalido',
+          message: 'Informe um preco minimo de R$ 1,00.',
+          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          ephemeral: true,
+        })
+      );
       return true;
     }
     if (!['UNITARIO', 'FIXO'].includes(stockType)) {
-      await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Tipo Invalido', message: 'Use exatamente `UNITARIO` ou `FIXO`.', ephemeral: true }));
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: 'Tipo Invalido',
+          message: 'Use exatamente `UNITARIO` ou `FIXO`.',
+          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          ephemeral: true,
+        })
+      );
       return true;
     }
     const created = salesService.createVariation({
@@ -1101,7 +1271,7 @@ async function handlePanelInteraction(interaction) {
       name: interaction.fields.getTextInputValue('name'),
       priceCents,
       stockType,
-      roleId: cleanId(interaction.fields.getTextInputValue('role_id')) || null,
+      roleId: null,
       description: interaction.fields.getTextInputValue('description') || '',
     });
     await cartHandler.refreshProductPanel(interaction.client, prodId);
@@ -1111,6 +1281,113 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isStringSelectMenu() && customId.startsWith('panel_var_manage:')) {
     const varId = Number(interaction.values[0]);
+    await interaction.update(buildV2UpdatePayload(buildVariationDetailView(varId)));
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_var_edit:')) {
+    const varId = Number(customId.split(':')[1]);
+    const v = salesService.getVariationById(varId);
+    if (!v) return true;
+
+    const modal = new ModalBuilder()
+      .setCustomId(`panel_modal_var_edit:${varId}`)
+      .setTitle(`Editar Variacao #${varId}`);
+
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('name')
+          .setLabel('Nome da variacao')
+          .setValue(v.name)
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('price')
+          .setLabel('Novo preco em reais (ex: 14.90)')
+          .setValue((v.price_cents / 100).toFixed(2).replace('.', ','))
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('description')
+          .setLabel('Descricao curta (opcional)')
+          .setValue(v.description || '')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('low_stock_alert')
+          .setLabel('Alerta de estoque minimo')
+          .setValue(String(v.low_stock_alert ?? 3))
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+      )
+    );
+
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId.startsWith('panel_modal_var_edit:')) {
+    const varId = Number(customId.split(':')[1]);
+    const current = salesService.getVariationById(varId);
+    if (!current) return true;
+
+    const rawPrice = interaction.fields.getTextInputValue('price').replace(',', '.');
+    const priceCents = Math.round(Number(rawPrice) * 100);
+    if (!Number.isFinite(priceCents) || priceCents < 100) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: 'Preco Invalido',
+          message: 'Informe um preco minimo de R$ 1,00.',
+          actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    const alertRaw = Number(interaction.fields.getTextInputValue('low_stock_alert'));
+    const updated = salesService.updateVariation(varId, {
+      name: interaction.fields.getTextInputValue('name').trim(),
+      price_cents: priceCents,
+      description: interaction.fields.getTextInputValue('description').trim() || null,
+      low_stock_alert: Number.isFinite(alertRaw) && alertRaw >= 0 ? Math.round(alertRaw) : current.low_stock_alert,
+    });
+
+    await cartHandler.refreshProductPanel(interaction.client, updated.product_id);
+
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: 'Preco e Dados Atualizados',
+        message: `**${updated.name}** atualizado para \`${theme.formatCurrency(updated.price_cents)}\` e sincronizado com a vitrine.`,
+        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        ephemeral: true,
+      })
+    );
+    return true;
+  }
+
+  if (interaction.isRoleSelectMenu() && customId.startsWith('panel_var_role:')) {
+    const varId = Number(customId.split(':')[1]);
+    const roleId = interaction.values[0];
+    const v = salesService.updateVariation(varId, { role_id: roleId });
+    if (v) await cartHandler.refreshProductPanel(interaction.client, v.product_id);
+    await interaction.update(buildV2UpdatePayload(buildVariationDetailView(varId)));
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_var_role_clear:')) {
+    const varId = Number(customId.split(':')[1]);
+    const v = salesService.updateVariation(varId, { role_id: null });
+    if (v) await cartHandler.refreshProductPanel(interaction.client, v.product_id);
     await interaction.update(buildV2UpdatePayload(buildVariationDetailView(varId)));
     return true;
   }
@@ -1149,6 +1426,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: 'Estoque Abastecido',
         message: `\`${added}\` item(ns) adicionado(s). Estoque atual: \`${v?.stock.label || added}\`.`,
+        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
         ephemeral: true,
       })
     );
@@ -1162,7 +1440,13 @@ async function handlePanelInteraction(interaction) {
       ? items.map((i, idx) => `${idx + 1}. \`${theme.truncate(i.content, 90)}\``).join('\n')
       : '`Estoque vazio.`';
     await interaction.reply(
-      buildStatusPayload({ type: 'neutral', title: `Amostra do Estoque (ate 15 itens)`, message: text, ephemeral: true })
+      buildStatusPayload({
+        type: 'neutral',
+        title: 'Amostra do Estoque (ate 15 itens)',
+        message: text,
+        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        ephemeral: true,
+      })
     );
     return true;
   }
@@ -1174,7 +1458,13 @@ async function handlePanelInteraction(interaction) {
     if (v) await cartHandler.refreshProductPanel(interaction.client, v.product_id);
     await interaction.update(buildV2UpdatePayload(buildVariationDetailView(varId)));
     await interaction.followUp(
-      buildStatusPayload({ type: 'warning', title: 'Estoque Limpo', message: `\`${removed}\` item(ns) disponivel(is) removido(s).`, ephemeral: true })
+      buildStatusPayload({
+        type: 'warning',
+        title: 'Estoque Limpo',
+        message: `\`${removed}\` item(ns) disponivel(is) removido(s).`,
+        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        ephemeral: true,
+      })
     );
     return true;
   }
@@ -1215,7 +1505,15 @@ async function handlePanelInteraction(interaction) {
       max_sales: Number.isFinite(maxSales) && maxSales > 0 ? maxSales : null,
     });
     await cartHandler.refreshProductPanel(interaction.client, v.product_id);
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Entrega Fixa Salva', message: 'Conteudo fixo e limite de vagas atualizados.', ephemeral: true }));
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: 'Entrega Fixa Salva',
+        message: 'Conteudo fixo e limite de vagas atualizados.',
+        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        ephemeral: true,
+      })
+    );
     return true;
   }
 
@@ -1247,7 +1545,15 @@ async function handlePanelInteraction(interaction) {
     const type = interaction.fields.getTextInputValue('type').trim().toUpperCase();
     const rawVal = Number(interaction.fields.getTextInputValue('value').replace(',', '.'));
     if (!['PERCENT', 'FIXED'].includes(type) || !Number.isFinite(rawVal) || rawVal <= 0) {
-      await interaction.reply(buildStatusPayload({ type: 'danger', title: 'Dados Invalidos', message: 'Use PERCENT ou FIXED com valor numerico positivo.', ephemeral: true }));
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: 'Dados Invalidos',
+          message: 'Use PERCENT ou FIXED com valor numerico positivo.',
+          actionRows: backRow('panel_nav:coupons', 'Voltar'),
+          ephemeral: true,
+        })
+      );
       return true;
     }
     const discountValue = type === 'FIXED' ? Math.round(rawVal * 100) : Math.round(rawVal);
@@ -1260,7 +1566,15 @@ async function handlePanelInteraction(interaction) {
       maxUses: maxUsesRaw ? Number(maxUsesRaw) : null,
       productId: prodIdRaw ? Number(prodIdRaw) : null,
     });
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Cupom Criado', message: `Cupom \`${c.code}\` salvo e ativado.`, ephemeral: true }));
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: 'Cupom Criado',
+        message: `Cupom \`${c.code}\` salvo e ativado.`,
+        actionRows: backRow('panel_nav:coupons', 'Voltar'),
+        ephemeral: true,
+      })
+    );
     return true;
   }
 
@@ -1283,7 +1597,13 @@ async function handlePanelInteraction(interaction) {
     await ticketService.publishTicketPanel(interaction.client, chId);
     await interaction.update(buildV2UpdatePayload(buildTicketsView()));
     await interaction.followUp(
-      buildStatusPayload({ type: 'success', title: 'Painel de Tickets Publicado', message: `Enviado em <#${chId}>.`, ephemeral: true })
+      buildStatusPayload({
+        type: 'success',
+        title: 'Painel de Tickets Publicado',
+        message: `Enviado em <#${chId}>.`,
+        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        ephemeral: true,
+      })
     );
     return true;
   }
@@ -1293,7 +1613,13 @@ async function handlePanelInteraction(interaction) {
     await ticketService.publishTicketPanel(interaction.client, chId);
     await interaction.update(buildV2UpdatePayload(buildTicketsView()));
     await interaction.followUp(
-      buildStatusPayload({ type: 'success', title: 'Painel de Tickets Publicado', message: `Enviado em <#${chId}>.`, ephemeral: true })
+      buildStatusPayload({
+        type: 'success',
+        title: 'Painel de Tickets Publicado',
+        message: `Enviado em <#${chId}>.`,
+        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        ephemeral: true,
+      })
     );
     return true;
   }
@@ -1325,7 +1651,15 @@ async function handlePanelInteraction(interaction) {
       description: interaction.fields.getTextInputValue('description').trim(),
     });
     setSetting('ticket_categories', filtered);
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Categoria Adicionada', message: `Categoria \`${key}\` salva. Republique o painel para atualizar o menu.`, ephemeral: true }));
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: 'Categoria Adicionada',
+        message: `Categoria \`${key}\` salva. Republique o painel para atualizar o menu.`,
+        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        ephemeral: true,
+      })
+    );
     return true;
   }
 
@@ -1344,11 +1678,19 @@ async function handlePanelInteraction(interaction) {
     const key = interaction.fields.getTextInputValue('key').trim().toLowerCase();
     const cats = ticketService.getTicketCategories().filter((c) => c.key !== key);
     setSetting('ticket_categories', cats);
-    await interaction.reply(buildStatusPayload({ type: 'warning', title: 'Categoria Removida', message: `Categoria \`${key}\` removida.`, ephemeral: true }));
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'warning',
+        title: 'Categoria Removida',
+        message: `Categoria \`${key}\` removida.`,
+        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        ephemeral: true,
+      })
+    );
     return true;
   }
 
-  // ---- CANAIS E CARGOS (COM SELECT MENU NATIVO + CRIACAO AUTOMATICA) ----
+  // ---- CANAIS E CARGOS ----
   if (interaction.isButton() && customId === 'panel_ch_cats') {
     await interaction.update(buildV2UpdatePayload(buildChannelsMainSelectView()));
     return true;
@@ -1378,6 +1720,7 @@ async function handlePanelInteraction(interaction) {
           type: 'success',
           title: 'Canais e Categorias Criados',
           message: summary.join('\n'),
+          actionRows: backRow('panel_nav:channels', 'Voltar'),
           ephemeral: true,
         })
       );
@@ -1387,6 +1730,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: 'Erro ao Criar Canais',
           message: err.message,
+          actionRows: backRow('panel_nav:channels', 'Voltar'),
           ephemeral: true,
         })
       );
@@ -1395,19 +1739,24 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_ch_roles') {
-    const modal = new ModalBuilder().setCustomId('panel_modal_ch_roles').setTitle('Cargos de Staff e Admin');
-    modal.addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('staff_role_ids').setLabel('IDs Cargos Staff (separados por virgula)').setValue(getSettingJson('staff_role_ids', []).join(', ')).setStyle(TextInputStyle.Short).setRequired(false)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('admin_role_ids').setLabel('IDs Cargos Admin (separados por virgula)').setValue(getSettingJson('admin_role_ids', []).join(', ')).setStyle(TextInputStyle.Short).setRequired(false))
-    );
-    await interaction.showModal(modal);
+    await interaction.update(buildV2UpdatePayload(buildRolesSelectView()));
     return true;
   }
 
-  if (interaction.isModalSubmit() && customId === 'panel_modal_ch_roles') {
-    setSetting('staff_role_ids', cleanIdList(interaction.fields.getTextInputValue('staff_role_ids')));
-    setSetting('admin_role_ids', cleanIdList(interaction.fields.getTextInputValue('admin_role_ids')));
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Cargos Salvos', message: 'Permissoes de Staff e Admin atualizadas.', ephemeral: true }));
+  if (interaction.isRoleSelectMenu() && customId.startsWith('panel_sel_roles:')) {
+    const target = customId.split(':')[1];
+    const roleIds = interaction.values;
+    if (target === 'staff') setSetting('staff_role_ids', roleIds);
+    else if (target === 'admin') setSetting('admin_role_ids', roleIds);
+    await interaction.update(buildV2UpdatePayload(buildRolesSelectView()));
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_clear_roles:')) {
+    const target = customId.split(':')[1];
+    if (target === 'staff') setSetting('staff_role_ids', []);
+    else if (target === 'admin') setSetting('admin_role_ids', []);
+    await interaction.update(buildV2UpdatePayload(buildRolesSelectView()));
     return true;
   }
 
@@ -1438,7 +1787,15 @@ async function handlePanelInteraction(interaction) {
       const n = Number(interaction.fields.getTextInputValue(k));
       if (Number.isFinite(n) && n >= 0) setSetting(k, String(Math.round(n)));
     }
-    await interaction.reply(buildStatusPayload({ type: 'success', title: 'Regras Atualizadas', message: 'Configuracoes de negocio salvas com sucesso.', ephemeral: true }));
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: 'Regras Atualizadas',
+        message: 'Configuracoes de negocio salvas com sucesso.',
+        actionRows: backRow('panel_nav:rules', 'Voltar'),
+        ephemeral: true,
+      })
+    );
     return true;
   }
 
@@ -1451,6 +1808,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: 'Backup Concluido',
         message: `Snapshot consistente do SQLite salvo no volume:\n\`${path.basename(file)}\``,
+        actionRows: backRow('panel_nav:stats', 'Voltar'),
         ephemeral: true,
       })
     );
