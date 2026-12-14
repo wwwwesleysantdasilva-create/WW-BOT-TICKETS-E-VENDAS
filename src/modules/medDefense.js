@@ -23,6 +23,92 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+const EVENT_LABELS = {
+  CART_OPENED: 'Carrinho Aberto',
+  PIX_GENERATED: 'Cobrança Pix Gerada',
+  PAYMENT_CONFIRMED: 'Pagamento Confirmado',
+  ORDER_DELIVERED: 'Entrega Digital Concluída',
+  ORDER_CANCELLED: 'Pedido Cancelado',
+  CART_TRANSCRIPT_SAVED: 'Transcript do Carrinho Salvo',
+  BLACKLIST_ADDED: 'Bloqueio Antifraude Aplicado',
+  BLACKLIST_REMOVED: 'Bloqueio Antifraude Removido',
+  MED_DEFENSE_GENERATED: 'Dossiê de Defesa MED Emitido',
+  MED_REVERTED: 'Registro MED Revertido',
+  TICKET_OPENED: 'Atendimento Aberto',
+  TICKET_CLAIMED: 'Atendimento Assumido',
+  TICKET_CLOSED: 'Atendimento Encerrado',
+  TICKET_RATED: 'Avaliação Registrada',
+};
+
+const TICKET_STATUS_LABELS = {
+  OPEN: 'Aberto',
+  CLAIMED: 'Em Atendimento',
+  WAITING_STAFF: 'Aguardando Equipe',
+  WAITING_CUSTOMER: 'Aguardando Cliente',
+  CLOSED: 'Encerrado',
+};
+
+const DETAIL_KEY_LABELS = {
+  source: 'Origem',
+  gateway: 'Gateway',
+  usedFallback: 'Fallback',
+  externalId: 'ID Externo',
+  txid: 'TxID',
+  endToEndId: 'EndToEndId',
+  payerName: 'Pagador',
+  payerDocument: 'Documento',
+  payerBank: 'Banco',
+  amountNetCents: 'Valor Líquido',
+  customerEmail: 'E-mail',
+  dmOk: 'Entrega DM',
+  channelOk: 'Entrega Tópico',
+  roleOk: 'Cargo Atribuído',
+  proofHash: 'SHA-256',
+  type: 'Tipo',
+  value: 'Registro',
+  reason: 'Motivo',
+  medId: 'Laudo MED',
+  protocol: 'Protocolo',
+  quantity: 'Quantidade',
+};
+
+function formatAuditDetails(rawJson) {
+  if (!rawJson) return '—';
+  try {
+    const obj = JSON.parse(rawJson);
+    if (!obj || typeof obj !== 'object') return escapeHtml(String(rawJson));
+
+    const ignoreKeys = new Set(['transcriptPath', 'htmlPath', 'txtPath', 'cartChannelId', 'dmMsgId', 'channelMsgId', 'stockInsufficient', 'autoBlacklist', 'embeddedTickets']);
+    const parts = [];
+
+    for (const [k, v] of Object.entries(obj)) {
+      if (ignoreKeys.has(k) || v === null || v === undefined || v === '') continue;
+      const label = DETAIL_KEY_LABELS[k] || k;
+      let formatted = v;
+      if (k === 'amountNetCents' && Number.isFinite(Number(v))) {
+        formatted = theme.formatCurrency(v);
+      } else if (typeof v === 'boolean') {
+        formatted = v ? 'Sim' : 'Não';
+      } else if (typeof v === 'object') {
+        formatted = JSON.stringify(v);
+      }
+      parts.push(`<strong>${escapeHtml(label)}:</strong> ${escapeHtml(String(formatted))}`);
+    }
+
+    return parts.length > 0 ? parts.join(' &nbsp;•&nbsp; ') : 'Registro técnico interno';
+  } catch {
+    return escapeHtml(String(rawJson));
+  }
+}
+
+function sanitizeEmbeddedChatHtml(html) {
+  if (!html) return '';
+  return String(html)
+    .replace(/<div class="avatar">\s*<div class="avatar-ph"><\/div>\s*<\/div>/gi, '')
+    .replace(/<div class="avatar">[\s\S]*?<\/div>/gi, '')
+    .replace(/<div class="att-img">[\s\S]*?<\/div>/gi, '<div class="att-note">Anexo visual (QR Code / imagem) registrado na mensagem original.</div>');
+}
+
 function findOrderForMed(identifier) {
   const db = getDb();
   const q = String(identifier || '').trim();
@@ -122,17 +208,19 @@ async function generateMedDefensePackage({
     if (tHtml) {
       embeddedTickets.push({
         ticket: t,
-        messagesHtml: tHtml,
+        messagesHtml: sanitizeEmbeddedChatHtml(tHtml),
       });
     }
   }
+
+  const cleanCartHtml = sanitizeEmbeddedChatHtml(cartMessagesHtml);
 
   const timelineRows = events
     .map(
       (ev) => `<tr>
         <td>${escapeHtml(theme.formatDateBR(ev.created_at))}</td>
-        <td><code>${escapeHtml(ev.event_type)}</code></td>
-        <td style="word-break:break-word;font-size:12px;">${escapeHtml(ev.details_json || '-')}</td>
+        <td><strong>${escapeHtml(EVENT_LABELS[ev.event_type] || ev.event_type)}</strong></td>
+        <td class="detail-cell">${formatAuditDetails(ev.details_json)}</td>
       </tr>`
     )
     .join('');
@@ -142,15 +230,15 @@ async function generateMedDefensePackage({
       (t) => `<tr>
         <td><code>${escapeHtml(t.ticket_id)}</code></td>
         <td>${escapeHtml(t.category_label)}</td>
-        <td>${escapeHtml(t.status)}</td>
+        <td>${escapeHtml(TICKET_STATUS_LABELS[t.status] || t.status)}</td>
         <td>${escapeHtml(theme.formatDateBR(t.created_at))}</td>
       </tr>`
     )
     .join('');
 
-  const cartSectionHtml = cartMessagesHtml
-    ? `<div class="chat-box">${cartMessagesHtml}</div>`
-    : `<div class="empty-box">Historico de mensagens do carrinho nao disponivel (topico encerrado sem mensagens registradas).</div>`;
+  const cartSectionHtml = cleanCartHtml
+    ? `<div class="chat-box">${cleanCartHtml}</div>`
+    : `<div class="empty-box">Histórico de mensagens do carrinho não disponível.</div>`;
 
   const ticketsAnnexHtml = embeddedTickets.length
     ? embeddedTickets
@@ -158,70 +246,317 @@ async function generateMedDefensePackage({
           ({ ticket: t, messagesHtml }) => `
           <div class="ticket-block">
             <div class="ticket-meta">
-              <strong>Ticket <code>${escapeHtml(t.ticket_id)}</code></strong> — ${escapeHtml(t.category_label)}
-              | Status: <code>${escapeHtml(t.status)}</code>
-              | Aberto em: ${escapeHtml(theme.formatDateBR(t.created_at))}
+              <strong>Ticket <code>${escapeHtml(t.ticket_id)}</code></strong> &nbsp;•&nbsp; ${escapeHtml(t.category_label)}
+              &nbsp;•&nbsp; Status: <strong>${escapeHtml(TICKET_STATUS_LABELS[t.status] || t.status)}</strong>
+              &nbsp;•&nbsp; Aberto em ${escapeHtml(theme.formatDateBR(t.created_at))}
             </div>
             <div class="chat-box">${messagesHtml}</div>
           </div>`
         )
         .join('\n')
-    : `<div class="empty-box">Nenhum historico de ticket encontrado para este comprador.</div>`;
+    : `<div class="empty-box">Nenhum histórico de atendimento registrado para este comprador.</div>`;
 
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>${escapeHtml(companyName)} — Dossie Defesa MED ${escapeHtml(order.order_id)}</title>
+<title>${escapeHtml(companyName)} — Relatório de Defesa MED (${escapeHtml(order.order_id)})</title>
 <style>
+  @page { size: A4; margin: 14mm; }
   * { box-sizing: border-box; }
-  body { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; color: #111827; background: #f3f4f6; margin: 0; padding: 24px; line-height: 1.5; }
-  .sheet { max-width: 940px; margin: 0 auto; background: #ffffff; padding: 36px; border: 1px solid #d1d5db; border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.05); }
-  .top { border-bottom: 3px solid #111827; padding-bottom: 18px; margin-bottom: 22px; display: flex; justify-content: space-between; align-items: center; gap: 16px; }
-  .brand-left { display: flex; align-items: center; gap: 16px; }
-  .brand-logo { width: 64px; height: 64px; border-radius: 12px; object-fit: contain; background: #111214; padding: 6px; border: 1px solid #d4af37; flex-shrink: 0; }
-  .company-name { font-size: 13px; font-weight: 800; letter-spacing: 1.2px; color: #9a7b1c; text-transform: uppercase; margin-bottom: 2px; }
-  .top h1 { margin: 0 0 4px 0; font-size: 20px; text-transform: uppercase; letter-spacing: 0.3px; color: #111827; }
-  .top-sub { font-size: 12.5px; color: #4b5563; }
-  .badge-med { background: #b91c1c; color: #ffffff; padding: 7px 14px; border-radius: 6px; font-weight: 700; font-size: 12px; white-space: nowrap; letter-spacing: 0.5px; }
-  h2 { font-size: 14px; background: #f8fafc; padding: 9px 14px; border-left: 4px solid #111827; margin: 26px 0 12px 0; text-transform: uppercase; letter-spacing: 0.4px; color: #111827; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 13px; }
-  th, td { border: 1px solid #cbd5e1; padding: 8px 11px; text-align: left; vertical-align: top; }
-  th { background: #f8fafc; font-weight: 700; width: 32%; color: #1f2937; }
-  pre { background: #f8fafc; border: 1px solid #cbd5e1; padding: 12px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 6px 0 14px 0; }
-  code { font-family: Consolas, Monaco, monospace; font-size: 12px; background: #f1f5f9; padding: 1px 5px; border-radius: 4px; color: #0f172a; }
-  .decl { background: #fffbeb; border: 1px solid #d4af37; padding: 14px 16px; border-radius: 6px; font-size: 13px; color: #1f2937; }
-  .empty-box { padding: 14px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; font-size: 13px; color: #64748b; }
-  .ticket-block { margin-bottom: 20px; }
-  .ticket-meta { font-size: 13px; background: #f1f5f9; padding: 8px 12px; border: 1px solid #cbd5e1; border-bottom: none; border-radius: 6px 6px 0 0; }
-  .chat-box { border: 1px solid #cbd5e1; border-radius: 0 0 6px 6px; background: #ffffff; padding: 8px 14px; }
-  .annex-cart .chat-box { border-radius: 6px; }
-  .msg { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid #e2e8f0; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    background: #f4f4f5;
+    color: #18181b;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+  .page {
+    width: 100%;
+    padding: 20px 14px;
+  }
+  .sheet {
+    width: 100%;
+    max-width: 820px;
+    margin: 0 auto;
+    background: #ffffff;
+    border: 1px solid #d4d4d8;
+    border-radius: 6px;
+    padding: 32px;
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding-bottom: 18px;
+    margin-bottom: 20px;
+    border-bottom: 2px solid #27272a;
+  }
+  .brand-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+  .brand-logo {
+    width: 52px;
+    height: 52px;
+    border-radius: 8px;
+    object-fit: contain;
+    background: #18181b;
+    padding: 6px;
+    border: 1px solid #d4d4d8;
+    flex-shrink: 0;
+  }
+  .brand-text { min-width: 0; }
+  .company-name {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: #52525b;
+    margin-bottom: 2px;
+  }
+  .top h1 {
+    margin: 0 0 4px 0;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+    color: #18181b;
+  }
+  .top-sub {
+    font-size: 12px;
+    color: #52525b;
+    overflow-wrap: anywhere;
+  }
+  .doc-badge {
+    border: 1px solid #3f3f46;
+    background: #f4f4f5;
+    color: #18181b;
+    padding: 6px 11px;
+    border-radius: 4px;
+    font-weight: 700;
+    font-size: 10.5px;
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .decl {
+    background: #fafafa;
+    border: 1px solid #e4e4e7;
+    border-left: 3px solid #27272a;
+    padding: 13px 15px;
+    border-radius: 4px;
+    font-size: 12.5px;
+    color: #27272a;
+    overflow-wrap: anywhere;
+  }
+  h2 {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: #18181b;
+    background: #f4f4f5;
+    border-left: 3px solid #27272a;
+    padding: 8px 12px;
+    margin: 24px 0 10px 0;
+    border-radius: 2px;
+  }
+  table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+  }
+  th, td {
+    border: 1px solid #e4e4e7;
+    padding: 8px 10px;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  th {
+    background: #f4f4f5;
+    font-weight: 600;
+    color: #27272a;
+  }
+  .kv-table th { width: 32%; }
+  .kv-table td { width: 68%; }
+  .timeline-table th:nth-child(1) { width: 22%; }
+  .timeline-table th:nth-child(2) { width: 26%; }
+  .timeline-table th:nth-child(3) { width: 52%; }
+  .tickets-table th:nth-child(1) { width: 28%; }
+  .tickets-table th:nth-child(2) { width: 26%; }
+  .tickets-table th:nth-child(3) { width: 22%; }
+  .tickets-table th:nth-child(4) { width: 24%; }
+  .detail-cell { font-size: 12px; color: #3f3f46; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    background: #f4f4f5;
+    border: 1px solid #e4e4e7;
+    padding: 1px 4px;
+    border-radius: 3px;
+    color: #18181b;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .snapshot-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #27272a;
+    margin: 8px 0 4px 0;
+  }
+  pre {
+    background: #fafafa;
+    border: 1px solid #e4e4e7;
+    padding: 11px 13px;
+    border-radius: 4px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    color: #18181b;
+    margin: 0 0 12px 0;
+  }
+  .empty-box {
+    padding: 12px 14px;
+    background: #fafafa;
+    border: 1px dashed #d4d4d8;
+    border-radius: 4px;
+    font-size: 12.5px;
+    color: #71717a;
+  }
+  .ticket-block { margin-bottom: 16px; }
+  .ticket-meta {
+    font-size: 12px;
+    background: #f4f4f5;
+    color: #27272a;
+    padding: 8px 12px;
+    border: 1px solid #e4e4e7;
+    border-bottom: none;
+    border-radius: 4px 4px 0 0;
+    overflow-wrap: anywhere;
+  }
+  .chat-box {
+    border: 1px solid #e4e4e7;
+    border-radius: 0 0 4px 4px;
+    background: #ffffff;
+    padding: 6px 14px;
+  }
+  .annex-cart .chat-box { border-radius: 4px; }
+  .avatar { display: none !important; }
+  .msg {
+    padding: 10px 0;
+    border-bottom: 1px solid #f4f4f5;
+  }
   .msg:last-child { border-bottom: none; }
-  .avatar img, .avatar-ph { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; background: #e2e8f0; flex-shrink: 0; }
-  .msg-body { flex: 1; min-width: 0; }
-  .msg-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; font-size: 12.5px; }
-  .author { font-weight: 700; color: #111827; }
-  .author-id { font-size: 11px; color: #64748b; font-family: monospace; }
-  .ts { font-size: 11px; color: #64748b; margin-left: auto; }
-  .badge.bot { background: #4f46e5; color: #fff; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px; }
-  .msg-text, .v2-text { word-wrap: break-word; font-size: 13px; margin-bottom: 5px; color: #1f2937; }
-  .v2-container { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #64748b; border-radius: 5px; padding: 10px 12px; margin: 5px 0; }
-  .embed { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #4f46e5; border-radius: 5px; padding: 9px 11px; margin: 5px 0; }
-  .embed-title { font-weight: 700; margin-bottom: 3px; color: #111827; }
-  .embed-field { margin-top: 5px; }
-  .md-h3 { font-size: 14px; font-weight: 700; color: #111827; margin: 3px 0; }
-  .md-sub { font-size: 11.5px; color: #64748b; margin-top: 3px; }
-  code.inline { background: #e2e8f0; padding: 1px 4px; border-radius: 3px; font-size: 12px; color: #0f172a; }
-  .att-img img { max-width: 280px; max-height: 240px; border-radius: 5px; margin-top: 5px; border: 1px solid #cbd5e1; }
-  .att-file { margin-top: 5px; font-size: 12px; }
-  .att-file a { color: #2563eb; }
-  .page-break { margin-top: 28px; }
-  .foot { margin-top: 32px; padding-top: 14px; border-top: 1px solid #cbd5e1; font-size: 11.5px; color: #4b5563; text-align: center; }
+  .msg-body { width: 100%; min-width: 0; }
+  .msg-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 5px;
+    font-size: 12px;
+  }
+  .author { font-weight: 700; color: #18181b; }
+  .author-id { font-size: 11px; color: #71717a; font-family: monospace; }
+  .ts { font-size: 11px; color: #71717a; margin-left: auto; }
+  .badge.bot {
+    background: #27272a !important;
+    color: #ffffff !important;
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 3px;
+    letter-spacing: 0.4px;
+  }
+  .msg-text, .v2-text {
+    font-size: 12.5px;
+    color: #27272a;
+    margin-bottom: 5px;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .v2-container, .embed {
+    background: #fafafa !important;
+    border: 1px solid #e4e4e7 !important;
+    border-left: 3px solid #71717a !important;
+    border-radius: 4px;
+    padding: 10px 12px;
+    margin: 5px 0;
+    overflow-wrap: anywhere;
+  }
+  .embed-title, .md-h3 {
+    font-size: 13px;
+    font-weight: 700;
+    color: #18181b;
+    margin: 2px 0 4px 0;
+  }
+  .md-sub {
+    font-size: 11px;
+    color: #71717a;
+    margin-top: 4px;
+  }
+  code.inline {
+    background: #f4f4f5;
+    border: 1px solid #e4e4e7;
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 11px;
+    color: #18181b;
+    overflow-wrap: anywhere;
+    word-break: break-all;
+  }
+  .att-note {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: #52525b;
+    background: #f4f4f5;
+    border: 1px solid #e4e4e7;
+    padding: 5px 8px;
+    border-radius: 4px;
+    display: inline-block;
+  }
+  .att-file { margin-top: 5px; font-size: 12px; color: #3f3f46; }
+  .att-file a { color: #18181b; text-decoration: underline; }
+  .page-break { margin-top: 24px; }
+  .foot {
+    margin-top: 28px;
+    padding-top: 12px;
+    border-top: 1px solid #d4d4d8;
+    font-size: 11px;
+    color: #52525b;
+    text-align: center;
+  }
+  @media (max-width: 640px) {
+    .page { padding: 8px; }
+    .sheet { padding: 16px 14px; border-radius: 4px; }
+    .top { flex-direction: column; align-items: flex-start; gap: 10px; }
+    .top h1 { font-size: 16px; }
+    th, td { padding: 6px 8px; font-size: 12px; }
+    .kv-table th { width: 38%; }
+    .kv-table td { width: 62%; }
+    .timeline-table th:nth-child(1) { width: 26%; }
+    .timeline-table th:nth-child(2) { width: 26%; }
+    .timeline-table th:nth-child(3) { width: 48%; }
+  }
   @media print {
-    body { background: #ffffff; padding: 0; }
-    .sheet { border: none; border-radius: 0; box-shadow: none; padding: 0; max-width: 100%; }
+    html, body { background: #ffffff; }
+    .page { padding: 0; }
+    .sheet { border: none; border-radius: 0; padding: 0; max-width: 100%; }
     h2 { break-after: avoid; }
     tr, .msg { break-inside: avoid; }
     .page-break { page-break-before: always; break-before: page; }
@@ -229,83 +564,85 @@ async function generateMedDefensePackage({
 </style>
 </head>
 <body>
-  <div class="sheet">
-    <div class="top">
-      <div class="brand-left">
-        <img class="brand-logo" src="${LOGO_DATA_URI}" alt="${escapeHtml(companyName)}">
-        <div>
-          <div class="company-name">${escapeHtml(companyName)}${storeName && storeName !== companyName ? ` — ${escapeHtml(storeName)}` : ''}</div>
-          <h1>Dossie Unificado de Defesa Pix (MED)</h1>
-          <div class="top-sub">
-            Laudo: <code>${escapeHtml(medId)}</code> | Pedido: <code>${escapeHtml(order.order_id)}</code> | Emitido em: ${escapeHtml(nowBR)}
+  <div class="page">
+    <div class="sheet">
+      <div class="top">
+        <div class="brand-left">
+          <img class="brand-logo" src="${LOGO_DATA_URI}" alt="${escapeHtml(companyName)}">
+          <div class="brand-text">
+            <div class="company-name">${escapeHtml(companyName)}${storeName && storeName !== companyName ? ` • ${escapeHtml(storeName)}` : ''}</div>
+            <h1>Relatório Técnico de Defesa — MED (Pix)</h1>
+            <div class="top-sub">
+              Laudo <code>${escapeHtml(medId)}</code> &nbsp;•&nbsp; Pedido <code>${escapeHtml(order.order_id)}</code> &nbsp;•&nbsp; Emitido em ${escapeHtml(nowBR)}
+            </div>
           </div>
         </div>
+        <div class="doc-badge">Documento Oficial</div>
       </div>
-      <div class="badge-med">DEFESA DE MED</div>
-    </div>
 
-    <div class="decl">
-      <strong>Declaracao Oficial de Entrega Digital Integral (${escapeHtml(companyName)}):</strong><br>
-      A empresa <strong>${escapeHtml(companyName)}</strong> comprova por meio dos registros bancarios, criptograficos e conversas anexas neste documento unico que a transacao Pix <code>${escapeHtml(order.end_to_end_id || order.txid || order.order_id)}</code> foi devidamente liquidada e teve o bem digital entregue automaticamente ao comprador em <strong>${escapeHtml(theme.formatDateBR(order.delivered_at))}</strong>, inexistindo falha na entrega ou desacordo comercial.
-      ${protocol ? `<br><strong>Protocolo da Contestacao:</strong> <code>${escapeHtml(protocol)}</code>` : ''}
-      <br><strong>Motivo Registrado:</strong> ${escapeHtml(reason)}
-    </div>
+      <div class="decl">
+        <strong>Declaração de Entrega Digital Integral (${escapeHtml(companyName)}):</strong><br>
+        A empresa <strong>${escapeHtml(companyName)}</strong> comprova, por meio dos registros bancários, criptográficos e históricos de atendimento constantes neste relatório, que a transação Pix <code>${escapeHtml(order.end_to_end_id || order.txid || order.order_id)}</code> foi liquidada e teve o bem digital entregue integralmente ao comprador em <strong>${escapeHtml(theme.formatDateBR(order.delivered_at))}</strong>, inexistindo falha operacional ou desacordo comercial.
+        ${protocol ? `<br><strong>Protocolo da Contestação:</strong> <code>${escapeHtml(protocol)}</code>` : ''}
+        <br><strong>Motivo Registrado:</strong> ${escapeHtml(reason)}
+      </div>
 
-    <h2>1. Dados Bancarios e da Transacao Pix</h2>
-    <table>
-      <tr><th>Pedido Interno (Order ID)</th><td><code>${escapeHtml(order.order_id)}</code></td></tr>
-      <tr><th>Gateway Processador</th><td>${escapeHtml(order.gateway || 'N/A')} (ID Externo: <code>${escapeHtml(order.external_id || 'N/A')}</code>)</td></tr>
-      <tr><th>TxID</th><td><code>${escapeHtml(order.txid || 'N/A')}</code></td></tr>
-      <tr><th>EndToEndId (E2E)</th><td><code>${escapeHtml(order.end_to_end_id || 'N/A')}</code></td></tr>
-      <tr><th>Produto / Variacao</th><td><strong>${escapeHtml(order.product_name || 'N/A')}</strong> — ${escapeHtml(order.variation_name || 'N/A')} (Qtd: ${escapeHtml(order.quantity)})</td></tr>
-      <tr><th>Valor Pago</th><td><strong>${escapeHtml(theme.formatCurrency(order.amount_net_cents))}</strong> (Bruto: ${escapeHtml(theme.formatCurrency(order.amount_gross_cents))} | Desconto: ${escapeHtml(theme.formatCurrency(order.amount_discount_cents))})</td></tr>
-      <tr><th>Pagador (Nome / Documento / Banco)</th><td>${escapeHtml(order.payer_name || 'N/A')} | Doc: <code>${escapeHtml(order.payer_document || 'N/A')}</code> | Banco: ${escapeHtml(order.payer_bank || 'N/A')}</td></tr>
-      <tr><th>Timestamps (Criacao / Confirmacao)</th><td>Criado: ${escapeHtml(theme.formatDateBR(order.created_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.created_at))})<br>Confirmado: ${escapeHtml(theme.formatDateBR(order.paid_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.paid_at))})</td></tr>
-    </table>
+      <h2>1. Dados Bancários e da Transação Pix</h2>
+      <table class="kv-table">
+        <tr><th>Pedido Interno</th><td><code>${escapeHtml(order.order_id)}</code></td></tr>
+        <tr><th>Gateway Processador</th><td>${escapeHtml(order.gateway || 'N/A')} (ID Externo: <code>${escapeHtml(order.external_id || 'N/A')}</code>)</td></tr>
+        <tr><th>TxID</th><td><code>${escapeHtml(order.txid || 'N/A')}</code></td></tr>
+        <tr><th>EndToEndId (E2E)</th><td><code>${escapeHtml(order.end_to_end_id || 'N/A')}</code></td></tr>
+        <tr><th>Item Adquirido</th><td><strong>${escapeHtml(order.product_name || 'N/A')}</strong> — ${escapeHtml(order.variation_name || 'N/A')} (Qtd: ${escapeHtml(order.quantity)})</td></tr>
+        <tr><th>Valor Pago</th><td><strong>${escapeHtml(theme.formatCurrency(order.amount_net_cents))}</strong> (Bruto: ${escapeHtml(theme.formatCurrency(order.amount_gross_cents))} • Desconto: ${escapeHtml(theme.formatCurrency(order.amount_discount_cents))})</td></tr>
+        <tr><th>Pagador Pix</th><td>${escapeHtml(order.payer_name || 'N/A')} • Documento: <code>${escapeHtml(order.payer_document || 'N/A')}</code>${order.payer_bank ? ` • Banco: ${escapeHtml(order.payer_bank)}` : ''}</td></tr>
+        <tr><th>Registro Temporal</th><td>Criado: ${escapeHtml(theme.formatDateBR(order.created_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.created_at))})<br>Confirmado: ${escapeHtml(theme.formatDateBR(order.paid_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.paid_at))})</td></tr>
+      </table>
 
-    <h2>2. Prova de Vinculo e Identidade Digital do Comprador</h2>
-    <table>
-      <tr><th>Discord ID / Usuario</th><td><code>${escapeHtml(order.discord_id)}</code> — ${escapeHtml(user.username || 'N/A')} (${escapeHtml(user.global_name || 'N/A')})</td></tr>
-      <tr><th>Criacao da Conta / Entrada no Servidor</th><td>Conta criada: ${escapeHtml(theme.formatDateBR(user.account_created_at))} | Entrada no servidor: ${escapeHtml(theme.formatDateBR(user.joined_server_at))}</td></tr>
-      <tr><th>E-mail no Checkout</th><td>${escapeHtml(order.customer_email || 'Nao informado')}</td></tr>
-      <tr><th>Contas Alternativas Cruzadas</th><td>${linkedAccounts.length ? escapeHtml(linkedAccounts.map((a) => `${a.discord_id} (${a.type})`).join(', ')) : 'Nenhuma'}</td></tr>
-    </table>
+      <h2>2. Identidade Digital e Vínculo do Comprador</h2>
+      <table class="kv-table">
+        <tr><th>Identificador Discord</th><td><code>${escapeHtml(order.discord_id)}</code> — ${escapeHtml(user.username || 'N/A')}${user.global_name ? ` (${escapeHtml(user.global_name)})` : ''}</td></tr>
+        <tr><th>Histórico da Conta</th><td>Criação: ${escapeHtml(theme.formatDateBR(user.account_created_at))} • Entrada no servidor: ${escapeHtml(theme.formatDateBR(user.joined_server_at))}</td></tr>
+        <tr><th>E-mail no Checkout</th><td>${escapeHtml(order.customer_email || 'Não informado')}</td></tr>
+        <tr><th>Contas Vinculadas</th><td>${linkedAccounts.length ? escapeHtml(linkedAccounts.map((a) => `${a.discord_id} (${a.type})`).join(', ')) : 'Nenhuma conta alternativa identificada'}</td></tr>
+      </table>
 
-    <h2>3. Log Tecnico Auditavel da Entrega Automatica</h2>
-    <table>
-      <tr><th>Data/Hora Exata da Entrega</th><td>${escapeHtml(theme.formatDateBR(order.delivered_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.delivered_at))})</td></tr>
-      <tr><th>Entrega na DM do Comprador</th><td>${order.delivery_dm_ok ? `<strong>CONFIRMADA</strong> (Message ID: <code>${escapeHtml(order.delivery_dm_msg_id)}</code>)` : 'DM bloqueada pelo usuario'}</td></tr>
-      <tr><th>Entrega no Topico Privado</th><td>${order.delivery_channel_ok ? `<strong>CONFIRMADA</strong> (Topico: <code>${escapeHtml(order.cart_channel_id)}</code> | Message ID: <code>${escapeHtml(order.delivery_channel_msg_id)}</code>)` : 'Nao registrada'}</td></tr>
-      <tr><th>Cargo Automatico no Servidor</th><td>${order.delivery_role_ok ? 'Atribuido com sucesso' : 'Nao aplicavel'}</td></tr>
-      <tr><th>Hash de Integridade (SHA-256)</th><td><code>${escapeHtml(order.delivery_proof_hash || 'N/A')}</code></td></tr>
-    </table>
-    <div style="font-size:13px;font-weight:700;margin-bottom:4px;">Snapshot do Conteudo Entregue:</div>
-    <pre>${escapeHtml(order.delivery_payload_snapshot || 'Sem snapshot registrado.')}</pre>
+      <h2>3. Comprovação Técnica da Entrega Automática</h2>
+      <table class="kv-table">
+        <tr><th>Data e Hora da Entrega</th><td>${escapeHtml(theme.formatDateBR(order.delivered_at))} (UTC: ${escapeHtml(theme.formatDateISO(order.delivered_at))})</td></tr>
+        <tr><th>Entrega via Mensagem Direta</th><td>${order.delivery_dm_ok ? `<strong>Confirmada</strong> (ID da mensagem: <code>${escapeHtml(order.delivery_dm_msg_id)}</code>)` : 'DM bloqueada pelo comprador'}</td></tr>
+        <tr><th>Entrega no Tópico Privado</th><td>${order.delivery_channel_ok ? `<strong>Confirmada</strong> (Tópico: <code>${escapeHtml(order.cart_channel_id)}</code> • Msg: <code>${escapeHtml(order.delivery_channel_msg_id)}</code>)` : 'Não registrada'}</td></tr>
+        <tr><th>Atribuição de Cargo</th><td>${order.delivery_role_ok ? 'Atribuído automaticamente' : 'Não aplicável'}</td></tr>
+        <tr><th>Hash de Integridade (SHA-256)</th><td><code>${escapeHtml(order.delivery_proof_hash || 'N/A')}</code></td></tr>
+      </table>
+      <div class="snapshot-label">Conteúdo Digital Entregue (Snapshot Auditável):</div>
+      <pre>${escapeHtml(order.delivery_payload_snapshot || 'Sem snapshot registrado.')}</pre>
 
-    <h2>4. Linha do Tempo Cronologica (Audit Trail)</h2>
-    <table>
-      <tr><th style="width:22%;">Data/Hora (BRT)</th><th style="width:24%;">Evento</th><th>Detalhes Tecnicos</th></tr>
-      ${timelineRows || '<tr><td colspan="3">Sem eventos registrados.</td></tr>'}
-    </table>
+      <h2>4. Linha do Tempo Auditável</h2>
+      <table class="timeline-table">
+        <tr><th>Data / Hora (BRT)</th><th>Evento</th><th>Detalhamento</th></tr>
+        ${timelineRows || '<tr><td colspan="3">Sem eventos registrados.</td></tr>'}
+      </table>
 
-    <h2>5. Resumo de Atendimentos (Tickets)</h2>
-    <table>
-      <tr><th>Ticket ID</th><th>Categoria</th><th>Status</th><th>Data de Abertura</th></tr>
-      ${ticketSummaryRows || '<tr><td colspan="4">Nenhum ticket registrado para este usuario.</td></tr>'}
-    </table>
+      <h2>5. Resumo de Atendimentos (Tickets)</h2>
+      <table class="tickets-table">
+        <tr><th>Ticket ID</th><th>Categoria</th><th>Status</th><th>Abertura</th></tr>
+        ${ticketSummaryRows || '<tr><td colspan="4">Nenhum ticket registrado para este comprador.</td></tr>'}
+      </table>
 
-    <div class="page-break annex-cart">
-      <h2>Anexo I — Historico Completo do Carrinho (${escapeHtml(order.order_id)})</h2>
-      ${cartSectionHtml}
-    </div>
+      <div class="page-break annex-cart">
+        <h2>Anexo I — Histórico do Carrinho (${escapeHtml(order.order_id)})</h2>
+        ${cartSectionHtml}
+      </div>
 
-    <div class="page-break">
-      <h2>Anexo II — Historico Completo de Tickets do Comprador (${embeddedTickets.length})</h2>
-      ${ticketsAnnexHtml}
-    </div>
+      <div class="page-break">
+        <h2>Anexo II — Histórico de Atendimentos (${embeddedTickets.length})</h2>
+        ${ticketsAnnexHtml}
+      </div>
 
-    <div class="foot">
-      <strong>${escapeHtml(companyName)}</strong> — Documento Unificado de Defesa de MED (${escapeHtml(medId)}) | Pronto para salvar/imprimir em PDF (Ctrl+P / Compartilhar &gt; Imprimir).
+      <div class="foot">
+        <strong>${escapeHtml(companyName)}</strong> — Relatório Técnico Unificado de Defesa de MED (${escapeHtml(medId)}) • Documento formatado para exportação em PDF.
+      </div>
     </div>
   </div>
 </body>
@@ -330,7 +667,6 @@ async function generateMedDefensePackage({
     details: { medId, protocol, htmlPath, autoBlacklist, embeddedTickets: embeddedTickets.length },
   });
 
-  // Apenas 1 unico arquivo completo enviado no Discord
   const attachments = [new AttachmentBuilder(htmlPath, { name: fileName })];
 
   const summaryContainer = createContainer({
@@ -348,7 +684,7 @@ async function generateMedDefensePackage({
       [
         '**Arquivo Unificado Anexado (pronto para PDF):**',
         `- \`${fileName}\``,
-        `- Inclui: Logo **${companyName}**, Laudo Bancario/SHA-256, Audit Trail, Carrinho (${cartMessagesHtml ? 'embutido' : 'sem mensagens'}) e \`${embeddedTickets.length}\` ticket(s).`,
+        `- Inclui: Logo **${companyName}**, Laudo Bancario/SHA-256, Audit Trail, Carrinho (${cleanCartHtml ? 'embutido' : 'sem mensagens'}) e \`${embeddedTickets.length}\` ticket(s).`,
       ].join('\n'),
     ],
     footer: `Salvo permanentemente no volume /data/med | ${nowBR}`,
