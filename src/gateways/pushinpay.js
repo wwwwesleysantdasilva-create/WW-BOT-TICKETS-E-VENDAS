@@ -2,6 +2,7 @@ const axios = require('axios');
 const BaseGateway = require('./baseGateway');
 const { env } = require('../config/env');
 const { safeEqual } = require('../utils/crypto');
+const { translateError } = require('../utils/errorTranslator');
 
 class PushinPayGateway extends BaseGateway {
   constructor(credentials = {}) {
@@ -18,29 +19,12 @@ class PushinPayGateway extends BaseGateway {
     };
   }
 
-  async createCharge({ orderId, amountCents, description }) {
-    if (!this.token) {
-      throw new Error('Token PushinPay nao configurado.');
-    }
-
-    const payload = {
-      value: Math.round(Number(amountCents)),
-    };
-
-    if (env.publicBaseUrl) {
-      payload.webhook_url = `${env.publicBaseUrl}/webhooks/pushinpay?secret=${encodeURIComponent(env.webhookSecret)}`;
-    }
-
-    const { data } = await axios.post(`${this.baseUrl}/pix/cashIn`, payload, {
-      headers: this.getHeaders(),
-      timeout: 15000,
-    });
-
+  buildChargeResult(data, orderId, description) {
     const externalId = String(data.id || data.txid || '');
     const copyPaste = data.qr_code || data.emv || '';
 
     if (!externalId || !copyPaste) {
-      throw new Error(`Resposta inesperada da PushinPay ao criar Pix para ${orderId}`);
+      throw new Error(`Resposta inesperada da PushinPay ao criar Pix para ${orderId}.`);
     }
 
     return {
@@ -53,17 +37,63 @@ class PushinPayGateway extends BaseGateway {
     };
   }
 
+  async createCharge({ orderId, amountCents, description }) {
+    if (!this.token) {
+      throw new Error('Token PushinPay nao configurado.');
+    }
+
+    const payload = {
+      value: Math.round(Number(amountCents)),
+    };
+
+    const rawBaseUrl = String(env.publicBaseUrl || '').trim().replace(/\/+$/, '');
+    let hasWebhookUrl = false;
+
+    if (rawBaseUrl) {
+      const normalizedBase = /^https?:\/\//i.test(rawBaseUrl) ? rawBaseUrl : `https://${rawBaseUrl}`;
+      const secretParam = env.webhookSecret ? `?secret=${encodeURIComponent(env.webhookSecret)}` : '';
+      payload.webhook_url = `${normalizedBase}/webhooks/pushinpay${secretParam}`;
+      hasWebhookUrl = true;
+    }
+
+    try {
+      const { data } = await axios.post(`${this.baseUrl}/pix/cashIn`, payload, {
+        headers: this.getHeaders(),
+        timeout: 15000,
+      });
+      return this.buildChargeResult(data, orderId, description);
+    } catch (err) {
+      if (err?.response?.status === 422 && hasWebhookUrl) {
+        try {
+          const { data } = await axios.post(
+            `${this.baseUrl}/pix/cashIn`,
+            { value: payload.value },
+            { headers: this.getHeaders(), timeout: 15000 }
+          );
+          return this.buildChargeResult(data, orderId, description);
+        } catch (retryErr) {
+          throw new Error(translateError(retryErr));
+        }
+      }
+      throw new Error(translateError(err));
+    }
+  }
+
   async checkStatus(externalId) {
     if (!this.token) {
       throw new Error('Token PushinPay nao configurado.');
     }
 
-    const { data } = await axios.get(`${this.baseUrl}/transactions/${encodeURIComponent(externalId)}`, {
-      headers: this.getHeaders(),
-      timeout: 15000,
-    });
+    try {
+      const { data } = await axios.get(`${this.baseUrl}/transactions/${encodeURIComponent(externalId)}`, {
+        headers: this.getHeaders(),
+        timeout: 15000,
+      });
 
-    return this.formatTransactionData(data, externalId);
+      return this.formatTransactionData(data, externalId);
+    } catch (err) {
+      throw new Error(translateError(err));
+    }
   }
 
   validateWebhookSignature(req) {
@@ -79,7 +109,6 @@ class PushinPayGateway extends BaseGateway {
       return null;
     }
 
-    // Revalida na API oficial quando possivel para evitar spoof de payload
     try {
       return await this.checkStatus(externalId);
     } catch {
@@ -121,7 +150,7 @@ class PushinPayGateway extends BaseGateway {
       }
       return { ok: true, message: `Conexao validada com PushinPay (HTTP ${res.status}).` };
     } catch (err) {
-      return { ok: false, message: `Falha de rede PushinPay: ${err.message}` };
+      return { ok: false, message: `Falha de rede PushinPay: ${translateError(err)}` };
     }
   }
 }
