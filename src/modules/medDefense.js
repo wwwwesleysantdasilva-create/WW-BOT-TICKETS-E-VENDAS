@@ -163,7 +163,6 @@ async function generateMedDefensePackage({
     }
   }
 
-  // Captura o historico do carrinho (de transcript salvo ou direto do topico aberto)
   let cartTranscriptPath = order.cart_transcript_path;
   let cartMessagesHtml = extractTranscriptMessagesHtml(cartTranscriptPath);
 
@@ -194,7 +193,6 @@ async function generateMedDefensePackage({
     .prepare('SELECT * FROM tickets WHERE discord_id = ? ORDER BY created_at DESC LIMIT 10')
     .all(order.discord_id);
 
-  // Captura os historicos dos tickets (salvos ou ao vivo se abertos) para embutir no mesmo HTML
   const embeddedTickets = [];
   for (const t of userTickets.slice(0, 5)) {
     let tHtml = extractTranscriptMessagesHtml(t.transcript_path);
@@ -305,13 +303,12 @@ async function generateMedDefensePackage({
     min-width: 0;
   }
   .brand-logo {
-    width: 52px;
-    height: 52px;
-    border-radius: 8px;
+    width: 56px;
+    height: 56px;
     object-fit: contain;
-    background: #18181b;
-    padding: 6px;
-    border: 1px solid #d4d4d8;
+    background: transparent;
+    border: none;
+    padding: 0;
     flex-shrink: 0;
   }
   .brand-text { min-width: 0; }
@@ -438,100 +435,139 @@ async function generateMedDefensePackage({
     font-size: 12.5px;
     color: #71717a;
   }
-  .ticket-block { margin-bottom: 16px; }
+
+  /* ---- CONVERSA ESTILO DISCORD NATIVO ---- */
+  .ticket-block { margin-bottom: 18px; }
   .ticket-meta {
     font-size: 12px;
-    background: #f4f4f5;
-    color: #27272a;
-    padding: 8px 12px;
-    border: 1px solid #e4e4e7;
-    border-bottom: none;
-    border-radius: 4px 4px 0 0;
+    background: #2b2d31;
+    color: #dbdee1;
+    padding: 9px 14px;
+    border: 1px solid #1e1f22;
+    border-bottom: 1px solid #3f4147;
+    border-radius: 8px 8px 0 0;
     overflow-wrap: anywhere;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .ticket-meta strong { color: #f2f3f5; }
+  .ticket-meta code {
+    background: #1e1f22;
+    border: 1px solid #3f4147;
+    color: #f2f3f5;
   }
   .chat-box {
-    border: 1px solid #e4e4e7;
-    border-radius: 0 0 4px 4px;
-    background: #ffffff;
-    padding: 6px 14px;
+    border: 1px solid #1e1f22;
+    border-radius: 0 0 8px 8px;
+    background: #313338;
+    color: #dbdee1;
+    padding: 8px 16px;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  .annex-cart .chat-box { border-radius: 4px; }
+  .annex-cart .chat-box { border-radius: 8px; }
   .avatar { display: none !important; }
-  .msg {
-    padding: 10px 0;
-    border-bottom: 1px solid #f4f4f5;
+  .chat-box .msg {
+    padding: 12px 0;
+    border-bottom: 1px solid #3f4147;
   }
-  .msg:last-child { border-bottom: none; }
-  .msg-body { width: 100%; min-width: 0; }
-  .msg-head {
+  .chat-box .msg:last-child { border-bottom: none; }
+  .chat-box .msg-body { width: 100%; min-width: 0; }
+  .chat-box .msg-head {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
-    margin-bottom: 5px;
-    font-size: 12px;
+    margin-bottom: 6px;
+    font-size: 12.5px;
   }
-  .author { font-weight: 700; color: #18181b; }
-  .author-id { font-size: 11px; color: #71717a; font-family: monospace; }
-  .ts { font-size: 11px; color: #71717a; margin-left: auto; }
-  .badge.bot {
-    background: #27272a !important;
-    color: #ffffff !important;
+  .chat-box .author { font-weight: 600; color: #f2f3f5; }
+  .chat-box .author-id { font-size: 11px; color: #949ba4; font-family: monospace; }
+  .chat-box .ts { font-size: 11px; color: #949ba4; margin-left: auto; }
+  .chat-box .badge.bot {
+    background: #5865f2;
+    color: #ffffff;
     font-size: 9.5px;
     font-weight: 700;
-    padding: 1px 5px;
+    padding: 2px 5px;
     border-radius: 3px;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.3px;
   }
-  .msg-text, .v2-text {
+  .chat-box .msg-text, .chat-box .v2-text {
     font-size: 12.5px;
-    color: #27272a;
-    margin-bottom: 5px;
+    color: #dbdee1;
+    margin-bottom: 6px;
     overflow-wrap: anywhere;
     word-break: break-word;
   }
-  .v2-container, .embed {
-    background: #fafafa !important;
-    border: 1px solid #e4e4e7 !important;
-    border-left: 3px solid #71717a !important;
-    border-radius: 4px;
-    padding: 10px 12px;
-    margin: 5px 0;
+  .chat-box .msg-text strong, .chat-box .v2-text strong { color: #f2f3f5; }
+  .chat-box .v2-container {
+    background: #2b2d31;
+    border: 1px solid #3f4147;
+    border-left-width: 4px;
+    border-left-style: solid;
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin: 6px 0;
     overflow-wrap: anywhere;
   }
-  .embed-title, .md-h3 {
-    font-size: 13px;
+  .chat-box .embed {
+    background: #2b2d31;
+    border: 1px solid #3f4147;
+    border-left-width: 4px;
+    border-left-style: solid;
+    border-radius: 4px;
+    padding: 10px 12px;
+    margin: 6px 0;
+    overflow-wrap: anywhere;
+  }
+  .chat-box .embed-title, .chat-box .md-h3 {
+    font-size: 14px;
     font-weight: 700;
-    color: #18181b;
-    margin: 2px 0 4px 0;
+    color: #f2f3f5;
+    margin: 2px 0 6px 0;
   }
-  .md-sub {
-    font-size: 11px;
-    color: #71717a;
-    margin-top: 4px;
+  .chat-box .md-sub {
+    font-size: 11.5px;
+    color: #949ba4;
+    margin-top: 6px;
   }
-  code.inline {
-    background: #f4f4f5;
-    border: 1px solid #e4e4e7;
-    padding: 1px 4px;
-    border-radius: 3px;
-    font-size: 11px;
-    color: #18181b;
+  .chat-box code, .chat-box code.inline {
+    background: #1e1f22;
+    border: 1px solid #26282c;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    color: #dbdee1;
     overflow-wrap: anywhere;
     word-break: break-all;
   }
-  .att-note {
+  .chat-box pre {
+    background: #232428;
+    border: 1px solid #1e1f22;
+    padding: 10px 12px;
+    border-radius: 6px;
+    color: #dbdee1;
+    margin: 6px 0;
+  }
+  .chat-box pre code {
+    background: transparent;
+    border: none;
+    padding: 0;
+  }
+  .chat-box .att-note {
     margin-top: 6px;
     font-size: 11.5px;
-    color: #52525b;
-    background: #f4f4f5;
-    border: 1px solid #e4e4e7;
-    padding: 5px 8px;
-    border-radius: 4px;
+    color: #b5bac1;
+    background: #232428;
+    border: 1px solid #3f4147;
+    padding: 6px 10px;
+    border-radius: 6px;
     display: inline-block;
   }
-  .att-file { margin-top: 5px; font-size: 12px; color: #3f3f46; }
-  .att-file a { color: #18181b; text-decoration: underline; }
+  .chat-box .att-file { margin-top: 5px; font-size: 12px; color: #b5bac1; }
+  .chat-box .att-file a { color: #00a8fc; text-decoration: none; }
+
   .page-break { margin-top: 24px; }
   .foot {
     margin-top: 28px;
