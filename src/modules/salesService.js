@@ -8,29 +8,54 @@ const gatewayManager = require('../gateways/gatewayManager');
 const { logEvent } = require('./auditService');
 const dataCross = require('./dataCross');
 
+let productSchemaChecked = false;
+
+function ensureProductExtraColumns() {
+  if (productSchemaChecked) return;
+  const db = getDb();
+  const cols = db.prepare('PRAGMA table_info(products)').all().map((c) => c.name);
+  if (!cols.includes('preview_url')) {
+    db.exec('ALTER TABLE products ADD COLUMN preview_url TEXT');
+  }
+  if (!cols.includes('auto_delivery')) {
+    db.exec('ALTER TABLE products ADD COLUMN auto_delivery INTEGER NOT NULL DEFAULT 1');
+  }
+  productSchemaChecked = true;
+}
+
 // -------------------- PRODUTOS E VARIACOES --------------------
 
-function createProduct({ name, description, bannerUrl = null }) {
+function createProduct({ name, description, bannerUrl = null, previewUrl = null, autoDelivery = true }) {
+  ensureProductExtraColumns();
   const db = getDb();
   const res = db
-    .prepare('INSERT INTO products (name, description, banner_url) VALUES (?, ?, ?)')
-    .run(name.trim(), description.trim(), bannerUrl ? bannerUrl.trim() : null);
+    .prepare('INSERT INTO products (name, description, banner_url, preview_url, auto_delivery) VALUES (?, ?, ?, ?, ?)')
+    .run(
+      name.trim(),
+      description.trim(),
+      bannerUrl ? bannerUrl.trim() : null,
+      previewUrl ? previewUrl.trim() : null,
+      autoDelivery ? 1 : 0
+    );
   return db.prepare('SELECT * FROM products WHERE id = ?').get(res.lastInsertRowid);
 }
 
 function updateProduct(productId, patch = {}) {
+  ensureProductExtraColumns();
   const db = getDb();
   const current = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   if (!current) throw new Error('Produto nao encontrado.');
 
   db.prepare(
     `UPDATE products
-     SET name = ?, description = ?, banner_url = ?, panel_channel_id = ?, panel_message_id = ?, is_active = ?, updated_at = datetime('now')
+     SET name = ?, description = ?, banner_url = ?, preview_url = ?, auto_delivery = ?, panel_channel_id = ?, panel_message_id = ?, is_active = ?, updated_at = datetime('now')
      WHERE id = ?`
   ).run(
     patch.name ?? current.name,
     patch.description ?? current.description,
     patch.banner_url !== undefined ? patch.banner_url : current.banner_url,
+    patch.preview_url !== undefined ? patch.preview_url : current.preview_url,
+    patch.auto_delivery !== undefined ? (patch.auto_delivery ? 1 : 0) : (current.auto_delivery ?? 1),
     patch.panel_channel_id !== undefined ? patch.panel_channel_id : current.panel_channel_id,
     patch.panel_message_id !== undefined ? patch.panel_message_id : current.panel_message_id,
     patch.is_active !== undefined ? (patch.is_active ? 1 : 0) : current.is_active,
@@ -89,6 +114,7 @@ function deleteProduct(productId) {
 }
 
 function listProducts(onlyActive = true) {
+  ensureProductExtraColumns();
   const db = getDb();
   const sql = onlyActive
     ? 'SELECT * FROM products WHERE is_active = 1 ORDER BY id DESC'
@@ -117,6 +143,7 @@ function getVariationStockInfo(variation) {
 }
 
 function getProductWithVariations(productId) {
+  ensureProductExtraColumns();
   const db = getDb();
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   if (!product) return null;
