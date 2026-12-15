@@ -16,13 +16,12 @@ const {
   ChannelType,
   PermissionFlagsBits,
   AttachmentBuilder,
-  MessageFlags,
 } = require('discord.js');
 const QRCode = require('qrcode');
 const { getDb, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
-const { COMPANY_NAME } = require('../ui/brandAssets');
+const brandAssets = require('../ui/brandAssets');
 const {
   createContainer,
   withOutsideRows,
@@ -36,7 +35,77 @@ const dataCross = require('./dataCross');
 const { logEvent } = require('./auditService');
 const { generateChannelTranscript } = require('../utils/transcriptGenerator');
 
+const FENCE = '`'.repeat(3);
+const TERMS_URL = 'https://discord.com/channels/1457783825353412812/1557691177019506748';
+const COMPANY_NAME = brandAssets.COMPANY_NAME || 'WW SENSI';
+
+const UI_EMOJI = {
+  loading: emojis.loading || '<a:loading:1562856824267472906>',
+  plus: emojis.plus || '<:mais:1582405252563603526>',
+  minus: emojis.minus || '<:menos:1582405310323236905>',
+  verify: emojis.verify || '<:v_:1543470056304807938>',
+  qrcode: emojis.qrcode || '<:imp_qrcode:1539084258805551194>',
+  copy: emojis.copy || '<:copiar:1582434671739015299>',
+  waiting: emojis.waiting || '<a:greenfallens:1582383559342161940>',
+  pixWhite: emojis.gateways || '<:pixbranco:1582192664453976244>',
+  delivered: emojis.delivered || '<:pedidoentregue:1582187978262843422>',
+  store: emojis.store || '<:1398472286310367282:1530944535876862165>',
+  pkg: emojis.stock || '<:package1:1571125254733041725>',
+  error: emojis.error || '<:negative:1539069715413078106>',
+};
+
 const scheduledCartClosures = new Map();
+let cartSchemaChecked = false;
+
+function ensureCartSchemaExtensions() {
+  if (cartSchemaChecked) return;
+  const db = getDb();
+  const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+  if (!orderCols.includes('cart_items_json')) {
+    db.exec('ALTER TABLE orders ADD COLUMN cart_items_json TEXT');
+  }
+  const prodCols = db.prepare('PRAGMA table_info(products)').all().map((c) => c.name);
+  if (!prodCols.includes('cart_description')) {
+    db.exec('ALTER TABLE products ADD COLUMN cart_description TEXT');
+  }
+  cartSchemaChecked = true;
+}
+
+function safeEmoji(input) {
+  const raw = typeof emojis[input] === 'string' ? emojis[input] : String(input || '');
+  const match = raw.trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (!match) return undefined;
+  return {
+    animated: match[1] === 'a',
+    name: match[2],
+    id: match[3],
+  };
+}
+
+function makeButton({ customId = null, url = null, label = null, style = ButtonStyle.Secondary, emoji = null, disabled = false }) {
+  const btn = new ButtonBuilder().setStyle(style);
+  if (url) btn.setURL(url);
+  else if (customId) btn.setCustomId(customId);
+  if (label) btn.setLabel(label);
+  const parsed = emoji ? safeEmoji(emoji) : undefined;
+  if (parsed) btn.setEmoji(parsed);
+  if (disabled) btn.setDisabled(true);
+  return btn;
+}
+
+function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
+  const container = createContainer({
+    color: null,
+    sections: [`${UI_EMOJI.loading} **${text}**`],
+  });
+  return buildV2Payload(container, { ephemeral });
+}
+
+function stripFlags(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const { flags: _ignored, ...rest } = payload;
+  return rest;
+}
 
 function getCustomerSlug(user) {
   const raw = user?.username || user?.tag || 'cliente';
@@ -45,7 +114,7 @@ function getCustomerSlug(user) {
 
 function formatInlineCode(raw) {
   const clean = String(raw || '').replace(/`/g, '').trim();
-  return clean ? `\`${clean}\`` : 'Codigo indisponivel';
+  return clean ? `\`${clean}\`` : 'Código indisponível';
 }
 
 function formatShortStock(v) {
@@ -55,16 +124,219 @@ function formatShortStock(v) {
   return 'Ilimitado';
 }
 
-// -------------------- PAINEL PUBLICO DE PRODUTO (BOTOES DENTRO DO CONTAINER) --------------------
+function formatItemDisplayName(item) {
+  const pName = String(item.productName || 'Produto').trim();
+  const vName = String(item.variationName || '').trim();
+  if (!vName || vName.toLowerCase() === pName.toLowerCase()) return pName;
+  return `${pName} — ${vName}`;
+}
+
+// -------------------- QR CODE COM LOGO EM BASE64 (BRAND ASSETS) --------------------
+
+function getBrandLogoBuffer() {
+  const candidates = [
+    brandAssets.LOGO_BASE64,
+    brandAssets.COMPANY_LOGO_BASE64,
+    brandAssets.LOGO_DATA_URI,
+    brandAssets.COMPANY_LOGO_DATA_URI,
+    brandAssets.logoBase64,
+    ...Object.values(brandAssets),
+  ];
+
+  for (const val of candidates) {
+    if (typeof val !== 'string') continue;
+    const trimmed = val.trim();
+    if (trimmed.startsWith('data:image/')) {
+      const part = trimmed.split(',')[1];
+      if (part) return Buffer.from(part, 'base64');
+    }
+    if (trimmed.length > 200 && /^(iVBOR|\/9j\/|R0lGOD|UklGR)/.test(trimmed)) {
+      return Buffer.from(trimmed, 'base64');
+    }
+  }
+  return null;
+}
+
+async function generateQrCodeWithLogoBuffer(pixText) {
+  const qrSize = 420;
+  const baseQrBuffer = await QRCode.toBuffer(pixText, {
+    type: 'png',
+    width: qrSize,
+    margin: 2,
+    errorCorrectionLevel: 'H',
+  });
+
+  const logoBuffer = getBrandLogoBuffer();
+  if (!logoBuffer) return baseQrBuffer;
+
+  // Tenta compor com sharp (preferencial no Railway)
+  try {
+    const sharp = require('sharp');
+    const badgeSize = 104;
+    const logoSize = 86;
+
+    const badgeSvg = Buffer.from(
+      `<svg width="${badgeSize}" height="${badgeSize}" xmlns="http://www.w3.org/2000/svg">` +
+        `<rect x="0" y="0" width="${badgeSize}" height="${badgeSize}" rx="20" ry="20" fill="#111111" stroke="#FFFFFF" stroke-width="5"/>` +
+        `</svg>`
+    );
+
+    const resizedLogo = await sharp(logoBuffer)
+      .resize(logoSize, logoSize, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .png()
+      .toBuffer();
+
+    return await sharp(baseQrBuffer)
+      .composite([
+        { input: badgeSvg, gravity: 'center' },
+        { input: resizedLogo, gravity: 'center' },
+      ])
+      .png()
+      .toBuffer();
+  } catch {
+    // fallback silencioso se sharp nao estiver instalado
+  }
+
+  // Tenta compor com jimp caso esteja instalado
+  try {
+    const Jimp = require('jimp');
+    const qrImg = await Jimp.read(baseQrBuffer);
+    const logoImg = await Jimp.read(logoBuffer);
+    const logoSize = 84;
+    logoImg.contain(logoSize, logoSize);
+    const x = Math.floor((qrImg.bitmap.width - logoSize) / 2);
+    const y = Math.floor((qrImg.bitmap.height - logoSize) / 2);
+    qrImg.composite(logoImg, x, y);
+    return await qrImg.getBufferAsync(Jimp.MIME_PNG);
+  } catch {
+    // retorna QR Code limpo com correcao H sem derrubar o bot
+    console.warn('[QR] Adicione "sharp" no package.json para embutir a logo no centro do QR Code.');
+    return baseQrBuffer;
+  }
+}
+
+// -------------------- GESTAO DE ITENS DO CARRINHO --------------------
+
+function getOrderItems(order) {
+  ensureCartSchemaExtensions();
+  if (order.cart_items_json) {
+    try {
+      const parsed = JSON.parse(order.cart_items_json);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    } catch {
+      // ignora JSON corrompido e recria do pedido principal
+    }
+  }
+
+  const variation = salesService.getVariationById(order.variation_id);
+  const product = salesService.getProductWithVariations(order.product_id);
+  return [
+    {
+      productId: Number(order.product_id),
+      productName: product?.name || order.product_name || 'Produto',
+      variationId: Number(order.variation_id),
+      variationName: variation?.name || order.variation_name || '',
+      priceCents: variation ? Number(variation.price_cents) : Math.round(Number(order.amount_gross_cents || 0) / Math.max(1, Number(order.quantity || 1))),
+      quantity: Math.max(1, Number(order.quantity || 1)),
+      stockType: variation?.stock_type || order.stock_type || 'UNITARIO',
+    },
+  ];
+}
+
+function saveCartItemsAndRecalculate(orderId, items, couponOverride = undefined) {
+  ensureCartSchemaExtensions();
+  const db = getDb();
+  const order = salesService.getOrderById(orderId);
+  if (!order || order.status !== 'CART') {
+    throw new Error('Este pedido não está mais editável.');
+  }
+
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('O carrinho precisa ter pelo menos 1 item.');
+  }
+
+  let grossCents = 0;
+  const normalized = [];
+
+  for (const item of items) {
+    const v = salesService.getVariationById(item.variationId);
+    if (!v || !v.is_active) continue;
+    const p = salesService.getProductWithVariations(v.product_id);
+    const qty = v.stock_type === 'FIXO' ? 1 : Math.max(1, Math.min(25, Number(item.quantity || 1)));
+    if (v.stock.available < qty) {
+      throw new Error(`Estoque insuficiente para **${p?.name || item.productName}** (${v.name}). Disponível: ${v.stock.available}.`);
+    }
+    grossCents += v.price_cents * qty;
+    normalized.push({
+      productId: Number(v.product_id),
+      productName: p?.name || item.productName || 'Produto',
+      variationId: Number(v.id),
+      variationName: v.name,
+      priceCents: Number(v.price_cents),
+      quantity: qty,
+      stockType: v.stock_type,
+    });
+  }
+
+  if (normalized.length === 0) {
+    throw new Error('Nenhum produto válido no carrinho.');
+  }
+
+  const targetCoupon = couponOverride === undefined ? order.coupon_code : couponOverride;
+  let discountCents = 0;
+  let finalCoupon = null;
+
+  if (targetCoupon) {
+    const check = salesService.validateCoupon(targetCoupon, order.discord_id, normalized[0].productId, grossCents);
+    if (!check.valid) {
+      if (couponOverride !== undefined) {
+        throw new Error(check.reason);
+      }
+    } else {
+      discountCents = check.discountCents;
+      finalCoupon = check.coupon.code;
+    }
+  }
+
+  const netCents = Math.max(100, grossCents - discountCents);
+  const primary = normalized[0];
+
+  db.prepare(
+    `UPDATE orders
+     SET product_id = ?,
+         variation_id = ?,
+         quantity = ?,
+         coupon_code = ?,
+         amount_gross_cents = ?,
+         amount_discount_cents = ?,
+         amount_net_cents = ?,
+         cart_items_json = ?
+     WHERE order_id = ?`
+  ).run(
+    primary.productId,
+    primary.variationId,
+    primary.quantity,
+    finalCoupon,
+    grossCents,
+    discountCents,
+    netCents,
+    JSON.stringify(normalized),
+    orderId
+  );
+
+  return salesService.getOrderById(orderId);
+}
+
+// -------------------- VITRINE PUBLICA DE PRODUTO (BOTOES DENTRO DO CONTAINER) --------------------
 
 function buildProductPanelContainer(product) {
   const container = new ContainerBuilder();
 
   if (product.banner_url && /^https?:\/\//i.test(product.banner_url.trim())) {
     container.addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(
-        new MediaGalleryItemBuilder().setURL(product.banner_url.trim())
-      )
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(product.banner_url.trim()))
     );
   }
 
@@ -77,13 +349,9 @@ function buildProductPanelContainer(product) {
     ? `${emojis.deliveryStatusGrid}\n\n${product.description}`
     : product.description;
 
-  container.addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(theme.truncate(descContent, 3500))
-  );
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(descContent, 3500)));
 
-  container.addSeparatorComponents(
-    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
-  );
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
 
   const hidePreview = String(product.preview_url || '').trim().toUpperCase() === 'OFF';
   const actionRows = [];
@@ -91,22 +359,25 @@ function buildProductPanelContainer(product) {
 
   if (product.variations.length === 1) {
     const v = product.variations[0];
-    priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${emojis.delivered}  Restam** ${formatShortStock(v)}\n-# Clique em Comprar`;
+    // Valor com crase, Restam em texto cru sem crase
+    priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${UI_EMOJI.delivered}  Restam** ${formatShortStock(v)}\n-# Clique em Comprar`;
 
     const rowButtons = [
-      new ButtonBuilder()
-        .setCustomId(`buy_open:${product.id}:${v.id}`)
-        .setLabel('Comprar')
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(v.stock.available <= 0),
+      makeButton({
+        customId: `buy_open:${product.id}:${v.id}`,
+        label: 'Comprar',
+        style: ButtonStyle.Secondary,
+        disabled: v.stock.available <= 0,
+      }),
     ];
 
     if (!hidePreview) {
       rowButtons.push(
-        new ButtonBuilder()
-          .setCustomId(`buy_preview:${product.id}`)
-          .setLabel('Preview')
-          .setStyle(ButtonStyle.Primary)
+        makeButton({
+          customId: `buy_preview:${product.id}`,
+          label: 'Preview',
+          style: ButtonStyle.Primary,
+        })
       );
     }
 
@@ -114,13 +385,13 @@ function buildProductPanelContainer(product) {
   } else if (product.variations.length > 1) {
     const lines = product.variations.map(
       (v) =>
-        `**${v.name}** — **${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${emojis.delivered} Restam** ${formatShortStock(v)}`
+        `**${v.name}** — **${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${UI_EMOJI.delivered} Restam** ${formatShortStock(v)}`
     );
-    priceStockContent = `${lines.join('\n')}\n-# Selecione uma opcao abaixo para comprar`;
+    priceStockContent = `${lines.join('\n')}\n-# Selecione uma opção abaixo para comprar`;
 
     const select = new StringSelectMenuBuilder()
       .setCustomId(`buy_select:${product.id}`)
-      .setPlaceholder('Selecione a opcao desejada para comprar')
+      .setPlaceholder('Selecione a opção desejada para comprar')
       .addOptions(
         product.variations.slice(0, 25).map((v) =>
           new StringSelectMenuOptionBuilder()
@@ -134,28 +405,25 @@ function buildProductPanelContainer(product) {
     if (!hidePreview) {
       actionRows.push(
         new ActionRowBuilder().addComponents(
-          new ButtonBuilder()
-            .setCustomId(`buy_preview:${product.id}`)
-            .setLabel('Preview')
-            .setStyle(ButtonStyle.Primary)
+          makeButton({
+            customId: `buy_preview:${product.id}`,
+            label: 'Preview',
+            style: ButtonStyle.Primary,
+          })
         )
       );
     }
   } else {
-    priceStockContent = `**${emojis.price} Valor** Em breve | **${emojis.delivered}  Restam** 0\n-# Em breve disponivel`;
+    priceStockContent = `**${emojis.price} Valor** Em breve | **${UI_EMOJI.delivered}  Restam** 0\n-# Em breve disponível`;
   }
 
-  container.addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(theme.truncate(priceStockContent, 1800))
-  );
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(priceStockContent, 1800)));
 
   for (const row of actionRows) {
     container.addActionRowComponents(row);
   }
 
-  container.addSeparatorComponents(
-    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
-  );
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
 
   container.addTextDisplayComponents(
     new TextDisplayBuilder().setContent(`-# Leia Nossos **Termos** - ${COMPANY_NAME}`)
@@ -166,10 +434,10 @@ function buildProductPanelContainer(product) {
 
 async function publishProductPanel(client, productId, channelId) {
   const product = salesService.getProductWithVariations(productId);
-  if (!product) throw new Error('Produto nao encontrado.');
+  if (!product) throw new Error('Produto não encontrado.');
 
   const channel = await client.channels.fetch(channelId);
-  if (!channel || !channel.isTextBased()) throw new Error('Canal invalido.');
+  if (!channel || !channel.isTextBased()) throw new Error('Canal inválido.');
 
   const container = buildProductPanelContainer(product);
   const msg = await channel.send(buildV2Payload(container));
@@ -186,12 +454,12 @@ async function refreshProductPanel(client, productId, { strict = false } = {}) {
   try {
     const product = salesService.getProductWithVariations(productId);
     if (!product || !product.panel_channel_id || !product.panel_message_id) {
-      if (strict) throw new Error('Este produto ainda nao possui uma vitrine publicada. Clique em Publicar primeiro.');
+      if (strict) throw new Error('Este produto ainda não possui uma vitrine publicada. Clique em Publicar primeiro.');
       return null;
     }
     const channel = await client.channels.fetch(product.panel_channel_id).catch(() => null);
     if (!channel || !channel.isTextBased()) {
-      if (strict) throw new Error('O canal onde a vitrine estava publicada nao foi encontrado.');
+      if (strict) throw new Error('O canal onde a vitrine estava publicada não foi encontrado.');
       return null;
     }
     const msg = await channel.messages.fetch(product.panel_message_id).catch(() => null);
@@ -205,143 +473,245 @@ async function refreshProductPanel(client, productId, { strict = false } = {}) {
     return { channelId: product.panel_channel_id, messageId: product.panel_message_id };
   } catch (err) {
     if (strict) throw err;
-    console.warn(`[PANEL] Nao foi possivel atualizar painel do produto ${productId}:`, err.message);
+    console.warn(`[PANEL] Não foi possível atualizar painel do produto ${productId}:`, err.message);
     return null;
   }
 }
 
-// -------------------- CARRINHO E PIX (BOTOES FORA DO CONTAINER) --------------------
+// -------------------- ETAPA 1: REVISAO DO PEDIDO --------------------
 
-function buildCartContainer(order) {
+function buildCartReviewComponents(order) {
+  ensureCartSchemaExtensions();
   const product = salesService.getProductWithVariations(order.product_id);
-  const variation = salesService.getVariationById(order.variation_id);
-  const requireEmail = getSettingBool('require_email', false);
+  const items = getOrderItems(order);
+  const primaryItem = items[0];
+  const primaryVariation = salesService.getVariationById(primaryItem.variationId);
+  const totalQty = items.reduce((acc, it) => acc + Number(it.quantity || 1), 0);
+
+  const reviewDesc =
+    (product?.cart_description && product.cart_description.trim()) ||
+    product?.description ||
+    'Revise os detalhes do seu pedido abaixo.';
+
+  const itemsSummaryLines = items.map(
+    (it) =>
+      `${UI_EMOJI.pkg} **${it.quantity}x ${formatItemDisplayName(it)}** — \`${theme.formatCurrency(it.priceCents * it.quantity)}\``
+  );
 
   const infoLines = [
-    `${emojis.order} **Pedido:** ${order.order_id}`,
-    `${emojis.arrow} **Comprador:** <@${order.discord_id}>`,
-    `${emojis.products} **Produto:** ${product?.name || order.product_name}`,
-    `${emojis.arrow} **Variacao:** ${variation?.name || order.variation_name} (${variation?.stock_type || 'UNITARIO'})`,
-    `${emojis.stock} **Quantidade:** ${order.quantity} • **Estoque:** ${variation?.stock.label || 'N/A'}`,
-    `${emojis.price} **Subtotal:** \`${theme.formatCurrency(order.amount_gross_cents)}\``,
+    ...itemsSummaryLines,
+    '',
+    `**Quantidade:** ${totalQty} • **Subtotal:** \`${theme.formatCurrency(order.amount_gross_cents)}\``,
   ];
 
   if (order.coupon_code) {
-    infoLines.push(`${emojis.coupons} **Cupom:** ${order.coupon_code} (-\`${theme.formatCurrency(order.amount_discount_cents)}\`)`);
+    infoLines.push(
+      `**Cupom:** ${order.coupon_code} (-\`${theme.formatCurrency(order.amount_discount_cents)}\`)`
+    );
   }
 
-  infoLines.push(`${emojis.balance} **Total a Pagar:** \`${theme.formatCurrency(order.amount_net_cents)}\``);
+  infoLines.push(`**Total:** \`${theme.formatCurrency(order.amount_net_cents)}\``);
 
-  if (requireEmail) {
-    infoLines.push(`**E-mail:** ${order.customer_email || 'Sera solicitado ao gerar o Pix'}`);
-  }
+  const canChangeQty = primaryVariation?.stock_type === 'UNITARIO';
+  const canIncrease =
+    canChangeQty &&
+    primaryItem.quantity < 25 &&
+    primaryVariation &&
+    primaryVariation.stock.available > primaryItem.quantity;
+  const canDecrease = canChangeQty && primaryItem.quantity > 1;
+
+  const qtyRowInside = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: `cart_qty_inc:${order.order_id}`,
+      emoji: UI_EMOJI.plus,
+      style: ButtonStyle.Secondary,
+      disabled: !canIncrease,
+    }),
+    makeButton({
+      customId: `cart_qty_dec:${order.order_id}`,
+      emoji: UI_EMOJI.minus,
+      style: ButtonStyle.Secondary,
+      disabled: !canDecrease,
+    })
+  );
+
+  const container = new ContainerBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`### ${UI_EMOJI.delivered} Revisão do Pedido`))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(reviewDesc, 1800)))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(infoLines.join('\n'), 1800)))
+    .addActionRowComponents(qtyRowInside)
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ID do Pedido \`${order.order_id}\``));
 
   const outsideRows = [];
 
-  if (product && product.variations.length > 1) {
+  if (product && product.variations.length > 1 && items.length === 1) {
     const varSelect = new StringSelectMenuBuilder()
       .setCustomId(`cart_change_var:${order.order_id}`)
-      .setPlaceholder('Alterar variacao do produto')
+      .setPlaceholder('Alterar variação do produto')
       .addOptions(
         product.variations.slice(0, 25).map((v) =>
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
-            .setDescription(theme.truncate(`Estoque: ${v.stock.label}`, 95))
-            .setEmoji(emojis.toComponent(emojis.order))
+            .setDescription(theme.truncate(`Restam: ${formatShortStock(v)}`, 95))
             .setValue(String(v.id))
-            .setDefault(v.id === order.variation_id)
+            .setDefault(Number(v.id) === Number(primaryItem.variationId))
         )
       );
     outsideRows.push(new ActionRowBuilder().addComponents(varSelect));
   }
 
-  const buttons = [
-    new ButtonBuilder()
-      .setCustomId(`cart_pay:${order.order_id}`)
-      .setLabel('Gerar Pix e Pagar')
-      .setEmoji(emojis.toComponent(emojis.pix))
-      .setStyle(ButtonStyle.Success),
-    new ButtonBuilder()
-      .setCustomId(`cart_coupon:${order.order_id}`)
-      .setLabel(order.coupon_code ? 'Trocar Cupom' : 'Aplicar Cupom')
-      .setEmoji(emojis.toComponent(emojis.coupons))
-      .setStyle(ButtonStyle.Primary),
-  ];
-
-  if (variation?.stock_type === 'UNITARIO') {
-    buttons.push(
-      new ButtonBuilder()
-        .setCustomId(`cart_qty:${order.order_id}`)
-        .setLabel('Alterar Qtd')
-        .setEmoji(emojis.toComponent(emojis.order))
-        .setStyle(ButtonStyle.Secondary)
-    );
-  }
-
-  buttons.push(
-    new ButtonBuilder()
-      .setCustomId(`cart_cancel:${order.order_id}`)
-      .setLabel('Cancelar Carrinho')
-      .setEmoji(emojis.toComponent(emojis.error))
-      .setStyle(ButtonStyle.Danger)
+  // 2 botoes por linha fora do container (Status Revisao do Pedido)
+  outsideRows.push(
+    new ActionRowBuilder().addComponents(
+      makeButton({
+        customId: `cart_goto_payment:${order.order_id}`,
+        label: 'Ir para pagamento',
+        style: ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: `cart_coupon:${order.order_id}`,
+        label: order.coupon_code ? 'Trocar cupom' : 'Aplicar cupom',
+        style: ButtonStyle.Secondary,
+      })
+    ),
+    new ActionRowBuilder().addComponents(
+      makeButton({
+        customId: `cart_add_product:${order.order_id}`,
+        label: 'Adicionar produtos',
+        style: ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: `cart_cancel:${order.order_id}`,
+        label: 'Cancelar',
+        emoji: UI_EMOJI.error,
+        style: ButtonStyle.Danger,
+      })
+    )
   );
-
-  outsideRows.push(new ActionRowBuilder().addComponents(buttons));
-
-  const container = createContainer({
-    color: null,
-    title: `${emojis.cart} Carrinho de Compra`,
-    sections: [infoLines.join('\n')],
-    footer: 'Revise os dados e clique em Gerar Pix e Pagar para concluir.',
-  });
 
   return withOutsideRows(container, outsideRows);
 }
 
-async function buildPixPaymentPayload(order) {
-  const qrBuffer = await QRCode.toBuffer(order.pix_copy_paste, {
-    type: 'png',
-    width: 360,
-    margin: 2,
-  });
+// -------------------- ETAPA 2: FORMAS DE PAGAMENTO --------------------
 
+function buildPaymentMethodsComponents(order) {
+  const items = getOrderItems(order);
+  const totalQty = items.reduce((acc, it) => acc + Number(it.quantity || 1), 0);
+
+  const productsLines = items
+    .map((it) => `${UI_EMOJI.pkg} **${it.quantity}x ${formatItemDisplayName(it)}**`)
+    .join('\n');
+
+  const container = new ContainerBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `### ${UI_EMOJI.verify} Forma de Pagamento\n-# Selecione abaixo como deseja pagar`
+      )
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `**Itens** \`${totalQty}\`  |  **Total** \`${theme.formatCurrency(order.amount_net_cents)}\`\n### Produtos Selecionados\n${theme.truncate(productsLines, 1500)}`
+      )
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ID do Pedido \`${order.order_id}\``));
+
+  // Cor padrao cinza em todos os botoes, 2 por linha fora do container
+  const outsideRows = [
+    new ActionRowBuilder().addComponents(
+      makeButton({
+        customId: `cart_pay_method:pix:${order.order_id}`,
+        label: 'Pix',
+        emoji: emojis.pix,
+        style: ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: `cart_pay_method:paypal:${order.order_id}`,
+        label: 'PayPal',
+        emoji: emojis.paypal,
+        style: ButtonStyle.Secondary,
+      })
+    ),
+    new ActionRowBuilder().addComponents(
+      makeButton({
+        customId: `cart_pay_method:binance:${order.order_id}`,
+        label: 'Binance (Cripto)',
+        emoji: emojis.binance,
+        style: ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: `cart_pay_method:card:${order.order_id}`,
+        label: 'Débito e Crédito',
+        emoji: emojis.card,
+        style: ButtonStyle.Secondary,
+      })
+    ),
+    new ActionRowBuilder().addComponents(
+      makeButton({
+        customId: `cart_back_review:${order.order_id}`,
+        label: 'Voltar',
+        style: ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: `cart_cancel:${order.order_id}`,
+        label: 'Cancelar',
+        style: ButtonStyle.Secondary,
+      })
+    ),
+  ];
+
+  return withOutsideRows(container, outsideRows);
+}
+
+// -------------------- ETAPA 3: AGUARDANDO PAGAMENTO (PIX + QR COM LOGO) --------------------
+
+async function buildPixPaymentPayload(order) {
+  const qrBuffer = await generateQrCodeWithLogoBuffer(order.pix_copy_paste);
   const fileName = `pix_${order.order_id}.png`;
   const attachment = new AttachmentBuilder(qrBuffer, { name: fileName });
 
-  const infoLines = [
-    `${emojis.order} **Pedido:** ${order.order_id}`,
-    `${emojis.products} **Produto:** ${order.product_name} — ${order.variation_name} (Qtd: ${order.quantity})`,
-    `${emojis.price} **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
-    `${emojis.clock} **Expira em:** ${theme.formatDateBR(order.expires_at)}`,
-    `${emojis.pix} **Status:** AGUARDANDO PAGAMENTO`,
-  ];
+  const cleanPixCode = String(order.pix_copy_paste || '').split(FENCE).join('');
 
-  const copyPasteSection = [
-    `${emojis.pix} **Pix Copia e Cola (toque no codigo para copiar):**`,
-    formatInlineCode(order.pix_copy_paste),
-    'Apos o pagamento, a confirmacao e a entrega acontecem automaticamente em poucos segundos.',
+  const bodyLines = [
+    `${UI_EMOJI.qrcode} Escaneie o **QR Code** abaixo`,
+    `Ou ${UI_EMOJI.copy} pague usando o Pix **Copia e Cola.**`,
+    `-# Ao pagar, você concorda com os [Termos e Condições](${TERMS_URL})`,
+    '',
+    `${FENCE}\n${cleanPixCode}\n${FENCE}`,
   ].join('\n');
 
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`cart_copy_pix:${order.order_id}`)
-      .setLabel('Copiar Codigo Pix')
-      .setEmoji(emojis.toComponent(emojis.pix))
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`cart_cancel:${order.order_id}`)
-      .setLabel('Cancelar Pedido')
-      .setEmoji(emojis.toComponent(emojis.error))
-      .setStyle(ButtonStyle.Danger)
-  );
+  const container = new ContainerBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`### ${UI_EMOJI.store} Pedido de <@${order.discord_id}>`)
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(bodyLines))
+    .addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${fileName}`))
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`-# ${UI_EMOJI.waiting} Aguardando Pagamento`)
+    );
 
-  const container = createContainer({
-    color: null,
-    title: `${emojis.pix} Pagamento Pix Gerado`,
-    sections: [infoLines.join('\n'), copyPasteSection],
-    imageUrl: `attachment://${fileName}`,
-    footer: `Gateway: ${order.gateway} | TxID: ${order.txid || order.external_id}`,
-  });
+  const row = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: `cart_copy_pix:${order.order_id}`,
+      label: 'Pix Copia e Cola',
+      emoji: UI_EMOJI.pixWhite,
+      style: ButtonStyle.Secondary,
+    }),
+    makeButton({
+      customId: `cart_cancel:${order.order_id}`,
+      label: 'Cancelar',
+      emoji: UI_EMOJI.error,
+      style: ButtonStyle.Danger,
+    })
+  );
 
   return buildV2Payload(withOutsideRows(container, [row]), { files: [attachment] });
 }
@@ -349,7 +719,8 @@ async function buildPixPaymentPayload(order) {
 // -------------------- ABERTURA E INTERACOES DO CARRINHO --------------------
 
 async function openCartChannel(interaction, productId, variationId) {
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  ensureCartSchemaExtensions();
+  await interaction.reply(buildLoadingPayload('Criando seu carrinho...', true));
 
   const member = interaction.member;
   const user = interaction.user;
@@ -364,15 +735,17 @@ async function openCartChannel(interaction, productId, variationId) {
     await dataCross.sendSecurityAlert(interaction.client, {
       title: 'Tentativa de Compra Bloqueada (Blacklist)',
       severity: 'danger',
-      details: `**Usuario:** <@${user.id}> (${user.id})\n**Flags:** ${risk.flags.join(' | ')}`,
+      details: `**Usuário:** <@${user.id}> (${user.id})\n**Flags:** ${risk.flags.join(' | ')}`,
     });
     return interaction.editReply(
-      buildStatusPayload({
-        type: 'danger',
-        title: `${emojis.error} Compra Nao Autorizada`,
-        message: 'Sua conta nao esta autorizada a realizar compras neste servidor. Caso acredite ser um engano, abra um ticket.',
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Compra Não Autorizada`,
+          message: 'Sua conta não está autorizada a realizar compras neste servidor. Caso acredite ser um engano, abra um ticket.',
+          ephemeral: true,
+        })
+      )
     );
   }
 
@@ -380,27 +753,35 @@ async function openCartChannel(interaction, productId, variationId) {
   if (existing && existing.cart_channel_id) {
     const ch = await interaction.guild.channels.fetch(existing.cart_channel_id).catch(() => null);
     if (ch && !ch.archived) {
-      return interaction.editReply(
-        buildStatusPayload({
-          type: 'warning',
-          title: `${emojis.warn} Carrinho Ja Aberto`,
-          message: `Voce ja possui um carrinho aberto para este produto: <#${ch.id}> (${existing.order_id}).`,
-          ephemeral: true,
+      const goBtn = new ActionRowBuilder().addComponents(
+        makeButton({
+          url: `https://discord.com/channels/${interaction.guildId}/${ch.id}`,
+          label: 'Ir para o carrinho',
+          style: ButtonStyle.Link,
         })
       );
+      const container = new ContainerBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(
+            `Você já possui um carrinho aberto em <#${ch.id}>.\n\n-# ID do Pedido \`${existing.order_id}\``
+          )
+        );
+      return interaction.editReply(stripFlags(buildV2Payload(withOutsideRows(container, [goBtn]), { ephemeral: true })));
     }
-    salesService.cancelOrder(existing.order_id, 'Topico de carrinho anterior encerrado');
+    salesService.cancelOrder(existing.order_id, 'Tópico de carrinho anterior encerrado');
   }
 
   const variation = salesService.getVariationById(variationId);
   if (!variation || variation.stock.available <= 0) {
     return interaction.editReply(
-      buildStatusPayload({
-        type: 'warning',
-        title: `${emojis.warn} Sem Estoque`,
-        message: 'Esta opcao esta sem estoque no momento. Tente novamente em breve.',
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'warning',
+          title: `${emojis.warn} Sem Estoque`,
+          message: 'Esta opção está sem estoque no momento. Tente novamente em breve.',
+          ephemeral: true,
+        })
+      )
     );
   }
 
@@ -411,12 +792,14 @@ async function openCartChannel(interaction, productId, variationId) {
 
   if (!parentChannel || !parentChannel.isTextBased()) {
     return interaction.editReply(
-      buildStatusPayload({
-        type: 'danger',
-        title: `${emojis.error} Canal Invalido`,
-        message: 'Nao foi possivel identificar o canal da vitrine para abrir o carrinho.',
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Canal Inválido`,
+          message: 'Não foi possível identificar o canal da vitrine para abrir o carrinho.',
+          ephemeral: true,
+        })
+      )
     );
   }
 
@@ -424,20 +807,20 @@ async function openCartChannel(interaction, productId, variationId) {
   const perms = parentChannel.permissionsFor(me);
   if (!perms?.has([PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads])) {
     return interaction.editReply(
-      buildStatusPayload({
-        type: 'danger',
-        title: `${emojis.error} Permissao Insuficiente`,
-        message: 'O bot precisa das permissoes **Criar Topicos Privados** e **Enviar Mensagens em Topicos** neste canal.',
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Permissão Insuficiente`,
+          message: 'O bot precisa das permissões **Criar Tópicos Privados** e **Enviar Mensagens em Tópicos** neste canal.',
+          ephemeral: true,
+        })
+      )
     );
   }
 
   const safeSlug = getCustomerSlug(user);
   const threadType =
-    parentChannel.type === ChannelType.GuildText
-      ? ChannelType.PrivateThread
-      : ChannelType.PublicThread;
+    parentChannel.type === ChannelType.GuildText ? ChannelType.PrivateThread : ChannelType.PublicThread;
 
   const thread = await parentChannel.threads.create({
     name: `🛒・carrinho-${safeSlug}`,
@@ -468,17 +851,21 @@ async function openCartChannel(interaction, productId, variationId) {
     cartChannelId: thread.id,
   });
 
-  const cartMsg = await thread.send(buildV2Payload(buildCartContainer(order)));
+  const initialItems = getOrderItems(order);
   getDb()
-    .prepare('UPDATE orders SET cart_message_id = ? WHERE order_id = ?')
-    .run(cartMsg.id, order.order_id);
+    .prepare('UPDATE orders SET cart_items_json = ? WHERE order_id = ?')
+    .run(JSON.stringify(initialItems), order.order_id);
+
+  const hydratedOrder = salesService.getOrderById(order.order_id);
+  const cartMsg = await thread.send(buildV2Payload(buildCartReviewComponents(hydratedOrder)));
+  getDb().prepare('UPDATE orders SET cart_message_id = ? WHERE order_id = ?').run(cartMsg.id, order.order_id);
 
   if (risk.flags.length > 0) {
     await dataCross.sendSecurityAlert(interaction.client, {
       title: `Abertura de Carrinho com Sinal de Risco (${order.order_id})`,
       severity: risk.riskScore >= 70 ? 'danger' : 'warning',
       details: [
-        `**Usuario:** <@${user.id}> (${user.id})`,
+        `**Usuário:** <@${user.id}> (${user.id})`,
         `**Carrinho:** <#${thread.id}> • **Pedido:** ${order.order_id}`,
         `**Score:** ${risk.riskScore}/100`,
         `**Flags:** ${risk.flags.join(' | ')}`,
@@ -486,13 +873,23 @@ async function openCartChannel(interaction, productId, variationId) {
     });
   }
 
-  return interaction.editReply(
-    buildStatusPayload({
-      type: 'neutral',
-      title: `${emojis.cart} Carrinho Criado`,
-      message: `Seu carrinho privado foi aberto em <#${thread.id}>.\n**Pedido:** ${order.order_id}`,
-      ephemeral: true,
+  // Resposta padrao ao clicar em Comprar
+  const goToCartRow = new ActionRowBuilder().addComponents(
+    makeButton({
+      url: `https://discord.com/channels/${interaction.guildId}/${thread.id}`,
+      label: 'Ir para o carrinho',
+      style: ButtonStyle.Link,
     })
+  );
+
+  const createdContainer = new ContainerBuilder().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(
+      `Seu pedido foi criado com sucesso em <#${thread.id}>\n\n-# ID do Pedido \`${order.order_id}\``
+    )
+  );
+
+  return interaction.editReply(
+    stripFlags(buildV2Payload(withOutsideRows(createdContainer, [goToCartRow]), { ephemeral: true }))
   );
 }
 
@@ -548,17 +945,28 @@ function scheduleCartAutoClose(client, orderId) {
     clearTimeout(scheduledCartClosures.get(orderId));
   }
   const timer = setTimeout(() => {
-    finalizeAndCloseCartChannel(client, orderId, 'Fechamento automatico pos-entrega').catch(() => {});
+    finalizeAndCloseCartChannel(client, orderId, 'Fechamento automático pós-entrega').catch(() => {});
   }, minutes * 60 * 1000);
   scheduledCartClosures.set(orderId, timer);
 }
 
 async function executePixGeneration(interaction, orderId, customerEmail = null) {
   if (!interaction.deferred && !interaction.replied) {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    await interaction.reply(buildLoadingPayload('Gerando pagamento Pix e QR Code...', true));
   }
 
   try {
+    // Valida estoque de todos os itens antes de gerar cobrança
+    const currentOrder = salesService.getOrderById(orderId);
+    if (!currentOrder) throw new Error('Pedido não encontrado.');
+    const items = getOrderItems(currentOrder);
+    for (const it of items) {
+      const v = salesService.getVariationById(it.variationId);
+      if (!v || v.stock.available < it.quantity) {
+        throw new Error(`Estoque insuficiente para **${formatItemDisplayName(it)}**.`);
+      }
+    }
+
     const { order } = await salesService.generatePixForOrder({ orderId, customerEmail });
     const pixPayload = await buildPixPaymentPayload(order);
 
@@ -566,7 +974,7 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
     if (order.cart_message_id && channel) {
       const oldMsg = await channel.messages.fetch(order.cart_message_id).catch(() => null);
       if (oldMsg) {
-        await oldMsg.edit(pixPayload).catch(async () => {
+        await oldMsg.edit(stripFlags(pixPayload)).catch(async () => {
           const newMsg = await channel.send(pixPayload);
           getDb().prepare('UPDATE orders SET cart_message_id = ? WHERE order_id = ?').run(newMsg.id, order.order_id);
         });
@@ -577,34 +985,45 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
     }
 
     await interaction.editReply(
-      buildStatusPayload({
-        type: 'neutral',
-        title: `${emojis.pix} Pix Gerado`,
-        message: 'QR Code e codigo Copia e Cola atualizados no carrinho acima.',
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'neutral',
+          title: `${emojis.pix} Pix Gerado`,
+          message: 'QR Code e código Copia e Cola atualizados no carrinho acima.',
+          ephemeral: true,
+        })
+      )
     );
   } catch (err) {
     await interaction.editReply(
-      buildStatusPayload({
-        type: 'danger',
-        title: `${emojis.error} Erro ao Gerar Pix`,
-        message: `Nao foi possivel gerar a cobranca Pix: ${translateError(err)}`,
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Erro ao Gerar Pix`,
+          message: `Não foi possível gerar a cobrança Pix: ${translateError(err)}`,
+          ephemeral: true,
+        })
+      )
     );
   }
 }
 
 async function handleCartInteraction(interaction) {
+  ensureCartSchemaExtensions();
   const customId = interaction.customId || '';
 
+  // Preview do produto na vitrine
   if (interaction.isButton() && customId.startsWith('buy_preview:')) {
     const productId = Number(customId.split(':')[1]);
     const product = salesService.getProductWithVariations(productId);
     if (!product) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${emojis.error} Produto Nao Encontrado`, message: 'Este produto nao esta mais disponivel.', ephemeral: true })
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Produto Não Encontrado`,
+          message: 'Este produto não está mais disponível.',
+          ephemeral: true,
+        })
       );
       return true;
     }
@@ -628,23 +1047,20 @@ async function handleCartInteraction(interaction) {
     const previewContainer = createContainer({
       color: null,
       title: `Preview — ${product.name}`,
-      sections: isImage ? ['Confira a previa do produto abaixo:'] : [preview],
+      sections: isImage ? ['Confira a prévia do produto abaixo:'] : [preview],
       imageUrl: isImage ? preview : null,
       footer: COMPANY_NAME,
     });
 
     const linkRow = isLink
-      ? [
-          new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setLabel('Abrir Preview').setStyle(ButtonStyle.Link).setURL(preview)
-          ),
-        ]
+      ? [new ActionRowBuilder().addComponents(makeButton({ url: preview, label: 'Abrir Preview', style: ButtonStyle.Link }))]
       : [];
 
     await interaction.reply(buildV2Payload(withOutsideRows(previewContainer, linkRow), { ephemeral: true }));
     return true;
   }
 
+  // Abertura do carrinho
   if (interaction.isButton() && customId.startsWith('buy_open:')) {
     const [, productId, variationId] = customId.split(':');
     return openCartChannel(interaction, Number(productId), Number(variationId));
@@ -656,58 +1072,258 @@ async function handleCartInteraction(interaction) {
     return openCartChannel(interaction, Number(productId), variationId);
   }
 
+  // Alterar variacao no carrinho
   if (interaction.isStringSelectMenu() && customId.startsWith('cart_change_var:')) {
     const [, orderId] = customId.split(':');
     const variationId = Number(interaction.values[0]);
     try {
-      const updated = salesService.recalculateOrderTotals(orderId, { variationId });
-      await interaction.update(buildV2UpdatePayload(buildCartContainer(updated)));
+      const v = salesService.getVariationById(variationId);
+      const p = v ? salesService.getProductWithVariations(v.product_id) : null;
+      if (!v || !p) throw new Error('Variação não encontrada.');
+      const updated = saveCartItemsAndRecalculate(orderId, [
+        {
+          productId: Number(p.id),
+          productName: p.name,
+          variationId: Number(v.id),
+          variationName: v.name,
+          priceCents: Number(v.price_cents),
+          quantity: 1,
+          stockType: v.stock_type,
+        },
+      ]);
+      await interaction.update(buildV2UpdatePayload(buildCartReviewComponents(updated)));
     } catch (err) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${emojis.error} Erro`, message: translateError(err), ephemeral: true })
+        buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Erro`, message: translateError(err), ephemeral: true })
       );
     }
     return true;
   }
 
+  // Adicionar produto extra selecionado
+  if (interaction.isStringSelectMenu() && customId.startsWith('cart_add_prod_select:')) {
+    const [, orderId] = customId.split(':');
+    const variationId = Number(interaction.values[0]);
+    const order = salesService.getOrderById(orderId);
+    if (!order || order.status !== 'CART') {
+      await interaction.reply(
+        buildStatusPayload({ type: 'warning', title: `${emojis.warn} Carrinho Indisponível`, message: 'Este pedido não pode mais ser editado.', ephemeral: true })
+      );
+      return true;
+    }
+
+    try {
+      const v = salesService.getVariationById(variationId);
+      const p = v ? salesService.getProductWithVariations(v.product_id) : null;
+      if (!v || !p) throw new Error('Produto não encontrado.');
+
+      const items = getOrderItems(order);
+      const existingItem = items.find((it) => Number(it.variationId) === Number(v.id));
+      if (existingItem) {
+        if (v.stock_type === 'FIXO') {
+          throw new Error('Este item já está no seu carrinho (entrega fixa permite 1 unidade).');
+        }
+        existingItem.quantity += 1;
+      } else {
+        items.push({
+          productId: Number(p.id),
+          productName: p.name,
+          variationId: Number(v.id),
+          variationName: v.name,
+          priceCents: Number(v.price_cents),
+          quantity: 1,
+          stockType: v.stock_type,
+        });
+      }
+
+      const updated = saveCartItemsAndRecalculate(orderId, items);
+
+      if (updated.cart_message_id && interaction.channel) {
+        const msg = await interaction.channel.messages.fetch(updated.cart_message_id).catch(() => null);
+        if (msg) await msg.edit(buildV2UpdatePayload(buildCartReviewComponents(updated)));
+      }
+
+      await interaction.update(
+        stripFlags(
+          buildStatusPayload({
+            type: 'success',
+            title: `${emojis.check} Produto Adicionado`,
+            message: `**${formatItemDisplayName({ productName: p.name, variationName: v.name })}** foi adicionado ao seu carrinho.`,
+            ephemeral: true,
+          })
+        )
+      );
+    } catch (err) {
+      await interaction.reply(
+        buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Erro`, message: translateError(err), ephemeral: true })
+      );
+    }
+    return true;
+  }
+
+  // Botoes do carrinho
   if (interaction.isButton() && customId.startsWith('cart_')) {
-    const [action, orderId] = customId.split(':');
+    const parts = customId.split(':');
+    const action = parts[0];
+
+    // Metodos de pagamento (cart_pay_method:<metodo>:<orderId>)
+    if (action === 'cart_pay_method') {
+      const method = parts[1];
+      const orderId = parts[2];
+      const order = salesService.getOrderById(orderId);
+      if (!order) {
+        await interaction.reply(
+          buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Pedido Não Encontrado`, message: 'Este carrinho já foi encerrado.', ephemeral: true })
+        );
+        return true;
+      }
+
+      if (method === 'pix') {
+        const requireEmail = getSettingBool('require_email', false);
+        if (requireEmail && !order.customer_email) {
+          const modal = new ModalBuilder().setCustomId(`cart_modal_email:${orderId}`).setTitle('Informe seu E-mail');
+          modal.addComponents(
+            new ActionRowBuilder().addComponents(
+              new TextInputBuilder()
+                .setCustomId('email')
+                .setLabel('E-mail válido para recibo e garantia')
+                .setPlaceholder('exemplo@email.com')
+                .setStyle(TextInputStyle.Short)
+                .setRequired(true)
+            )
+          );
+          await interaction.showModal(modal);
+          return true;
+        }
+        await executePixGeneration(interaction, orderId, order.customer_email || null);
+        return true;
+      }
+
+      const methodLabels = {
+        paypal: 'PayPal',
+        binance: 'Binance (Cripto)',
+        card: 'Débito e Crédito',
+      };
+
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'neutral',
+          title: `${methodLabels[method] || 'Pagamento'}`,
+          message: `O pagamento automático via **${methodLabels[method] || method}** está sendo finalizado pela loja.\nPara entrega imediata agora, selecione **Pix** ou abra um ticket com a equipe.`,
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    const orderId = parts[1];
     const order = salesService.getOrderById(orderId);
 
     if (!order) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${emojis.error} Pedido Nao Encontrado`, message: 'Este carrinho ja foi encerrado.', ephemeral: true })
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Pedido Não Encontrado`,
+          message: 'Este carrinho já foi encerrado.',
+          ephemeral: true,
+        })
       );
       return true;
     }
 
-    if (action === 'cart_qty') {
-      const modal = new ModalBuilder()
-        .setCustomId(`cart_modal_qty:${orderId}`)
-        .setTitle('Alterar Quantidade');
-      modal.addComponents(
-        new ActionRowBuilder().addComponents(
-          new TextInputBuilder()
-            .setCustomId('qty')
-            .setLabel('Quantidade desejada (1 a 25)')
-            .setStyle(TextInputStyle.Short)
-            .setValue(String(order.quantity))
-            .setRequired(true)
-        )
+    if (action === 'cart_qty_inc' || action === 'cart_qty_dec') {
+      try {
+        const items = getOrderItems(order);
+        const delta = action === 'cart_qty_inc' ? 1 : -1;
+        items[0].quantity = Math.max(1, Number(items[0].quantity || 1) + delta);
+        const updated = saveCartItemsAndRecalculate(orderId, items);
+        await interaction.update(buildV2UpdatePayload(buildCartReviewComponents(updated)));
+      } catch (err) {
+        await interaction.reply(
+          buildStatusPayload({ type: 'warning', title: `${emojis.warn} Limite de Quantidade`, message: translateError(err), ephemeral: true })
+        );
+      }
+      return true;
+    }
+
+    if (action === 'cart_goto_payment') {
+      if (order.status !== 'CART') {
+        await interaction.reply(
+          buildStatusPayload({ type: 'warning', title: `${emojis.warn} Pagamento Já Iniciado`, message: 'Este pedido já avançou para a etapa de pagamento.', ephemeral: true })
+        );
+        return true;
+      }
+      await interaction.update(buildV2UpdatePayload(buildPaymentMethodsComponents(order)));
+      return true;
+    }
+
+    if (action === 'cart_back_review') {
+      if (order.status !== 'CART') return true;
+      await interaction.update(buildV2UpdatePayload(buildCartReviewComponents(order)));
+      return true;
+    }
+
+    if (action === 'cart_add_product') {
+      if (order.status !== 'CART') {
+        await interaction.reply(
+          buildStatusPayload({ type: 'warning', title: `${emojis.warn} Pedido Bloqueado`, message: 'Não é possível adicionar produtos após gerar o pagamento.', ephemeral: true })
+        );
+        return true;
+      }
+
+      const allProducts = salesService.listProducts(true);
+      const options = [];
+      for (const p of allProducts) {
+        const full = salesService.getProductWithVariations(p.id);
+        for (const v of full?.variations || []) {
+          if (v.stock.available <= 0) continue;
+          options.push(
+            new StringSelectMenuOptionBuilder()
+              .setLabel(theme.truncate(`${p.name} — ${v.name} (${theme.formatCurrency(v.price_cents)})`, 95))
+              .setDescription(theme.truncate(`Restam: ${formatShortStock(v)}`, 95))
+              .setValue(String(v.id))
+          );
+          if (options.length >= 25) break;
+        }
+        if (options.length >= 25) break;
+      }
+
+      if (options.length === 0) {
+        await interaction.reply(
+          buildStatusPayload({
+            type: 'warning',
+            title: `${emojis.warn} Sem Produtos Disponíveis`,
+            message: 'Nenhum outro produto com estoque disponível no momento.',
+            ephemeral: true,
+          })
+        );
+        return true;
+      }
+
+      const select = new StringSelectMenuBuilder()
+        .setCustomId(`cart_add_prod_select:${orderId}`)
+        .setPlaceholder('Selecione um produto para adicionar ao carrinho')
+        .addOptions(options);
+
+      const container = createContainer({
+        color: null,
+        title: `${UI_EMOJI.pkg} Adicionar Produtos`,
+        sections: ['Escolha abaixo o produto que deseja incluir neste pedido:'],
+      });
+
+      await interaction.reply(
+        buildV2Payload(withOutsideRows(container, [new ActionRowBuilder().addComponents(select)]), { ephemeral: true })
       );
-      await interaction.showModal(modal);
       return true;
     }
 
     if (action === 'cart_coupon') {
-      const modal = new ModalBuilder()
-        .setCustomId(`cart_modal_coupon:${orderId}`)
-        .setTitle('Aplicar Cupom de Desconto');
+      const modal = new ModalBuilder().setCustomId(`cart_modal_coupon:${orderId}`).setTitle('Aplicar Cupom de Desconto');
       modal.addComponents(
         new ActionRowBuilder().addComponents(
           new TextInputBuilder()
             .setCustomId('code')
-            .setLabel('Codigo do cupom (deixe vazio para remover)')
+            .setLabel('Código do cupom (deixe vazio para remover)')
             .setStyle(TextInputStyle.Short)
             .setValue(order.coupon_code || '')
             .setRequired(false)
@@ -717,36 +1333,13 @@ async function handleCartInteraction(interaction) {
       return true;
     }
 
-    if (action === 'cart_pay') {
-      const requireEmail = getSettingBool('require_email', false);
-      if (requireEmail && !order.customer_email) {
-        const modal = new ModalBuilder()
-          .setCustomId(`cart_modal_email:${orderId}`)
-          .setTitle('Informe seu E-mail');
-        modal.addComponents(
-          new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-              .setCustomId('email')
-              .setLabel('E-mail valido para recibo e garantia')
-              .setPlaceholder('exemplo@email.com')
-              .setStyle(TextInputStyle.Short)
-              .setRequired(true)
-          )
-        );
-        await interaction.showModal(modal);
-        return true;
-      }
-      await executePixGeneration(interaction, orderId, order.customer_email || null);
-      return true;
-    }
-
     if (action === 'cart_copy_pix') {
       await interaction.reply(
         buildStatusPayload({
           type: 'neutral',
-          title: `${emojis.pix} Pix Copia e Cola`,
+          title: `${UI_EMOJI.copy} Pix Copia e Cola`,
           message: formatInlineCode(order.pix_copy_paste),
-          footer: 'Toque no codigo acima para copiar.',
+          footer: 'Toque no código acima para copiar.',
           ephemeral: true,
         })
       );
@@ -758,93 +1351,57 @@ async function handleCartInteraction(interaction) {
         await interaction.reply(
           buildStatusPayload({
             type: 'warning',
-            title: `${emojis.warn} Pedido ja Pago`,
-            message: 'Este pedido ja foi pago e nao pode ser cancelado.',
+            title: `${emojis.warn} Pedido Já Pago`,
+            message: 'Este pedido já foi pago e não pode ser cancelado.',
             ephemeral: true,
           })
         );
         return true;
       }
       salesService.cancelOrder(orderId, 'Cancelado pelo cliente', interaction.user.id);
-      await interaction.reply(
-        buildStatusPayload({
-          type: 'neutral',
-          title: `${emojis.cart} Carrinho Cancelado`,
-          message: 'Salvando registro e encerrando este topico em 3 segundos...',
-          ephemeral: true,
-        })
-      );
+      await interaction.reply(buildLoadingPayload('Cancelando pedido e fechando o carrinho...', true));
       setTimeout(() => {
         finalizeAndCloseCartChannel(interaction.client, orderId, 'Cancelado pelo cliente').catch(() => {});
-      }, 3000);
+      }, 2500);
       return true;
     }
 
     if (action === 'cart_close_delivered') {
-      await interaction.reply(
-        buildStatusPayload({
-          type: 'success',
-          title: `${emojis.delivered} Encerrando Carrinho`,
-          message: 'Salvando transcript de entrega e fechando o topico...',
-          ephemeral: true,
-        })
-      );
+      await interaction.reply(buildLoadingPayload('Salvando comprovante e encerrando carrinho...', true));
       setTimeout(() => {
-        finalizeAndCloseCartChannel(interaction.client, orderId, 'Fechado pelo cliente apos entrega').catch(() => {});
+        finalizeAndCloseCartChannel(interaction.client, orderId, 'Fechado pelo cliente após entrega').catch(() => {});
       }, 2500);
       return true;
     }
   }
 
+  // Modais do carrinho
   if (interaction.isModalSubmit() && customId.startsWith('cart_modal_')) {
     const [action, orderId] = customId.split(':');
-
-    if (action === 'cart_modal_qty') {
-      const qty = Number(interaction.fields.getTextInputValue('qty'));
-      if (!Number.isInteger(qty) || qty < 1 || qty > 25) {
-        await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${emojis.error} Quantidade Invalida`, message: 'Informe um numero inteiro entre 1 e 25.', ephemeral: true })
-        );
-        return true;
-      }
-      try {
-        const updated = salesService.recalculateOrderTotals(orderId, { quantity: qty });
-        const msg = updated.cart_message_id
-          ? await interaction.channel.messages.fetch(updated.cart_message_id).catch(() => null)
-          : null;
-        if (msg) await msg.edit(buildV2Payload(buildCartContainer(updated)));
-        await interaction.reply(
-          buildStatusPayload({ type: 'success', title: `${emojis.check} Quantidade Atualizada`, message: `Nova quantidade: ${qty}.`, ephemeral: true })
-        );
-      } catch (err) {
-        await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${emojis.error} Erro`, message: translateError(err), ephemeral: true })
-        );
-      }
-      return true;
-    }
 
     if (action === 'cart_modal_coupon') {
       const code = interaction.fields.getTextInputValue('code').trim();
       try {
-        const updated = salesService.recalculateOrderTotals(orderId, { couponCode: code || null });
+        const order = salesService.getOrderById(orderId);
+        const items = getOrderItems(order);
+        const updated = saveCartItemsAndRecalculate(orderId, items, code || null);
         const msg = updated.cart_message_id
           ? await interaction.channel.messages.fetch(updated.cart_message_id).catch(() => null)
           : null;
-        if (msg) await msg.edit(buildV2Payload(buildCartContainer(updated)));
+        if (msg) await msg.edit(buildV2UpdatePayload(buildCartReviewComponents(updated)));
         await interaction.reply(
           buildStatusPayload({
             type: 'success',
             title: code ? `${emojis.coupons} Cupom Aplicado` : `${emojis.coupons} Cupom Removido`,
             message: code
-              ? `Cupom ${updated.coupon_code} aplicado! Desconto: \`${theme.formatCurrency(updated.amount_discount_cents)}\`.`
+              ? `Cupom **${updated.coupon_code}** aplicado! Desconto: \`${theme.formatCurrency(updated.amount_discount_cents)}\`.`
               : 'Cupom removido do carrinho.',
             ephemeral: true,
           })
         );
       } catch (err) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${emojis.error} Cupom Invalido`, message: translateError(err), ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Cupom Inválido`, message: translateError(err), ephemeral: true })
         );
       }
       return true;
@@ -854,7 +1411,7 @@ async function handleCartInteraction(interaction) {
       const email = interaction.fields.getTextInputValue('email').trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${emojis.error} E-mail Invalido`, message: 'Digite um endereco de e-mail valido.', ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} E-mail Inválido`, message: 'Digite um endereço de e-mail válido.', ephemeral: true })
         );
         return true;
       }
