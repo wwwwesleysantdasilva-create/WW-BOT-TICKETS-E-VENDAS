@@ -48,6 +48,7 @@ const UI_EMOJI = {
   copy: emojis.copy || '<:copiar:1582434671739015299>',
   waiting: emojis.waiting || '<a:greenfallens:1582383559342161940>',
   pixWhite: emojis.gateways || '<:pixbranco:1582192664453976244>',
+  coupon: emojis.coupons || '<:cupom:1582193252205858989>',
   delivered: emojis.delivered || '<:pedidoentregue:1582187978262843422>',
   store: emojis.store || '<:1398472286310367282:1530944535876862165>',
   pkg: emojis.stock || '<:package1:1571125254733041725>',
@@ -611,30 +612,34 @@ function buildCartReviewComponents(order) {
     outsideRows.push(new ActionRowBuilder().addComponents(varSelect));
   }
 
-  // 2 botoes por linha fora do container (todos cinza na Revisao)
+  // 2 botoes por linha fora do container (Verde -> Azul/Vermelho com emojis)
   outsideRows.push(
     new ActionRowBuilder().addComponents(
       makeButton({
         customId: `cart_goto_payment:${order.order_id}`,
         label: 'Ir para pagamento',
-        style: ButtonStyle.Secondary,
+        emoji: UI_EMOJI.pixWhite,
+        style: ButtonStyle.Success,
       }),
       makeButton({
         customId: `cart_coupon:${order.order_id}`,
         label: order.coupon_code ? 'Trocar cupom' : 'Aplicar cupom',
-        style: ButtonStyle.Secondary,
+        emoji: UI_EMOJI.coupon,
+        style: ButtonStyle.Success,
       })
     ),
     new ActionRowBuilder().addComponents(
       makeButton({
         customId: `cart_add_product:${order.order_id}`,
         label: 'Adicionar produtos',
-        style: ButtonStyle.Secondary,
+        emoji: UI_EMOJI.plus,
+        style: ButtonStyle.Primary,
       }),
       makeButton({
         customId: `cart_cancel:${order.order_id}`,
         label: 'Cancelar',
-        style: ButtonStyle.Secondary,
+        emoji: UI_EMOJI.error,
+        style: ButtonStyle.Danger,
       })
     )
   );
@@ -665,7 +670,7 @@ function buildPaymentMethodsComponents(order) {
       )
     );
 
-  // Cor padrao cinza em todos os botoes, 2 por linha fora do container
+  // Cor padrao cinza em todos os botoes (excecao visual: Cartao acima de Binance)
   const outsideRows = [
     new ActionRowBuilder().addComponents(
       makeButton({
@@ -683,15 +688,17 @@ function buildPaymentMethodsComponents(order) {
     ),
     new ActionRowBuilder().addComponents(
       makeButton({
-        customId: `cart_pay_method:binance:${order.order_id}`,
-        label: 'Binance (Cripto)',
-        emoji: emojis.binance,
-        style: ButtonStyle.Secondary,
-      }),
-      makeButton({
         customId: `cart_pay_method:card:${order.order_id}`,
         label: 'Débito e Crédito',
         emoji: emojis.card,
+        style: ButtonStyle.Secondary,
+      })
+    ),
+    new ActionRowBuilder().addComponents(
+      makeButton({
+        customId: `cart_pay_method:binance:${order.order_id}`,
+        label: 'Binance (Cripto)',
+        emoji: emojis.binance,
         style: ButtonStyle.Secondary,
       })
     ),
@@ -928,7 +935,7 @@ async function openCartChannel(interaction, productId, variationId) {
 
   const createdContainer = new ContainerBuilder().addTextDisplayComponents(
     new TextDisplayBuilder().setContent(
-      `Seu pedido foi criado com sucesso em <#${thread.id}>\n\n-# ID do Pedido \`${order.order_id}\``
+      `### ${UI_EMOJI.verify} Seu pedido foi criado com sucesso\nCarrinho aberto em <#${thread.id}>\n\n-# ID do Pedido \`${order.order_id}\``
     )
   );
 
