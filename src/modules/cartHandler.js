@@ -528,6 +528,26 @@ async function refreshProductPanel(client, productId, { strict = false } = {}) {
   }
 }
 
+// -------------------- RESPOSTA AO CRIAR CARRINHO --------------------
+
+function buildOrderCreatedComponents({ guildId, channelId, orderId }) {
+  const goToCartRow = new ActionRowBuilder().addComponents(
+    makeButton({
+      url: `https://discord.com/channels/${guildId}/${channelId}`,
+      label: 'Ir para o carrinho',
+      style: ButtonStyle.Link,
+    })
+  );
+
+  const createdContainer = new ContainerBuilder().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(
+      `### ${UI_EMOJI.verify} Seu pedido foi criado com sucesso\nCarrinho aberto em <#${channelId}>\n\n-# ID do Pedido \`${orderId}\``
+    )
+  );
+
+  return withOutsideRows(createdContainer, [goToCartRow]);
+}
+
 // -------------------- ETAPA 1: REVISAO DO PEDIDO --------------------
 
 function buildCartReviewComponents(order) {
@@ -934,22 +954,17 @@ async function openCartChannel(interaction, productId, variationId) {
     });
   }
 
-  const goToCartRow = new ActionRowBuilder().addComponents(
-    makeButton({
-      url: `https://discord.com/channels/${interaction.guildId}/${thread.id}`,
-      label: 'Ir para o carrinho',
-      style: ButtonStyle.Link,
-    })
-  );
-
-  const createdContainer = new ContainerBuilder().addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(
-      `### ${UI_EMOJI.verify} Seu pedido foi criado com sucesso\nCarrinho aberto em <#${thread.id}>\n\n-# ID do Pedido \`${order.order_id}\``
-    )
-  );
-
   return interaction.editReply(
-    stripFlags(buildV2Payload(withOutsideRows(createdContainer, [goToCartRow]), { ephemeral: true }))
+    stripFlags(
+      buildV2Payload(
+        buildOrderCreatedComponents({
+          guildId: interaction.guildId,
+          channelId: thread.id,
+          orderId: order.order_id,
+        }),
+        { ephemeral: true }
+      )
+    )
   );
 }
 
@@ -1477,6 +1492,10 @@ async function handleCartInteraction(interaction) {
 
 module.exports = {
   buildProductPanelContainer,
+  buildOrderCreatedComponents,
+  buildCartReviewComponents,
+  buildPaymentMethodsComponents,
+  buildPixPaymentPayload,
   publishProductPanel,
   refreshProductPanel,
   finalizeAndCloseCartChannel,
