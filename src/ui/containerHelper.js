@@ -75,6 +75,11 @@ function createContainer({
   return container;
 }
 
+function withOutsideRows(container, actionRows = []) {
+  const validRows = Array.isArray(actionRows) ? actionRows.filter(Boolean) : [];
+  return validRows.length > 0 ? [container, ...validRows] : container;
+}
+
 function buildFileComponents(list, files = []) {
   if (!Array.isArray(files) || files.length === 0) return [];
 
@@ -89,7 +94,6 @@ function buildFileComponents(list, files = []) {
       file?.name || (typeof file === 'string' ? file.split(/[\\/]/).pop() : null);
     if (!fileName) continue;
 
-    // Evita duplicar arquivos ja exibidos em MediaGallery (ex.: QR Code Pix)
     if (serialized.includes(`attachment://${fileName}`)) continue;
 
     const url = `attachment://${fileName}`;
@@ -145,6 +149,7 @@ function buildStatusPayload({
   actionRows = [],
   ephemeral = true,
   files = [],
+  buttonsOutside = true,
 }) {
   const colorMap = {
     primary: null,
@@ -154,19 +159,23 @@ function buildStatusPayload({
     neutral: null,
   };
 
+  const validRows = Array.isArray(actionRows) ? actionRows.filter(Boolean) : [];
+
   const container = createContainer({
     color: type in colorMap ? colorMap[type] : null,
     title,
     sections: [message],
-    actionRows,
+    actionRows: buttonsOutside ? [] : validRows,
     footer,
   });
 
-  return buildV2Payload(container, { ephemeral, files });
+  const components = buttonsOutside ? withOutsideRows(container, validRows) : container;
+  return buildV2Payload(components, { ephemeral, files });
 }
 
 module.exports = {
   createContainer,
+  withOutsideRows,
   buildV2Payload,
   buildV2UpdatePayload,
   buildStatusPayload,
