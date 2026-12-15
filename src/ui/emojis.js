@@ -22,6 +22,7 @@ const emojis = {
   coupons: '<:cupom:1582193252205858989>',
   tickets: '<:suporte_emoji:1558760623582478437>',
   roles: '<:coroa_StorM:1530945478185980044>',
+  config: '<:configuracao:1571125536418299965>',
 
   // Gerais / status / auditoria / navegacao
   check: '<:Correto:1571738159694225459>',
