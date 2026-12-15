@@ -6,6 +6,7 @@ const {
   ButtonStyle,
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
+  MessageFlags,
 } = require('discord.js');
 const { getDb, getSetting, getSettingNumber } = require('../database/db');
 const { sha256 } = require('../utils/crypto');
@@ -20,9 +21,9 @@ const {
 } = require('../ui/containerHelper');
 const { translateError } = require('../utils/errorTranslator');
 const gatewayManager = require('../gateways/gatewayManager');
-const salesService = require('./salesService');
-const cartHandler = require('./cartHandler');
-const ticketService = require('./ticketService');
+const salesService = require('../modules/salesService');
+const cartHandler = require('../modules/cartHandler');
+const ticketService = require('../modules/ticketService');
 
 const FENCE = '`'.repeat(3);
 const SAMPLE_PIX_CODE =
@@ -58,6 +59,13 @@ function cycleUserSendMode(userId) {
   const next = SEND_MODES[(SEND_MODES.indexOf(current) + 1) % SEND_MODES.length];
   userSendModes.set(userId, next);
   return next;
+}
+
+function getSafeActiveGatewayName() {
+  if (typeof gatewayManager.getActiveGatewayName === 'function') {
+    return gatewayManager.getActiveGatewayName() || 'pushinpay';
+  }
+  return getSetting('active_gateway', 'pushinpay') || 'pushinpay';
 }
 
 function safeEmoji(input) {
@@ -179,7 +187,7 @@ function buildMockOrder(user) {
     amount_discount_cents: 0,
     amount_net_cents: priceCents,
     status: 'CART',
-    gateway: gatewayManager.getActiveGatewayName() || 'pushinpay',
+    gateway: getSafeActiveGatewayName(),
     txid: 'TXIDTESTE0001',
     end_to_end_id: 'E0000000020261215TESTE0001',
     payer_name: user.username,
@@ -577,7 +585,7 @@ async function dispatchPreviewPayloads(interaction, payloads, mode, label) {
   const [first, ...rest] = payloads;
   await interaction.editReply(stripFlags(first));
   for (const extra of rest) {
-    await interaction.followUp({ ...extra, flags: (extra.flags || 0) | 64 });
+    await interaction.followUp({ ...extra, flags: (extra.flags || 0) | MessageFlags.Ephemeral });
   }
 }
 
@@ -782,7 +790,7 @@ async function handleTestInteraction(interaction) {
 
       const extId = order.external_id || `TESTE-${order.order_id}`;
       const txId = order.txid || extId;
-      const gw = order.gateway || gatewayManager.getActiveGatewayName() || 'pushinpay';
+      const gw = order.gateway || getSafeActiveGatewayName();
 
       getDb()
         .prepare(
