@@ -336,11 +336,17 @@ function buildProductDetailView(productId) {
   if (!product || !product.is_active) return buildProductsView();
 
   const isPublished = Boolean(product.panel_channel_id && product.panel_message_id);
+  const autoDeliveryOn =
+    product.auto_delivery === undefined || product.auto_delivery === null
+      ? true
+      : Boolean(product.auto_delivery);
 
   const headerInfo = [
     `${emojis.products} **ID:** \`#${product.id}\` | **Nome:** **${product.name}**`,
-    `**Descricao:** ${theme.truncate(product.description, 400)}`,
-    `**Banner:** ${product.banner_url ? `\`${product.banner_url}\`` : '`Nenhum`'}`,
+    `**Descricao:** ${theme.truncate(product.description, 380)}`,
+    `**Banner:** ${product.banner_url ? `\`${theme.truncate(product.banner_url, 120)}\`` : '`Nenhum`'}`,
+    `${emojis.preview} **Preview:** ${product.preview_url ? `\`${theme.truncate(product.preview_url, 120)}\`` : '`Nao definida`'}`,
+    `${emojis.delivered} **Selo Entrega Automatica:** \`${autoDeliveryOn ? 'ON' : 'OFF'}\``,
     `**Painel Publicado:** ${product.panel_channel_id ? `<#${product.panel_channel_id}>` : '`Ainda nao publicado`'}`,
   ].join('\n');
 
@@ -386,7 +392,12 @@ function buildProductDetailView(productId) {
   actionRows.push(
     new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`panel_prod_edit:${product.id}`).setLabel('Editar Produto').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId(`panel_prod_delete:${product.id}`).setLabel('Excluir Produto').setEmoji(emojis.toComponent(emojis.error)).setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(`panel_prod_toggle_auto:${product.id}`)
+        .setLabel(`Entrega Auto: ${autoDeliveryOn ? 'ON' : 'OFF'}`)
+        .setEmoji(emojis.toComponent(autoDeliveryOn ? emojis.check : emojis.error))
+        .setStyle(autoDeliveryOn ? ButtonStyle.Success : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`panel_prod_delete:${product.id}`).setLabel('Excluir').setEmoji(emojis.toComponent(emojis.error)).setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId('panel_nav:products').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
     )
   );
@@ -1050,6 +1061,9 @@ async function handlePanelInteraction(interaction) {
       ),
       new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('banner_url').setLabel('URL do Banner (opcional)').setStyle(TextInputStyle.Short).setRequired(false)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder().setCustomId('preview_url').setLabel('Link/Imagem da Preview (opcional ou OFF)').setStyle(TextInputStyle.Short).setRequired(false)
       )
     );
     await interaction.showModal(modal);
@@ -1061,6 +1075,7 @@ async function handlePanelInteraction(interaction) {
       name: interaction.fields.getTextInputValue('name'),
       description: interaction.fields.getTextInputValue('description'),
       bannerUrl: interaction.fields.getTextInputValue('banner_url') || null,
+      previewUrl: interaction.fields.getTextInputValue('preview_url') || null,
     });
     await interaction.reply(buildV2Payload(buildProductDetailView(prod.id), { ephemeral: true }));
     return true;
@@ -1080,6 +1095,17 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId.startsWith('panel_var_back:')) {
     const varId = Number(customId.split(':')[1]);
     await interaction.update(buildV2UpdatePayload(buildVariationDetailView(varId)));
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_prod_toggle_auto:')) {
+    const prodId = Number(customId.split(':')[1]);
+    const prod = salesService.getProductWithVariations(prodId);
+    if (!prod) return true;
+    const current = prod.auto_delivery === undefined || prod.auto_delivery === null ? true : Boolean(prod.auto_delivery);
+    salesService.updateProduct(prodId, { auto_delivery: !current });
+    await cartHandler.refreshProductPanel(interaction.client, prodId);
+    await interaction.update(buildV2UpdatePayload(buildProductDetailView(prodId)));
     return true;
   }
 
@@ -1125,6 +1151,9 @@ async function handlePanelInteraction(interaction) {
       ),
       new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('banner_url').setLabel('URL Banner').setValue(prod.banner_url || '').setStyle(TextInputStyle.Short).setRequired(false)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder().setCustomId('preview_url').setLabel('Link/Imagem da Preview (opcional ou OFF)').setValue(prod.preview_url || '').setStyle(TextInputStyle.Short).setRequired(false)
       )
     );
     await interaction.showModal(modal);
@@ -1137,6 +1166,7 @@ async function handlePanelInteraction(interaction) {
       name: interaction.fields.getTextInputValue('name'),
       description: interaction.fields.getTextInputValue('description'),
       banner_url: interaction.fields.getTextInputValue('banner_url').trim() || null,
+      preview_url: interaction.fields.getTextInputValue('preview_url').trim() || null,
     });
     await cartHandler.refreshProductPanel(interaction.client, prodId);
     await interaction.reply(
