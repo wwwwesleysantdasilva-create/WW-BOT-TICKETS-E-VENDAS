@@ -2,6 +2,7 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { getDb, getSetting, getSettingNumber } = require('../database/db');
 const { generateId, sha256 } = require('../utils/crypto');
 const theme = require('../ui/theme');
+const emojis = require('../ui/emojis');
 const { createContainer, buildV2Payload } = require('../ui/containerHelper');
 const gatewayManager = require('../gateways/gatewayManager');
 const { logEvent } = require('./auditService');
@@ -552,20 +553,20 @@ async function sendSalesLog(client, order, deliverySummary) {
     if (!channel || !channel.isTextBased()) return;
 
     const lines = [
-      `**Pedido:** \`${order.order_id}\``,
-      `**Cliente:** <@${order.discord_id}> (\`${order.discord_id}\`)`,
-      `**Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
-      `**Valor Pago:** \`${theme.formatCurrency(order.amount_net_cents)}\`${order.coupon_code ? ` (Cupom: \`${order.coupon_code}\`)` : ''}`,
-      `**Gateway:** \`${gatewayManager.getGatewayLabel(order.gateway)}\` | **TxID:** \`${order.txid || 'N/A'}\``,
-      `**EndToEndId:** \`${order.end_to_end_id || 'N/A'}\``,
-      `**Pagador:** \`${order.payer_name || 'N/A'}\` | **Doc:** \`${order.payer_document || 'N/A'}\` | **Banco:** \`${order.payer_bank || 'N/A'}\``,
-      `**Entrega:** DM: \`${deliverySummary.dmOk ? 'ENVIADA' : 'FALHOU (DM fechada)'}\` | Topico: \`${deliverySummary.channelOk ? 'ENVIADA' : 'FALHOU'}\` | Cargo: \`${deliverySummary.roleStatus}\``,
-      `**Hash Prova (SHA-256):** \`${order.delivery_proof_hash || 'N/A'}\``,
+      `${emojis.order} **Pedido:** \`${order.order_id}\``,
+      `${emojis.arrow} **Cliente:** <@${order.discord_id}> (\`${order.discord_id}\`)`,
+      `${emojis.products} **Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
+      `${emojis.price} **Valor Pago:** \`${theme.formatCurrency(order.amount_net_cents)}\`${order.coupon_code ? ` (${emojis.coupons} \`${order.coupon_code}\`)` : ''}`,
+      `${emojis.pix} **Gateway:** \`${gatewayManager.getGatewayLabel(order.gateway)}\` | **TxID:** \`${order.txid || 'N/A'}\``,
+      `${emojis.audit} **EndToEndId:** \`${order.end_to_end_id || 'N/A'}\``,
+      `${emojis.arrow} **Pagador:** \`${order.payer_name || 'N/A'}\` | **Doc:** \`${order.payer_document || 'N/A'}\` | **Banco:** \`${order.payer_bank || 'N/A'}\``,
+      `${emojis.delivered} **Entrega:** DM: \`${deliverySummary.dmOk ? 'ENVIADA' : 'FALHOU (DM fechada)'}\` | Topico: \`${deliverySummary.channelOk ? 'ENVIADA' : 'FALHOU'}\` | Cargo: \`${deliverySummary.roleStatus}\``,
+      `${emojis.audit} **Hash Prova (SHA-256):** \`${order.delivery_proof_hash || 'N/A'}\``,
     ];
 
     const container = createContainer({
       color: theme.colors.success,
-      title: 'Venda Aprovada e Entregue',
+      title: `${emojis.delivered} Venda Aprovada e Entregue`,
       sections: [lines.join('\n')],
       footer: `Confirmado em ${theme.formatDateBR(order.paid_at)}`,
     });
@@ -595,9 +596,9 @@ async function sendStockAlertIfNeeded(client, variationId) {
 
     const container = createContainer({
       color: isZero ? theme.colors.danger : theme.colors.warning,
-      title: isZero ? 'Estoque Esgotado' : 'Alerta de Estoque Baixo',
+      title: isZero ? `${emojis.error} Estoque Esgotado` : `${emojis.warn} Alerta de Estoque Baixo`,
       sections: [
-        `**Produto:** **${product?.name || variation.product_id}**\n**Variacao:** \`${variation.name}\`\n**Restante:** \`${variation.stock.available}\` (Limite de alerta: \`${variation.low_stock_alert}\`)`,
+        `${emojis.products} **Produto:** **${product?.name || variation.product_id}**\n${emojis.arrow} **Variacao:** \`${variation.name}\`\n${emojis.stock} **Restante:** \`${variation.stock.available}\` (Limite de alerta: \`${variation.low_stock_alert}\`)`,
       ],
       footer: `Reponha pelo comando /painel | ${theme.formatDateBR(new Date())}`,
     });
@@ -783,15 +784,20 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 
   const deliveryContainer = createContainer({
     color: txResult.stockInsufficient ? theme.colors.warning : theme.colors.success,
-    title: txResult.stockInsufficient ? 'Pagamento Aprovado — Entrega Pendente' : 'Pagamento Aprovado — Produto Entregue',
+    title: txResult.stockInsufficient
+      ? `${emojis.warn} Pagamento Aprovado — Entrega Pendente`
+      : `${emojis.delivered} Pagamento Aprovado — Produto Entregue`,
     sections: [
       [
-        `**Pedido:** \`${order.order_id}\``,
-        `**Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
-        `**Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
-      ].join('\n'),
-      `**Conteudo Entregue:**\n\`\`\`\n${theme.truncate(deliveryText, 1500)}\n\`\`\``,
-      `**Recibo Criptografico (SHA-256):** \`${proofHash}\``,
+        `${emojis.order} **Pedido:** \`${order.order_id}\``,
+        `${emojis.products} **Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
+        `${emojis.price} **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
+        !txResult.stockInsufficient ? `\n${emojis.deliveryStatusGrid}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      `${emojis.stock} **Conteudo Entregue:**\n\`\`\`\n${theme.truncate(deliveryText, 1500)}\n\`\`\``,
+      `${emojis.audit} **Recibo Criptografico (SHA-256):** \`${proofHash}\``,
     ],
     footer: `Guarde seu produto com seguranca | ${theme.formatDateBR(deliveredAt)}`,
   });
@@ -817,16 +823,26 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
           new ButtonBuilder()
             .setCustomId(`cart_close_delivered:${order.order_id}`)
             .setLabel('Ja salvei meu produto / Fechar Carrinho')
+            .setEmoji(emojis.toComponent(emojis.check))
             .setStyle(ButtonStyle.Secondary)
         );
 
         const cartDeliveryContainer = createContainer({
           color: txResult.stockInsufficient ? theme.colors.warning : theme.colors.success,
-          title: 'Entrega Automatica Concluida',
+          title: txResult.stockInsufficient
+            ? `${emojis.warn} Pagamento Confirmado — Entrega Pendente`
+            : `${emojis.delivered} Entrega Automatica Concluida`,
           sections: [
-            `**Comprador:** <@${order.discord_id}>\n**Pedido:** \`${order.order_id}\`\n**Status DM:** \`${dmOk ? 'Tambem enviado na sua DM' : 'DM bloqueada — produto entregue aqui'}\``,
-            `**Conteudo Entregue:**\n\`\`\`\n${theme.truncate(deliveryText, 1500)}\n\`\`\``,
-            `**Protocolo SHA-256:** \`${proofHash}\``,
+            [
+              `${emojis.arrow} **Comprador:** <@${order.discord_id}>`,
+              `${emojis.order} **Pedido:** \`${order.order_id}\``,
+              `${emojis.notify} **Status DM:** \`${dmOk ? 'Tambem enviado na sua DM' : 'DM bloqueada — produto entregue aqui'}\``,
+              !txResult.stockInsufficient ? `\n${emojis.deliveryStatusGrid}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            `${emojis.stock} **Conteudo Entregue:**\n\`\`\`\n${theme.truncate(deliveryText, 1500)}\n\`\`\``,
+            `${emojis.audit} **Protocolo SHA-256:** \`${proofHash}\``,
           ],
           actionRows: [closeRow],
           footer: `Este topico sera encerrado automaticamente em ${getSettingNumber('cart_close_after_delivery_minutes', 10)} minuto(s).`,
