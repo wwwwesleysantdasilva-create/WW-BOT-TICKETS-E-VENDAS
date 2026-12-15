@@ -48,6 +48,14 @@ function backRow(customId, label = 'Voltar') {
   ];
 }
 
+function codeBlock(lines) {
+  const text = (Array.isArray(lines) ? lines : [lines])
+    .filter((l) => l !== null && l !== undefined && String(l).length > 0)
+    .join('\n')
+    .replace(/```/g, "'''");
+  return `\`\`\`\n${text || 'Sem dados'}\n\`\`\``;
+}
+
 const CHANNEL_SETTING_LABELS = {
   cart_category_id: 'Categoria de Carrinhos',
   ticket_category_id: 'Categoria de Tickets',
@@ -161,9 +169,10 @@ async function autoCreateServerChannels(guild) {
 
 function buildHomeView() {
   const db = getDb();
-  const storeName = getSetting('store_name', 'Central de Vendas');
+  const storeName = getSetting('store_name', 'WW SENSI');
   const activeGw = gatewayManager.getActiveGatewayName();
-  const fallbackGw = gatewayManager.getFallbackGatewayName();
+  const rawFallback = gatewayManager.getFallbackGatewayName();
+  const fallbackGw = rawFallback && rawFallback !== activeGw ? rawFallback : '';
   const requireEmail = getSettingBool('require_email', false);
 
   const productsCount = db.prepare('SELECT COUNT(*) AS cnt FROM products WHERE is_active = 1').get().cnt;
@@ -172,59 +181,53 @@ function buildHomeView() {
     .prepare("SELECT COALESCE(SUM(amount_net_cents), 0) AS total, COUNT(*) AS cnt FROM orders WHERE status IN ('PAID', 'DELIVERED') AND date(paid_at) = date('now')")
     .get();
 
-  const overview = [
-    `${emojis.store} **Loja:** **${storeName}**`,
-    `${emojis.gateways} **Gateway Ativo:** \`${gatewayManager.getGatewayLabel(activeGw)}\` | **Fallback:** \`${fallbackGw ? gatewayManager.getGatewayLabel(fallbackGw) : 'Nenhum'}\``,
-    `${emojis.gatewayRules} **Coleta de E-mail no Pix:** \`${requireEmail ? 'ATIVADO' : 'DESATIVADO'}\``,
-    `${emojis.products} **Produtos Ativos:** \`${productsCount}\` | ${emojis.coupons} **Cupons Ativos:** \`${couponsCount}\``,
-    `${emojis.balance} **Vendas Hoje:** \`${theme.formatCurrency(todayRevenue.total)}\` (\`${todayRevenue.cnt}\` pedido(s))`,
-  ].join('\n');
+  const overview = codeBlock([
+    `Loja          : ${storeName}`,
+    `Gateway Ativo : ${gatewayManager.getGatewayLabel(activeGw)}`,
+    `Fallback      : ${fallbackGw ? gatewayManager.getGatewayLabel(fallbackGw) : 'Desativado'}`,
+    `E-mail no Pix : ${requireEmail ? 'ON' : 'OFF'}`,
+    `Catalogo      : ${productsCount} produto(s) | ${couponsCount} cupom(ns)`,
+    `Vendas Hoje   : ${theme.formatCurrency(todayRevenue.total)} (${todayRevenue.cnt} pedido(s))`,
+  ]);
 
   const row1 = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_nav:gateways').setLabel('Gateways Pix').setEmoji(emojis.toComponent(emojis.gateways)).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_nav:products').setLabel('Produtos e Estoque').setEmoji(emojis.toComponent(emojis.store)).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_nav:coupons').setLabel('Cupons').setEmoji(emojis.toComponent(emojis.coupons)).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_nav:tickets').setLabel('Tickets').setEmoji(emojis.toComponent(emojis.tickets)).setStyle(ButtonStyle.Primary)
+    new ButtonBuilder().setCustomId('panel_nav:gateways').setLabel('Gateways').setEmoji(emojis.toComponent(emojis.gateways)).setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('panel_nav:products').setLabel('Produtos').setEmoji(emojis.toComponent(emojis.store)).setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('panel_nav:coupons').setLabel('Cupons').setEmoji(emojis.toComponent(emojis.coupons)).setStyle(ButtonStyle.Secondary)
   );
 
   const row2 = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_nav:channels').setLabel('Canais e Cargos').setEmoji(emojis.toComponent(emojis.roles)).setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('panel_nav:rules').setLabel('Regras e Toggles').setEmoji(emojis.toComponent(emojis.gatewayRules)).setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('panel_nav:stats').setLabel('Estatisticas e Backup').setEmoji(emojis.toComponent(emojis.ranking)).setStyle(ButtonStyle.Success)
+    new ButtonBuilder().setCustomId('panel_nav:tickets').setLabel('Tickets').setEmoji(emojis.toComponent(emojis.tickets)).setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('panel_nav:channels').setLabel('Canais/Cargos').setEmoji(emojis.toComponent(emojis.roles)).setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('panel_nav:rules').setLabel('Regras').setEmoji(emojis.toComponent(emojis.gatewayRules)).setStyle(ButtonStyle.Secondary)
+  );
+
+  const row3 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('panel_nav:stats').setLabel('Estatisticas e Backup').setEmoji(emojis.toComponent(emojis.ranking)).setStyle(ButtonStyle.Primary)
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.store} Painel Administrativo — ${storeName}`,
+    title: `${emojis.store} Painel — ${storeName}`,
     sections: [overview],
-    actionRows: [row1, row2],
-    footer: `Volume: ${paths.dataDir} | Use os botoes abaixo para navegar`,
+    actionRows: [row1, row2, row3],
+    footer: `Volume ${paths.dataDir}`,
   });
 }
 
 function buildGatewaysView() {
   const list = gatewayManager.listConfiguredGateways();
   const active = gatewayManager.getActiveGatewayName();
-  const fallback = gatewayManager.getFallbackGatewayName();
+  const rawFallback = gatewayManager.getFallbackGatewayName();
+  const fallback = rawFallback && rawFallback !== active ? rawFallback : '';
 
-  const lines = list
-    .map((g) => {
-      const tags = [];
-      if (g.name === active) tags.push('ATIVO');
-      if (g.name === fallback) tags.push('FALLBACK');
-      const tagStr = tags.length ? ` [${tags.join(' / ')}]` : '';
-      return `${emojis.arrow} **${g.label}** (\`${g.name}\`)${tagStr} — Credenciais: \`${g.configured ? 'CONFIGURADO' : 'NAO CONFIGURADO'}\``;
-    })
-    .join('\n');
-
-  const webhookBase = env.publicBaseUrl || 'https://SUA-URL-RAILWAY';
-  const webhookInfo = [
-    `${emojis.link} **URLs de Webhook (configure no painel do gateway):**`,
-    `- PushinPay: \`${webhookBase}/webhooks/pushinpay?secret=SEU_WEBHOOK_SECRET\``,
-    `- Mercado Pago: \`${webhookBase}/webhooks/mercadopago?secret=SEU_WEBHOOK_SECRET\``,
-    `- Efi Bank: \`${webhookBase}/webhooks/efi?secret=SEU_WEBHOOK_SECRET\``,
-    `- Asaas: \`${webhookBase}/webhooks/asaas?secret=SEU_WEBHOOK_SECRET\``,
-  ].join('\n');
+  const lines = list.map((g) => {
+    const tags = [];
+    if (g.name === active) tags.push('ATIVO');
+    if (g.name === fallback) tags.push('FALLBACK');
+    const status = g.configured ? 'Configurado' : 'Pendente';
+    return `${g.label.padEnd(18, ' ')} | ${status}${tags.length ? ` [${tags.join('/')}]` : ''}`;
+  });
 
   const configSelect = new StringSelectMenuBuilder()
     .setCustomId('panel_gw_config')
@@ -232,8 +235,8 @@ function buildGatewaysView() {
     .addOptions(
       list.map((g) =>
         new StringSelectMenuOptionBuilder()
-          .setLabel(`Configurar ${g.label}`)
-          .setDescription(g.configured ? 'Ja configurado (clique para atualizar)' : 'Clique para inserir chaves/tokens')
+          .setLabel(g.label)
+          .setDescription(g.configured ? 'Credenciais salvas (clique para atualizar)' : 'Inserir chaves/tokens')
           .setEmoji(emojis.toComponent(emojis.gateways))
           .setValue(g.name)
       )
@@ -241,7 +244,7 @@ function buildGatewaysView() {
 
   const activeSelect = new StringSelectMenuBuilder()
     .setCustomId('panel_gw_active')
-    .setPlaceholder('Selecionar Gateway Principal (Ativo)')
+    .setPlaceholder('Gateway Principal (Ativo)')
     .addOptions(
       list.map((g) =>
         new StringSelectMenuOptionBuilder()
@@ -254,9 +257,9 @@ function buildGatewaysView() {
 
   const fallbackSelect = new StringSelectMenuBuilder()
     .setCustomId('panel_gw_fallback')
-    .setPlaceholder('Selecionar Gateway de Fallback Automatico')
+    .setPlaceholder('Gateway de Fallback (Plano B)')
     .addOptions([
-      new StringSelectMenuOptionBuilder().setLabel('Sem Fallback (Desativado)').setValue('NONE').setDefault(!fallback),
+      new StringSelectMenuOptionBuilder().setLabel('Fallback: Desativado').setValue('NONE').setDefault(!fallback),
       ...list.map((g) =>
         new StringSelectMenuOptionBuilder()
           .setLabel(`Fallback: ${g.label}`)
@@ -266,43 +269,44 @@ function buildGatewaysView() {
     ]);
 
   const btnRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_gw_test').setLabel('Testar Gateway Ativo').setEmoji(emojis.toComponent(emojis.check)).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('panel_gw_test').setLabel('Testar').setEmoji(emojis.toComponent(emojis.check)).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('panel_gw_webhooks').setLabel('Webhooks').setEmoji(emojis.toComponent(emojis.link)).setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.gateways} Gestao de Multiplos Gateways Pix`,
-    sections: [lines, webhookInfo],
+    title: `${emojis.gateways} Gateways Pix`,
+    sections: [codeBlock(lines)],
     actionRows: [
       new ActionRowBuilder().addComponents(configSelect),
       new ActionRowBuilder().addComponents(activeSelect),
       new ActionRowBuilder().addComponents(fallbackSelect),
       btnRow,
     ],
-    footer: 'Credenciais salvas com criptografia AES-256-GCM no SQLite.',
+    footer: 'Credenciais criptografadas em AES-256-GCM.',
   });
 }
 
 function buildProductsView() {
   const products = salesService.listProducts(true);
 
-  const lines = products.length
-    ? products
-        .slice(0, 15)
-        .map((p) => {
+  const summary = products.length
+    ? codeBlock(
+        products.slice(0, 15).map((p) => {
           const full = salesService.getProductWithVariations(p.id);
-          return `${emojis.arrow} \`#${p.id}\` **${p.name}** | Variacoes: \`${full.variations.length}\` | Painel: ${p.panel_channel_id ? `<#${p.panel_channel_id}>` : '`Nao publicado`'}`;
+          const pub = p.panel_channel_id ? 'Publicado' : 'Rascunho';
+          return `#${p.id} ${theme.truncate(p.name, 26)} | ${full.variations.length} var. | ${pub}`;
         })
-        .join('\n')
-    : '`Nenhum produto cadastrado ainda. Clique em Criar Produto abaixo.`';
+      )
+    : codeBlock('Nenhum produto cadastrado. Clique em Novo Produto.');
 
   const actionRows = [];
 
   if (products.length > 0) {
     const select = new StringSelectMenuBuilder()
       .setCustomId('panel_prod_manage')
-      .setPlaceholder('Selecione um produto para gerenciar variacoes e estoque')
+      .setPlaceholder('Selecionar produto para gerenciar')
       .addOptions(
         products.slice(0, 25).map((p) =>
           new StringSelectMenuOptionBuilder()
@@ -317,17 +321,17 @@ function buildProductsView() {
 
   actionRows.push(
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('panel_prod_create').setLabel('Criar Produto').setEmoji(emojis.toComponent(emojis.order)).setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId('panel_prod_create').setLabel('Novo Produto').setEmoji(emojis.toComponent(emojis.order)).setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
     )
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.store} Produtos, Variacoes e Estoque Misto`,
-    sections: [lines],
+    title: `${emojis.store} Produtos e Estoque`,
+    sections: [summary],
     actionRows,
-    footer: `Total de produtos ativos: ${products.length}`,
+    footer: `Total: ${products.length} produto(s) ativo(s)`,
   });
 }
 
@@ -341,34 +345,35 @@ function buildProductDetailView(productId) {
       ? true
       : Boolean(product.auto_delivery);
 
-  const headerInfo = [
-    `${emojis.products} **ID:** \`#${product.id}\` | **Nome:** **${product.name}**`,
-    `**Descricao:** ${theme.truncate(product.description, 380)}`,
-    `**Banner:** ${product.banner_url ? `\`${theme.truncate(product.banner_url, 120)}\`` : '`Nenhum`'}`,
-    `${emojis.preview} **Preview:** ${product.preview_url ? `\`${theme.truncate(product.preview_url, 120)}\`` : '`Nao definida`'}`,
-    `${emojis.delivered} **Selo Entrega Automatica:** \`${autoDeliveryOn ? 'ON' : 'OFF'}\``,
-    `**Painel Publicado:** ${product.panel_channel_id ? `<#${product.panel_channel_id}>` : '`Ainda nao publicado`'}`,
-  ].join('\n');
+  const infoBlock = codeBlock([
+    `ID           : #${product.id}`,
+    `Nome         : ${product.name}`,
+    `Entrega Auto : ${autoDeliveryOn ? 'ON' : 'OFF'}`,
+    `Banner       : ${product.banner_url ? 'Configurado' : 'Nenhum'}`,
+    `Preview      : ${product.preview_url ? (product.preview_url.toUpperCase() === 'OFF' ? 'Oculto (OFF)' : 'Configurada') : 'Nao definida'}`,
+    `Descricao    : ${theme.truncate(product.description.replace(/\n+/g, ' '), 160)}`,
+  ]);
 
-  const varsText = product.variations.length
-    ? product.variations
-        .map(
-          (v) =>
-            `${emojis.arrow} \`#${v.id}\` **${v.name}** | ${emojis.price} \`${theme.formatCurrency(v.price_cents)}\` | Tipo: \`${v.stock_type}\` | ${emojis.stock} \`${v.stock.label}\` | Cargo: ${v.role_id ? `<@&${v.role_id}>` : '`Nenhum`'}`
+  const channelLine = `**Vitrine:** ${product.panel_channel_id ? `<#${product.panel_channel_id}>` : 'Nao publicada'}`;
+
+  const varsBlock = product.variations.length
+    ? codeBlock(
+        product.variations.map(
+          (v) => `#${v.id} ${v.name} | ${theme.formatCurrency(v.price_cents)} | ${v.stock_type} | ${v.stock.label}`
         )
-        .join('\n')
-    : '`Nenhuma variacao cadastrada. Adicione pelo menos uma variacao para vender.`';
+      )
+    : codeBlock('Nenhuma variacao cadastrada.');
 
   const actionRows = [];
   if (product.variations.length > 0) {
     const varSelect = new StringSelectMenuBuilder()
       .setCustomId(`panel_var_manage:${product.id}`)
-      .setPlaceholder('Selecionar variacao para alterar preco, estoque ou cargo')
+      .setPlaceholder('Gerenciar variacao (preco, estoque, cargo)')
       .addOptions(
         product.variations.slice(0, 25).map((v) =>
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`#${v.id} ${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
-            .setDescription(theme.truncate(`${v.stock_type} | Estoque: ${v.stock.label}`, 95))
+            .setDescription(theme.truncate(`${v.stock_type} | ${v.stock.label}`, 95))
             .setEmoji(emojis.toComponent(emojis.stock))
             .setValue(String(v.id))
         )
@@ -378,24 +383,23 @@ function buildProductDetailView(productId) {
 
   actionRows.push(
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`panel_var_create:${product.id}`).setLabel('Adicionar Variacao').setEmoji(emojis.toComponent(emojis.order)).setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId(`panel_prod_publish:${product.id}`).setLabel('Publicar Painel').setEmoji(emojis.toComponent(emojis.globe)).setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`panel_var_create:${product.id}`).setLabel('Nova Variacao').setEmoji(emojis.toComponent(emojis.order)).setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`panel_prod_publish:${product.id}`).setLabel('Publicar').setEmoji(emojis.toComponent(emojis.globe)).setStyle(ButtonStyle.Primary),
       new ButtonBuilder()
         .setCustomId(`panel_prod_sync:${product.id}`)
-        .setLabel('Sincronizar Vitrine')
-        .setEmoji(emojis.toComponent(emojis.check))
-        .setStyle(ButtonStyle.Primary)
+        .setLabel('Sincronizar')
+        .setEmoji(emojis.toComponent(emojis.arrow))
+        .setStyle(ButtonStyle.Secondary)
         .setDisabled(!isPublished)
     )
   );
 
   actionRows.push(
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`panel_prod_edit:${product.id}`).setLabel('Editar Produto').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`panel_prod_edit:${product.id}`).setLabel('Editar').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder()
         .setCustomId(`panel_prod_toggle_auto:${product.id}`)
-        .setLabel(`Entrega Auto: ${autoDeliveryOn ? 'ON' : 'OFF'}`)
-        .setEmoji(emojis.toComponent(autoDeliveryOn ? emojis.check : emojis.error))
+        .setLabel(`Auto: ${autoDeliveryOn ? 'ON' : 'OFF'}`)
         .setStyle(autoDeliveryOn ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`panel_prod_delete:${product.id}`).setLabel('Excluir').setEmoji(emojis.toComponent(emojis.error)).setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId('panel_nav:products').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
@@ -404,10 +408,9 @@ function buildProductDetailView(productId) {
 
   return createContainer({
     color: null,
-    title: `${emojis.products} Gerenciar Produto #${product.id} — ${product.name}`,
-    sections: [headerInfo, `**Variacoes:**\n${varsText}`],
+    title: `${emojis.products} Produto #${product.id} — ${product.name}`,
+    sections: [`${infoBlock}\n${channelLine}`, `**Variacoes**\n${varsBlock}`],
     actionRows,
-    footer: 'Selecione uma variacao acima para alterar preco, estoque ou cargo.',
   });
 }
 
@@ -415,20 +418,17 @@ function buildProductPublishSelectView(productId, currentChannelId) {
   const product = salesService.getProductWithVariations(productId);
   if (!product) return buildProductsView();
 
-  const desc = [
-    `Selecione abaixo o canal onde a vitrine de **${product.name}** (\`#${product.id}\`) sera publicada.`,
-    `Canal atual desta conversa: <#${currentChannelId}>`,
-  ].join('\n');
+  const desc = `Selecione o canal para publicar **${product.name}**.\nCanal atual: <#${currentChannelId}>`;
 
   const channelSelect = new ChannelSelectMenuBuilder()
     .setCustomId(`panel_sel_prod_publish:${product.id}`)
-    .setPlaceholder('Selecionar canal para publicar a vitrine')
+    .setPlaceholder('Selecionar canal da vitrine')
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
   const btnRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`panel_prod_publish_here:${product.id}`)
-      .setLabel('Publicar neste canal')
+      .setLabel('Publicar Aqui')
       .setEmoji(emojis.toComponent(emojis.globe))
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
@@ -439,10 +439,9 @@ function buildProductPublishSelectView(productId, currentChannelId) {
 
   return createContainer({
     color: null,
-    title: `${emojis.globe} Publicar Vitrine — ${product.name}`,
+    title: `${emojis.globe} Publicar — ${product.name}`,
     sections: [desc],
     actionRows: [new ActionRowBuilder().addComponents(channelSelect), btnRow],
-    footer: 'Ao selecionar um canal no menu, a vitrine e enviada imediatamente.',
   });
 }
 
@@ -450,33 +449,35 @@ function buildVariationDetailView(variationId) {
   const v = salesService.getVariationById(variationId);
   if (!v || !v.is_active) return buildProductsView();
 
-  const details = [
-    `${emojis.products} **Variacao:** **${v.name}** (\`#${v.id}\`)`,
-    `${emojis.price} **Preco:** \`${theme.formatCurrency(v.price_cents)}\``,
-    `**Descricao:** ${v.description ? v.description : '`Nenhuma`'}`,
-    `${emojis.stock} **Tipo de Estoque:** \`${v.stock_type}\``,
-    `**Disponivel:** \`${v.stock.label}\` | **Vendidos:** \`${v.sold_count || 0}\``,
-    `${emojis.roles} **Cargo Automatico:** ${v.role_id ? `<@&${v.role_id}>` : '`Nenhum`'}`,
-    `${emojis.warn} **Alerta Estoque Minimo:** \`${v.low_stock_alert}\``,
-    v.stock_type === 'FIXO'
-      ? `**Conteudo Fixo:** \`\`\`\n${theme.truncate(v.fixed_content || '(Vazio)', 600)}\n\`\`\``
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const infoLines = [
+    `Variacao   : #${v.id} ${v.name}`,
+    `Preco      : ${theme.formatCurrency(v.price_cents)}`,
+    `Tipo       : ${v.stock_type}`,
+    `Disponivel : ${v.stock.label} | Vendidos: ${v.sold_count || 0}`,
+    `Alerta Min : ${v.low_stock_alert}`,
+    `Descricao  : ${v.description || 'Nenhuma'}`,
+  ];
+
+  const sections = [
+    `${codeBlock(infoLines)}\n**Cargo Automatico:** ${v.role_id ? `<@&${v.role_id}>` : 'Nenhum'}`,
+  ];
+
+  if (v.stock_type === 'FIXO') {
+    sections.push(`**Entrega Fixa**\n${codeBlock(theme.truncate(v.fixed_content || '(Vazio)', 600))}`);
+  }
 
   const roleSelect = new RoleSelectMenuBuilder()
     .setCustomId(`panel_var_role:${v.id}`)
-    .setPlaceholder('Selecionar Cargo Automatico ao comprar (opcional)')
+    .setPlaceholder('Selecionar cargo automatico (opcional)')
     .setMinValues(1)
     .setMaxValues(1);
 
   const stockButtons = [];
   if (v.stock_type === 'UNITARIO') {
     stockButtons.push(
-      new ButtonBuilder().setCustomId(`panel_stock_add:${v.id}`).setLabel('Abastecer Estoque').setEmoji(emojis.toComponent(emojis.stock)).setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId(`panel_stock_peek:${v.id}`).setLabel('Ver Estoque').setEmoji(emojis.toComponent(emojis.preview)).setStyle(ButtonStyle.Primary),
-      new ButtonBuilder().setCustomId(`panel_stock_clear:${v.id}`).setLabel('Limpar Estoque').setEmoji(emojis.toComponent(emojis.error)).setStyle(ButtonStyle.Danger)
+      new ButtonBuilder().setCustomId(`panel_stock_add:${v.id}`).setLabel('Abastecer').setEmoji(emojis.toComponent(emojis.stock)).setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`panel_stock_peek:${v.id}`).setLabel('Ver Estoque').setEmoji(emojis.toComponent(emojis.audit)).setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`panel_stock_clear:${v.id}`).setLabel('Limpar').setEmoji(emojis.toComponent(emojis.error)).setStyle(ButtonStyle.Danger)
     );
   } else {
     stockButtons.push(
@@ -485,54 +486,53 @@ function buildVariationDetailView(variationId) {
   }
 
   const manageButtons = [
-    new ButtonBuilder().setCustomId(`panel_var_edit:${v.id}`).setLabel('Editar Preco / Dados').setEmoji(emojis.toComponent(emojis.price)).setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`panel_var_edit:${v.id}`).setLabel('Editar Preco').setEmoji(emojis.toComponent(emojis.price)).setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`panel_var_role_clear:${v.id}`)
-      .setLabel('Remover Cargo')
+      .setLabel('Sem Cargo')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(!v.role_id),
-    new ButtonBuilder().setCustomId(`panel_var_delete:${v.product_id}:${v.id}`).setLabel('Excluir Variacao').setEmoji(emojis.toComponent(emojis.error)).setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId(`panel_var_delete:${v.product_id}:${v.id}`).setLabel('Excluir').setEmoji(emojis.toComponent(emojis.error)).setStyle(ButtonStyle.Danger),
     new ButtonBuilder().setCustomId(`panel_prod_back:${v.product_id}`).setLabel('Voltar').setStyle(ButtonStyle.Secondary),
   ];
 
   return createContainer({
     color: null,
-    title: `${emojis.stock} Estoque e Configuracao — ${v.name}`,
-    sections: [details],
+    title: `${emojis.stock} Variacao — ${v.name}`,
+    sections,
     actionRows: [
       new ActionRowBuilder().addComponents(roleSelect),
       new ActionRowBuilder().addComponents(stockButtons),
       new ActionRowBuilder().addComponents(manageButtons),
     ],
-    footer: `Produto #${v.product_id} | Alteracoes de preco sincronizam com a vitrine automaticamente.`,
+    footer: `Produto #${v.product_id} | Alteracoes sincronizam automaticamente.`,
   });
 }
 
 function buildCouponsView() {
   const coupons = salesService.listCoupons();
-  const lines = coupons.length
-    ? coupons
-        .slice(0, 15)
-        .map((c) => {
+  const block = coupons.length
+    ? codeBlock(
+        coupons.slice(0, 15).map((c) => {
           const val = c.discount_type === 'PERCENT' ? `${c.discount_value}%` : theme.formatCurrency(c.discount_value);
-          return `${emojis.arrow} \`${c.code}\` | Desconto: **${val}** | Usos: \`${c.uses_count}/${c.max_uses || '∞'}\` | Status: \`${c.is_active ? 'ATIVO' : 'INATIVO'}\``;
+          return `${c.code.padEnd(12, ' ')} | ${val.padEnd(9, ' ')} | Usos: ${c.uses_count}/${c.max_uses || '∞'} | ${c.is_active ? 'ATIVO' : 'INATIVO'}`;
         })
-        .join('\n')
-    : '`Nenhum cupom cadastrado.`';
+      )
+    : codeBlock('Nenhum cupom cadastrado.');
 
   const actionRows = [];
   if (coupons.length > 0) {
     const toggleSel = new StringSelectMenuBuilder()
       .setCustomId('panel_coupon_action')
-      .setPlaceholder('Alternar status (Ativar/Desativar) ou Excluir cupom')
+      .setPlaceholder('Ativar, desativar ou excluir cupom')
       .addOptions(
         coupons.slice(0, 12).flatMap((c) => [
           new StringSelectMenuOptionBuilder()
-            .setLabel(theme.truncate(`${c.is_active ? 'Desativar' : 'Ativar'} cupom ${c.code}`, 95))
+            .setLabel(theme.truncate(`${c.is_active ? 'Desativar' : 'Ativar'} ${c.code}`, 95))
             .setEmoji(emojis.toComponent(emojis.coupons))
             .setValue(`TOGGLE:${c.code}`),
           new StringSelectMenuOptionBuilder()
-            .setLabel(theme.truncate(`Excluir cupom ${c.code}`, 95))
+            .setLabel(theme.truncate(`Excluir ${c.code}`, 95))
             .setEmoji(emojis.toComponent(emojis.error))
             .setValue(`DELETE:${c.code}`),
         ])
@@ -542,15 +542,15 @@ function buildCouponsView() {
 
   actionRows.push(
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('panel_coupon_create').setLabel('Criar Cupom').setEmoji(emojis.toComponent(emojis.coupons)).setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId('panel_coupon_create').setLabel('Novo Cupom').setEmoji(emojis.toComponent(emojis.coupons)).setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
     )
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.coupons} Gestao de Cupons de Desconto`,
-    sections: [lines],
+    title: `${emojis.coupons} Cupons de Desconto`,
+    sections: [block],
     actionRows,
   });
 }
@@ -558,47 +558,63 @@ function buildCouponsView() {
 function buildTicketsView() {
   const categories = ticketService.getTicketCategories();
   const panelCh = getSetting('ticket_panel_channel_id', '');
+  const panelMsg = getSetting('ticket_panel_message_id', '');
   const idleHours = getSettingNumber('ticket_inactivity_hours', 24);
   const graceHours = getSettingNumber('ticket_inactivity_grace_hours', 6);
+  const embedTitle = getSetting('ticket_panel_title', 'Central de Atendimento');
+  const embedBanner = getSetting('ticket_panel_banner_url', '');
+  const embedFooter = getSetting('ticket_panel_footer', '');
 
-  const lines = [
-    `${emojis.tickets} **Painel Publicado em:** ${panelCh ? `<#${panelCh}>` : '`Nao publicado`'}`,
-    `${emojis.clock} **Fechamento por Inatividade:** Aviso apos \`${idleHours}h\` | Fecha apos +\`${graceHours}h\``,
-    '',
-    '**Categorias Atuais:**',
-    ...categories.map((c) => `${emojis.arrow} \`${c.key}\` — **${c.label}**: ${c.description || '-'}`),
-  ].join('\n');
+  const configBlock = codeBlock([
+    `Titulo Embed : ${theme.truncate(embedTitle, 42)}`,
+    `Banner       : ${embedBanner ? 'Configurado' : 'Nenhum'}`,
+    `Rodape       : ${embedFooter ? theme.truncate(embedFooter, 42) : 'Padrao'}`,
+    `Inatividade  : Aviso ${idleHours}h | Fecha +${graceHours}h`,
+  ]);
 
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_tkt_publish').setLabel('Publicar Painel de Tickets').setEmoji(emojis.toComponent(emojis.tickets)).setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('panel_tkt_add_cat').setLabel('Adicionar Categoria').setEmoji(emojis.toComponent(emojis.order)).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_tkt_del_cat').setLabel('Remover Categoria').setEmoji(emojis.toComponent(emojis.error)).setStyle(ButtonStyle.Danger),
+  const channelLine = `**Painel Publicado:** ${panelCh ? `<#${panelCh}>` : 'Nao publicado'}`;
+
+  const catsBlock = categories.length
+    ? codeBlock(categories.map((c) => `${c.key.padEnd(12, ' ')} | ${c.label}`))
+    : codeBlock('Nenhuma categoria cadastrada.');
+
+  const row1 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('panel_tkt_edit_embed').setLabel('Editar Embed').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('panel_tkt_publish').setLabel('Publicar').setEmoji(emojis.toComponent(emojis.tickets)).setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId('panel_tkt_sync')
+      .setLabel('Sincronizar')
+      .setEmoji(emojis.toComponent(emojis.arrow))
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(!panelCh || !panelMsg)
+  );
+
+  const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('panel_tkt_add_cat').setLabel('+ Categoria').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('panel_tkt_del_cat').setLabel('- Categoria').setStyle(ButtonStyle.Danger),
     new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.tickets} Configuracao de Tickets e Transcripts HTML`,
-    sections: [lines],
-    actionRows: [row],
+    title: `${emojis.tickets} Tickets e Embed`,
+    sections: [`${configBlock}\n${channelLine}`, `**Categorias (${categories.length})**\n${catsBlock}`],
+    actionRows: [row1, row2],
   });
 }
 
 function buildTicketPublishSelectView(currentChannelId) {
-  const desc = [
-    'Selecione abaixo o canal onde o **Painel de Atendimento (Tickets)** sera publicado.',
-    `Canal atual desta conversa: <#${currentChannelId}>`,
-  ].join('\n');
+  const desc = `Selecione o canal para enviar o **Painel de Tickets**.\nCanal atual: <#${currentChannelId}>`;
 
   const channelSelect = new ChannelSelectMenuBuilder()
     .setCustomId('panel_sel_tkt_publish')
-    .setPlaceholder('Selecionar canal para publicar painel de tickets')
+    .setPlaceholder('Selecionar canal do painel de tickets')
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
   const btnRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId('panel_tkt_publish_here')
-      .setLabel('Publicar neste canal')
+      .setLabel('Publicar Aqui')
       .setEmoji(emojis.toComponent(emojis.tickets))
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
@@ -612,7 +628,6 @@ function buildTicketPublishSelectView(currentChannelId) {
     title: `${emojis.tickets} Publicar Painel de Tickets`,
     sections: [desc],
     actionRows: [new ActionRowBuilder().addComponents(channelSelect), btnRow],
-    footer: 'Ao selecionar o canal, o painel e publicado automaticamente.',
   });
 }
 
@@ -622,86 +637,78 @@ function buildChannelsView() {
 
   const fmtCh = (key) => {
     const val = getSetting(key, '');
-    return val ? `<#${val}>` : '`Nao definido`';
+    return val ? `<#${val}>` : 'Nao definido';
   };
 
   const lines = [
-    `**Categoria de Carrinhos:** ${fmtCh('cart_category_id')}`,
-    `**Categoria de Tickets:** ${fmtCh('ticket_category_id')}`,
-    `**Log de Vendas:** ${fmtCh('log_sales_channel_id')}`,
-    `**Log de Estoque:** ${fmtCh('log_stock_channel_id')}`,
-    `**Log de Tickets (Transcripts):** ${fmtCh('log_tickets_channel_id')}`,
-    `**Log de Seguranca / Antifraude:** ${fmtCh('log_security_channel_id')}`,
-    `**Log de Defesa MED:** ${fmtCh('log_med_channel_id')}`,
-    `**Log de Avaliacoes:** ${fmtCh('log_ratings_channel_id')}`,
-    `${emojis.roles} **Cargos de Staff:** ${staffRoles.length ? staffRoles.map((r) => `<@&${r}>`).join(', ') : '`Nenhum`'}`,
-    `${emojis.roles} **Cargos de Admin:** ${adminRoles.length ? adminRoles.map((r) => `<@&${r}>`).join(', ') : '`Apenas Permissao Administrador`'}`,
+    `**Carrinhos:** ${fmtCh('cart_category_id')} | **Tickets:** ${fmtCh('ticket_category_id')}`,
+    `**Vendas:** ${fmtCh('log_sales_channel_id')} | **Estoque:** ${fmtCh('log_stock_channel_id')}`,
+    `**Transcripts:** ${fmtCh('log_tickets_channel_id')} | **Antifraude:** ${fmtCh('log_security_channel_id')}`,
+    `**Defesa MED:** ${fmtCh('log_med_channel_id')} | **Avaliacoes:** ${fmtCh('log_ratings_channel_id')}`,
+    `**Staff:** ${staffRoles.length ? staffRoles.map((r) => `<@&${r}>`).join(', ') : 'Nenhum'}`,
+    `**Admin:** ${adminRoles.length ? adminRoles.map((r) => `<@&${r}>`).join(', ') : 'Permissao Admin'}`,
   ].join('\n');
 
   const row1 = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_ch_cats').setLabel('Categorias e Logs Principais').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_ch_logs2').setLabel('Logs Antifraude / MED / Notas').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_ch_auto_create').setLabel('Criar Canais Automaticamente').setEmoji(emojis.toComponent(emojis.check)).setStyle(ButtonStyle.Success)
+    new ButtonBuilder().setCustomId('panel_ch_cats').setLabel('Logs (1/2)').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('panel_ch_logs2').setLabel('Logs (2/2)').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('panel_ch_roles').setLabel('Cargos').setEmoji(emojis.toComponent(emojis.roles)).setStyle(ButtonStyle.Secondary)
   );
 
   const row2 = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_ch_roles').setLabel('Cargos Staff e Admin').setEmoji(emojis.toComponent(emojis.roles)).setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('panel_ch_auto_create').setLabel('Criar Canais Auto').setEmoji(emojis.toComponent(emojis.check)).setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.roles} Canais de Logs, Categorias e Cargos`,
+    title: `${emojis.roles} Canais e Cargos`,
     sections: [lines],
     actionRows: [row1, row2],
-    footer: 'Selecione canais e cargos nos menus nativos ou crie os logs automaticamente.',
   });
 }
 
 function buildChannelsMainSelectView() {
   const fmtCh = (key) => {
     const val = getSetting(key, '');
-    return val ? `<#${val}>` : '`Nao definido`';
+    return val ? `<#${val}>` : 'Nao definido';
   };
 
   const lines = [
-    'Selecione cada categoria ou canal de log diretamente nos menus abaixo:',
-    '',
-    `**1. Categoria de Carrinhos:** ${fmtCh('cart_category_id')}`,
-    `**2. Categoria de Tickets:** ${fmtCh('ticket_category_id')}`,
-    `**3. Log de Vendas:** ${fmtCh('log_sales_channel_id')}`,
-    `**4. Log de Estoque:** ${fmtCh('log_stock_channel_id')}`,
+    `**1. Carrinhos:** ${fmtCh('cart_category_id')}`,
+    `**2. Tickets:** ${fmtCh('ticket_category_id')}`,
+    `**3. Log Vendas:** ${fmtCh('log_sales_channel_id')}`,
+    `**4. Log Estoque:** ${fmtCh('log_stock_channel_id')}`,
   ].join('\n');
 
   const selCartCat = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:main:cart_category_id')
-    .setPlaceholder('1. Selecionar Categoria de Carrinhos')
+    .setPlaceholder('1. Categoria de Carrinhos')
     .setChannelTypes([ChannelType.GuildCategory]);
 
   const selTktCat = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:main:ticket_category_id')
-    .setPlaceholder('2. Selecionar Categoria de Tickets')
+    .setPlaceholder('2. Categoria de Tickets')
     .setChannelTypes([ChannelType.GuildCategory]);
 
   const selLogSales = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:main:log_sales_channel_id')
-    .setPlaceholder('3. Selecionar Canal Log de Vendas')
+    .setPlaceholder('3. Log de Vendas')
     .setChannelTypes([ChannelType.GuildText]);
 
   const selLogStock = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:main:log_stock_channel_id')
-    .setPlaceholder('4. Selecionar Canal Log de Estoque')
+    .setPlaceholder('4. Log de Estoque')
     .setChannelTypes([ChannelType.GuildText]);
 
   const btnRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_ch_logs2').setLabel('Proximo: Logs Tickets / MED / Notas').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_ch_auto_create').setLabel('Criar Todos Automaticamente').setEmoji(emojis.toComponent(emojis.check)).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('panel_ch_logs2').setLabel('Proximo (2/2)').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('panel_nav:channels').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.roles} Categorias e Logs Principais (1/2)`,
+    title: `${emojis.roles} Canais e Logs (1/2)`,
     sections: [lines],
     actionRows: [
       new ActionRowBuilder().addComponents(selCartCat),
@@ -710,54 +717,50 @@ function buildChannelsMainSelectView() {
       new ActionRowBuilder().addComponents(selLogStock),
       btnRow,
     ],
-    footer: 'Cada selecao e salva instantaneamente no SQLite.',
   });
 }
 
 function buildChannelsLogs2SelectView() {
   const fmtCh = (key) => {
     const val = getSetting(key, '');
-    return val ? `<#${val}>` : '`Nao definido`';
+    return val ? `<#${val}>` : 'Nao definido';
   };
 
   const lines = [
-    'Selecione os canais restantes diretamente nos menus abaixo:',
-    '',
-    `**5. Log de Tickets (Transcripts):** ${fmtCh('log_tickets_channel_id')}`,
-    `**6. Log de Seguranca / Antifraude:** ${fmtCh('log_security_channel_id')}`,
-    `**7. Log de Defesa MED:** ${fmtCh('log_med_channel_id')}`,
-    `**8. Log de Avaliacoes:** ${fmtCh('log_ratings_channel_id')}`,
+    `**5. Log Tickets:** ${fmtCh('log_tickets_channel_id')}`,
+    `**6. Log Antifraude:** ${fmtCh('log_security_channel_id')}`,
+    `**7. Log Defesa MED:** ${fmtCh('log_med_channel_id')}`,
+    `**8. Log Avaliacoes:** ${fmtCh('log_ratings_channel_id')}`,
   ].join('\n');
 
   const selLogTickets = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:logs2:log_tickets_channel_id')
-    .setPlaceholder('5. Selecionar Canal Log de Tickets')
+    .setPlaceholder('5. Log de Tickets')
     .setChannelTypes([ChannelType.GuildText]);
 
   const selLogSec = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:logs2:log_security_channel_id')
-    .setPlaceholder('6. Selecionar Canal Alertas Antifraude')
+    .setPlaceholder('6. Log Antifraude')
     .setChannelTypes([ChannelType.GuildText]);
 
   const selLogMed = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:logs2:log_med_channel_id')
-    .setPlaceholder('7. Selecionar Canal Defesa de MED')
+    .setPlaceholder('7. Log Defesa MED')
     .setChannelTypes([ChannelType.GuildText]);
 
   const selLogRatings = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:logs2:log_ratings_channel_id')
-    .setPlaceholder('8. Selecionar Canal Avaliacoes')
+    .setPlaceholder('8. Log Avaliacoes')
     .setChannelTypes([ChannelType.GuildText]);
 
   const btnRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_ch_cats').setLabel('Anterior: Categorias e Vendas').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel_ch_auto_create').setLabel('Criar Todos Automaticamente').setEmoji(emojis.toComponent(emojis.check)).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('panel_ch_cats').setLabel('Anterior (1/2)').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('panel_nav:channels').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.audit} Logs de Tickets, Antifraude e MED (2/2)`,
+    title: `${emojis.audit} Canais e Logs (2/2)`,
     sections: [lines],
     actionRows: [
       new ActionRowBuilder().addComponents(selLogTickets),
@@ -766,7 +769,6 @@ function buildChannelsLogs2SelectView() {
       new ActionRowBuilder().addComponents(selLogRatings),
       btnRow,
     ],
-    footer: 'Cada selecao e salva instantaneamente no SQLite.',
   });
 }
 
@@ -775,21 +777,19 @@ function buildRolesSelectView() {
   const adminRoles = getSettingJson('admin_role_ids', []);
 
   const lines = [
-    'Selecione os cargos diretamente nos menus nativos abaixo (voce pode marcar varios):',
-    '',
-    `${emojis.roles} **Cargos de Staff (Atendimento/Tickets):** ${staffRoles.length ? staffRoles.map((r) => `<@&${r}>`).join(', ') : '`Nenhum`'}`,
-    `${emojis.roles} **Cargos de Admin (Acesso ao /painel):** ${adminRoles.length ? adminRoles.map((r) => `<@&${r}>`).join(', ') : '`Apenas Permissao Administrador`'}`,
+    `**Staff:** ${staffRoles.length ? staffRoles.map((r) => `<@&${r}>`).join(', ') : 'Nenhum'}`,
+    `**Admin:** ${adminRoles.length ? adminRoles.map((r) => `<@&${r}>`).join(', ') : 'Apenas Permissao Admin'}`,
   ].join('\n');
 
   const staffSelect = new RoleSelectMenuBuilder()
     .setCustomId('panel_sel_roles:staff')
-    .setPlaceholder('Selecionar Cargos de Staff (marque 1 ou mais)')
+    .setPlaceholder('Selecionar Cargos de Staff')
     .setMinValues(1)
     .setMaxValues(10);
 
   const adminSelect = new RoleSelectMenuBuilder()
     .setCustomId('panel_sel_roles:admin')
-    .setPlaceholder('Selecionar Cargos de Admin (marque 1 ou mais)')
+    .setPlaceholder('Selecionar Cargos de Admin')
     .setMinValues(1)
     .setMaxValues(10);
 
@@ -797,13 +797,11 @@ function buildRolesSelectView() {
     new ButtonBuilder()
       .setCustomId('panel_clear_roles:staff')
       .setLabel('Limpar Staff')
-      .setEmoji(emojis.toComponent(emojis.error))
       .setStyle(ButtonStyle.Danger)
       .setDisabled(staffRoles.length === 0),
     new ButtonBuilder()
       .setCustomId('panel_clear_roles:admin')
       .setLabel('Limpar Admin')
-      .setEmoji(emojis.toComponent(emojis.error))
       .setStyle(ButtonStyle.Danger)
       .setDisabled(adminRoles.length === 0),
     new ButtonBuilder().setCustomId('panel_nav:channels').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
@@ -811,51 +809,48 @@ function buildRolesSelectView() {
 
   return createContainer({
     color: null,
-    title: `${emojis.roles} Cargos de Staff e Admin`,
+    title: `${emojis.roles} Cargos Staff e Admin`,
     sections: [lines],
     actionRows: [
       new ActionRowBuilder().addComponents(staffSelect),
       new ActionRowBuilder().addComponents(adminSelect),
       btnRow,
     ],
-    footer: 'Os cargos selecionados sao salvos na hora no SQLite.',
   });
 }
 
 function buildRulesView() {
   const requireEmail = getSettingBool('require_email', false);
-  const storeName = getSetting('store_name', 'Central de Vendas');
+  const storeName = getSetting('store_name', 'WW SENSI');
   const pixExp = getSettingNumber('pix_expiration_minutes', 15);
   const cartClose = getSettingNumber('cart_close_after_delivery_minutes', 10);
   const minAge = getSettingNumber('min_account_age_days', 7);
   const idleHours = getSettingNumber('ticket_inactivity_hours', 24);
   const graceHours = getSettingNumber('ticket_inactivity_grace_hours', 6);
 
-  const lines = [
-    `${emojis.store} **Nome da Loja:** **${storeName}**`,
-    `${emojis.gatewayRules} **Coleta de E-mail antes do Pix:** \`${requireEmail ? 'ATIVADO' : 'DESATIVADO'}\``,
-    `${emojis.clock} **Expiracao do Pix:** \`${pixExp} minuto(s)\``,
-    `${emojis.clock} **Auto-fechamento do Carrinho pos-entrega:** \`${cartClose} minuto(s)\``,
-    `${emojis.warn} **Alerta Antifraude — Idade minima da conta:** \`${minAge} dia(s)\``,
-    `${emojis.tickets} **Inatividade de Ticket:** Aviso em \`${idleHours}h\` | Fechamento apos \`${graceHours}h\``,
-  ].join('\n');
+  const block = codeBlock([
+    `Loja          : ${storeName}`,
+    `E-mail no Pix : ${requireEmail ? 'ON' : 'OFF'}`,
+    `Expiracao Pix : ${pixExp} min`,
+    `Fecha Carrinho: ${cartClose} min pos-entrega`,
+    `Conta Minima  : ${minAge} dia(s) (antifraude)`,
+    `Ticket Idle   : Aviso ${idleHours}h | Fecha +${graceHours}h`,
+  ]);
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId('panel_rule_toggle_email')
-      .setLabel(`Coleta de E-mail: ${requireEmail ? 'ATIVADO' : 'DESATIVADO'}`)
-      .setEmoji(emojis.toComponent(requireEmail ? emojis.check : emojis.error))
+      .setLabel(`E-mail: ${requireEmail ? 'ON' : 'OFF'}`)
       .setStyle(requireEmail ? ButtonStyle.Success : ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('panel_rule_edit').setLabel('Editar Nome e Tempos').setEmoji(emojis.toComponent(emojis.clock)).setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('panel_rule_edit').setLabel('Editar Tempos').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.gatewayRules} Regras de Negocio e Toggles`,
-    sections: [lines],
+    title: `${emojis.gatewayRules} Regras do Sistema`,
+    sections: [block],
     actionRows: [row],
-    footer: 'Alteracoes entram em vigor imediatamente sem reiniciar o bot.',
   });
 }
 
@@ -881,30 +876,29 @@ function buildStatsView() {
   const transcriptsCnt = fs.existsSync(paths.transcriptsDir) ? fs.readdirSync(paths.transcriptsDir).length : 0;
   const medFilesCnt = fs.existsSync(paths.medDir) ? fs.readdirSync(paths.medDir).length : 0;
 
-  const finLines = [
-    `${emojis.balance} **Hoje:** \`${theme.formatCurrency(revToday.t)}\` (\`${revToday.c}\` venda(s))`,
-    `${emojis.calendar} **Ultimos 7 dias:** \`${theme.formatCurrency(rev7.t)}\` (\`${rev7.c}\` venda(s))`,
-    `${emojis.calendar} **Ultimos 30 dias:** \`${theme.formatCurrency(rev30.t)}\` (\`${rev30.c}\` venda(s))`,
-    `${emojis.ranking} **Total Geral:** \`${theme.formatCurrency(revAll.t)}\` (\`${revAll.c}\` venda(s))`,
-    `${emojis.hammer} **Casos de MED:** \`${medCount}\` | **Nota Media Tickets:** \`${ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(2)}/5 (${ratingStats.cnt})` : 'Sem notas'}\``,
-  ].join('\n');
+  const finBlock = codeBlock([
+    `Hoje    : ${theme.formatCurrency(revToday.t)} (${revToday.c} venda(s))`,
+    `7 dias  : ${theme.formatCurrency(rev7.t)} (${rev7.c} venda(s))`,
+    `30 dias : ${theme.formatCurrency(rev30.t)} (${rev30.c} venda(s))`,
+    `Total   : ${theme.formatCurrency(revAll.t)} (${revAll.c} venda(s))`,
+    `MEDs    : ${medCount} | Nota Media: ${ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(2)}/5` : 'Sem notas'}`,
+  ]);
 
-  const volLines = [
-    `${emojis.audit} **Diretorio Volume:** \`${paths.dataDir}\``,
-    `**SQLite (\`database.sqlite\`):** \`${dbSizeKb} KB\``,
-    `**Backups salvos:** \`${backupsCnt}\` | **Transcripts HTML:** \`${transcriptsCnt}\` | **Arquivos MED:** \`${medFilesCnt}\``,
-    `${emojis.clock} **Uptime do Processo:** \`${Math.floor(process.uptime() / 60)} min\``,
-  ].join('\n');
+  const sysBlock = codeBlock([
+    `Banco       : ${dbSizeKb} KB (${paths.dataDir})`,
+    `Arquivos    : ${backupsCnt} backups | ${transcriptsCnt} transcripts | ${medFilesCnt} MED`,
+    `Uptime      : ${Math.floor(process.uptime() / 60)} min`,
+  ]);
 
   const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel_backup_now').setLabel('Fazer Backup Manual Agora').setEmoji(emojis.toComponent(emojis.audit)).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('panel_backup_now').setLabel('Backup Agora').setEmoji(emojis.toComponent(emojis.audit)).setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('panel_nav:home').setLabel('Voltar').setStyle(ButtonStyle.Secondary)
   );
 
   return createContainer({
     color: null,
-    title: `${emojis.ranking} Estatisticas Financeiras e Saude do Volume /data`,
-    sections: [finLines, volLines],
+    title: `${emojis.ranking} Estatisticas e Sistema`,
+    sections: [finBlock, sysBlock],
     actionRows: [row],
   });
 }
@@ -937,15 +931,42 @@ async function handlePanelInteraction(interaction) {
 
   // ---- GATEWAYS ----
   if (interaction.isStringSelectMenu() && customId === 'panel_gw_active') {
-    gatewayManager.setActiveGateway(interaction.values[0]);
+    const selected = interaction.values[0];
+    gatewayManager.setActiveGateway(selected);
+    if (gatewayManager.getFallbackGatewayName() === selected) {
+      gatewayManager.setFallbackGateway('');
+    }
     await interaction.update(buildV2UpdatePayload(buildGatewaysView()));
     return true;
   }
 
   if (interaction.isStringSelectMenu() && customId === 'panel_gw_fallback') {
     const val = interaction.values[0];
-    gatewayManager.setFallbackGateway(val === 'NONE' ? '' : val);
+    const active = gatewayManager.getActiveGatewayName();
+    gatewayManager.setFallbackGateway(val === 'NONE' || val === active ? '' : val);
     await interaction.update(buildV2UpdatePayload(buildGatewaysView()));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_gw_webhooks') {
+    const webhookBase = env.publicBaseUrl || 'https://SUA-URL-RAILWAY';
+    const webhookText = [
+      'Toque na URL para copiar e cole no painel do gateway:',
+      `**PushinPay:** \`${webhookBase}/webhooks/pushinpay?secret=SEU_WEBHOOK_SECRET\``,
+      `**Mercado Pago:** \`${webhookBase}/webhooks/mercadopago?secret=SEU_WEBHOOK_SECRET\``,
+      `**Efi Bank:** \`${webhookBase}/webhooks/efi?secret=SEU_WEBHOOK_SECRET\``,
+      `**Asaas:** \`${webhookBase}/webhooks/asaas?secret=SEU_WEBHOOK_SECRET\``,
+    ].join('\n');
+
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'neutral',
+        title: `${emojis.link} URLs de Webhook`,
+        message: webhookText,
+        actionRows: backRow('panel_nav:gateways', 'Voltar'),
+        ephemeral: true,
+      })
+    );
     return true;
   }
 
@@ -956,8 +977,8 @@ async function handlePanelInteraction(interaction) {
     await interaction.editReply(
       buildStatusPayload({
         type: res.ok ? 'success' : 'danger',
-        title: `${res.ok ? emojis.check : emojis.error} Teste de Conexao — ${gatewayManager.getGatewayLabel(active)}`,
-        message: res.message,
+        title: `${res.ok ? emojis.check : emojis.error} Teste — ${gatewayManager.getGatewayLabel(active)}`,
+        message: codeBlock(res.message),
         actionRows: backRow('panel_nav:gateways', 'Voltar'),
         ephemeral: true,
       })
@@ -977,7 +998,7 @@ async function handlePanelInteraction(interaction) {
           new TextInputBuilder().setCustomId('token').setLabel('Bearer Token PushinPay').setStyle(TextInputStyle.Short).setRequired(true)
         ),
         new ActionRowBuilder().addComponents(
-          new TextInputBuilder().setCustomId('base_url').setLabel('Base URL (opcional)').setPlaceholder('https://api.pushinpay.com.br/api').setStyle(TextInputStyle.Short).setRequired(false)
+          new TextInputBuilder().setCustomId('base_url').setLabel('Base URL (opcional)').setPlaceholder('[https://api.pushinpay.com.br/api').setStyle(TextInputStyle.Short).setRequired(false](https://api.pushinpay.com.br/api').setStyle(TextInputStyle.Short).setRequired(false))
         )
       );
     } else if (gw === 'mercadopago') {
@@ -1041,7 +1062,7 @@ async function handlePanelInteraction(interaction) {
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Credenciais Salvas`,
-        message: `Credenciais de **${gatewayManager.getGatewayLabel(gw)}** criptografadas e gravadas no banco com sucesso.`,
+        message: codeBlock(`Gateway ${gatewayManager.getGatewayLabel(gw)} atualizado com sucesso.`),
         actionRows: backRow('panel_nav:gateways', 'Voltar'),
         ephemeral: true,
       })
@@ -1051,7 +1072,7 @@ async function handlePanelInteraction(interaction) {
 
   // ---- PRODUTOS, VARIACOES E ESTOQUE ----
   if (interaction.isButton() && customId === 'panel_prod_create') {
-    const modal = new ModalBuilder().setCustomId('panel_modal_prod_create').setTitle('Criar Novo Produto');
+    const modal = new ModalBuilder().setCustomId('panel_modal_prod_create').setTitle('Novo Produto');
     modal.addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('name').setLabel('Nome do Produto').setStyle(TextInputStyle.Short).setRequired(true)
@@ -1118,7 +1139,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'success',
           title: `${emojis.check} Vitrine Sincronizada`,
-          message: `A vitrine do produto \`#${prodId}\` em <#${synced.channelId}> foi atualizada com os precos e estoques atuais.`,
+          message: `Produto #${prodId} atualizado em <#${synced.channelId}>.`,
           actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1127,8 +1148,8 @@ async function handlePanelInteraction(interaction) {
       await interaction.editReply(
         buildStatusPayload({
           type: 'warning',
-          title: `${emojis.warn} Nao Foi Possivel Sincronizar`,
-          message: translateError(err),
+          title: `${emojis.warn} Falha ao Sincronizar`,
+          message: codeBlock(translateError(err)),
           actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1173,7 +1194,7 @@ async function handlePanelInteraction(interaction) {
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Produto Atualizado`,
-        message: 'Alteracoes salvas e vitrine sincronizada automaticamente.',
+        message: codeBlock('Alteracoes salvas e vitrine sincronizada.'),
         actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
         ephemeral: true,
       })
@@ -1212,7 +1233,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'success',
           title: `${emojis.check} Vitrine Publicada`,
-          message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`,
+          message: `Produto #${prodId} enviado em <#${chId}>.`,
           actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1222,7 +1243,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${emojis.error} Erro`,
-          message: translateError(err),
+          message: codeBlock(translateError(err)),
           actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1241,7 +1262,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'success',
           title: `${emojis.check} Vitrine Publicada`,
-          message: `Painel do produto \`#${prodId}\` enviado em <#${chId}>.`,
+          message: `Produto #${prodId} enviado em <#${chId}>.`,
           actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1251,7 +1272,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${emojis.error} Erro`,
-          message: translateError(err),
+          message: codeBlock(translateError(err)),
           actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1262,7 +1283,7 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isButton() && customId.startsWith('panel_var_create:')) {
     const prodId = Number(customId.split(':')[1]);
-    const modal = new ModalBuilder().setCustomId(`panel_modal_var_create:${prodId}`).setTitle('Adicionar Variacao');
+    const modal = new ModalBuilder().setCustomId(`panel_modal_var_create:${prodId}`).setTitle('Nova Variacao');
     modal.addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('name').setLabel('Nome da variacao (ex: Mensal, Permanente)').setStyle(TextInputStyle.Short).setRequired(true)
@@ -1291,7 +1312,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${emojis.error} Preco Invalido`,
-          message: 'Informe um preco minimo de R$ 1,00.',
+          message: codeBlock('Informe um preco minimo de R$ 1,00.'),
           actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1303,7 +1324,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${emojis.error} Tipo Invalido`,
-          message: 'Use exatamente `UNITARIO` ou `FIXO`.',
+          message: codeBlock('Use exatamente UNITARIO ou FIXO.'),
           actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1389,7 +1410,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${emojis.error} Preco Invalido`,
-          message: 'Informe um preco minimo de R$ 1,00.',
+          message: codeBlock('Informe um preco minimo de R$ 1,00.'),
           actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
           ephemeral: true,
         })
@@ -1410,8 +1431,8 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Preco e Dados Atualizados`,
-        message: `**${updated.name}** atualizado para \`${theme.formatCurrency(updated.price_cents)}\` e sincronizado com a vitrine.`,
+        title: `${emojis.check} Variacao Atualizada`,
+        message: codeBlock(`${updated.name} -> ${theme.formatCurrency(updated.price_cents)} (vitrine sincronizada)`),
         actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
         ephemeral: true,
       })
@@ -1446,7 +1467,7 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isButton() && customId.startsWith('panel_stock_add:')) {
     const varId = Number(customId.split(':')[1]);
-    const modal = new ModalBuilder().setCustomId(`panel_modal_stock_add:${varId}`).setTitle('Abastecer Estoque Unitario');
+    const modal = new ModalBuilder().setCustomId(`panel_modal_stock_add:${varId}`).setTitle('Abastecer Estoque');
     modal.addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
@@ -1469,7 +1490,7 @@ async function handlePanelInteraction(interaction) {
       buildStatusPayload({
         type: 'success',
         title: `${emojis.stock} Estoque Abastecido`,
-        message: `\`${added}\` item(ns) adicionado(s). Estoque atual: \`${v?.stock.label || added}\`.`,
+        message: codeBlock(`Adicionados: ${added}\nEstoque atual: ${v?.stock.label || added}`),
         actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
         ephemeral: true,
       })
@@ -1482,11 +1503,11 @@ async function handlePanelInteraction(interaction) {
     const items = salesService.peekAvailableUnitStock(varId, 15);
     const text = items.length
       ? items.map((i, idx) => `${idx + 1}. \`${theme.truncate(i.content, 90)}\``).join('\n')
-      : '`Estoque vazio.`';
+      : codeBlock('Estoque vazio.');
     await interaction.reply(
       buildStatusPayload({
         type: 'neutral',
-        title: `${emojis.preview} Amostra do Estoque (ate 15 itens)`,
+        title: `${emojis.audit} Amostra do Estoque (ate 15)`,
         message: text,
         actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
         ephemeral: true,
@@ -1505,7 +1526,7 @@ async function handlePanelInteraction(interaction) {
       buildStatusPayload({
         type: 'warning',
         title: `${emojis.warn} Estoque Limpo`,
-        message: `\`${removed}\` item(ns) disponivel(is) removido(s).`,
+        message: codeBlock(`${removed} item(ns) removido(s).`),
         actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
         ephemeral: true,
       })
@@ -1517,7 +1538,7 @@ async function handlePanelInteraction(interaction) {
     const varId = Number(customId.split(':')[1]);
     const v = salesService.getVariationById(varId);
     if (!v) return true;
-    const modal = new ModalBuilder().setCustomId(`panel_modal_stock_fixed:${varId}`).setTitle('Configurar Entrega Fixa');
+    const modal = new ModalBuilder().setCustomId(`panel_modal_stock_fixed:${varId}`).setTitle('Entrega Fixa');
     modal.addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
@@ -1553,7 +1574,7 @@ async function handlePanelInteraction(interaction) {
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Entrega Fixa Salva`,
-        message: 'Conteudo fixo e limite de vagas atualizados.',
+        message: codeBlock('Conteudo fixo e vagas atualizados.'),
         actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
         ephemeral: true,
       })
@@ -1563,22 +1584,22 @@ async function handlePanelInteraction(interaction) {
 
   // ---- CUPONS ----
   if (interaction.isButton() && customId === 'panel_coupon_create') {
-    const modal = new ModalBuilder().setCustomId('panel_modal_coupon_create').setTitle('Criar Cupom de Desconto');
+    const modal = new ModalBuilder().setCustomId('panel_modal_coupon_create').setTitle('Novo Cupom');
     modal.addComponents(
       new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId('code').setLabel('Codigo do Cupom (ex: VIP10)').setStyle(TextInputStyle.Short).setRequired(true)
+        new TextInputBuilder().setCustomId('code').setLabel('Codigo (ex: VIP10)').setStyle(TextInputStyle.Short).setRequired(true)
       ),
       new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('type').setLabel('Tipo: PERCENT ou FIXED').setValue('PERCENT').setStyle(TextInputStyle.Short).setRequired(true)
       ),
       new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId('value').setLabel('Valor (% se PERCENT, ou reais ex 5.00 se FIXED)').setStyle(TextInputStyle.Short).setRequired(true)
+        new TextInputBuilder().setCustomId('value').setLabel('Valor (% ou reais ex 5.00)').setStyle(TextInputStyle.Short).setRequired(true)
       ),
       new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId('max_uses').setLabel('Limite total de usos (vazio = ilimitado)').setStyle(TextInputStyle.Short).setRequired(false)
+        new TextInputBuilder().setCustomId('max_uses').setLabel('Limite de usos (vazio = ilimitado)').setStyle(TextInputStyle.Short).setRequired(false)
       ),
       new ActionRowBuilder().addComponents(
-        new TextInputBuilder().setCustomId('product_id').setLabel('ID do produto especifico (vazio = global)').setStyle(TextInputStyle.Short).setRequired(false)
+        new TextInputBuilder().setCustomId('product_id').setLabel('ID do produto (vazio = global)').setStyle(TextInputStyle.Short).setRequired(false)
       )
     );
     await interaction.showModal(modal);
@@ -1593,7 +1614,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${emojis.error} Dados Invalidos`,
-          message: 'Use PERCENT ou FIXED com valor numerico positivo.',
+          message: codeBlock('Use PERCENT ou FIXED com valor positivo.'),
           actionRows: backRow('panel_nav:coupons', 'Voltar'),
           ephemeral: true,
         })
@@ -1614,7 +1635,7 @@ async function handlePanelInteraction(interaction) {
       buildStatusPayload({
         type: 'success',
         title: `${emojis.coupons} Cupom Criado`,
-        message: `Cupom \`${c.code}\` salvo e ativado.`,
+        message: codeBlock(`Cupom ${c.code} ativado com sucesso.`),
         actionRows: backRow('panel_nav:coupons', 'Voltar'),
         ephemeral: true,
       })
@@ -1631,6 +1652,104 @@ async function handlePanelInteraction(interaction) {
   }
 
   // ---- TICKETS ----
+  if (interaction.isButton() && customId === 'panel_tkt_edit_embed') {
+    const modal = new ModalBuilder().setCustomId('panel_modal_tkt_edit_embed').setTitle('Editar Embed do Ticket');
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('title')
+          .setLabel('Titulo do Painel de Tickets')
+          .setValue(getSetting('ticket_panel_title', 'Central de Atendimento'))
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('description')
+          .setLabel('Descricao do Painel')
+          .setValue(getSetting('ticket_panel_description', 'Selecione uma categoria abaixo para abrir um atendimento privado com nossa equipe.'))
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('banner_url')
+          .setLabel('URL do Banner (opcional)')
+          .setValue(getSetting('ticket_panel_banner_url', ''))
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('footer')
+          .setLabel('Rodape (opcional)')
+          .setValue(getSetting('ticket_panel_footer', 'WW SENSI | Atendimento Privado'))
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+      )
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_modal_tkt_edit_embed') {
+    setSetting('ticket_panel_title', interaction.fields.getTextInputValue('title').trim());
+    setSetting('ticket_panel_description', interaction.fields.getTextInputValue('description').trim());
+    setSetting('ticket_panel_banner_url', interaction.fields.getTextInputValue('banner_url').trim());
+    setSetting('ticket_panel_footer', interaction.fields.getTextInputValue('footer').trim());
+
+    let synced = false;
+    if (typeof ticketService.refreshTicketPanel === 'function') {
+      const res = await ticketService.refreshTicketPanel(interaction.client).catch(() => null);
+      synced = Boolean(res);
+    }
+
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: `${emojis.check} Embed de Tickets Salva`,
+        message: codeBlock(
+          synced
+            ? 'Configuracao salva e painel publicado sincronizado.'
+            : 'Configuracao salva. Clique em Publicar ou Sincronizar para atualizar no canal.'
+        ),
+        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        ephemeral: true,
+      })
+    );
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_sync') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      if (typeof ticketService.refreshTicketPanel !== 'function') {
+        throw new Error('Atualize o arquivo ticketService.js para habilitar a sincronizacao automatica da embed.');
+      }
+      const synced = await ticketService.refreshTicketPanel(interaction.client, { strict: true });
+      await interaction.editReply(
+        buildStatusPayload({
+          type: 'success',
+          title: `${emojis.check} Painel Sincronizado`,
+          message: `Embed de tickets atualizada em <#${synced.channelId}>.`,
+          actionRows: backRow('panel_nav:tickets', 'Voltar'),
+          ephemeral: true,
+        })
+      );
+    } catch (err) {
+      await interaction.editReply(
+        buildStatusPayload({
+          type: 'warning',
+          title: `${emojis.warn} Falha ao Sincronizar`,
+          message: codeBlock(translateError(err)),
+          actionRows: backRow('panel_nav:tickets', 'Voltar'),
+          ephemeral: true,
+        })
+      );
+    }
+    return true;
+  }
+
   if (interaction.isButton() && customId === 'panel_tkt_publish') {
     await interaction.update(buildV2UpdatePayload(buildTicketPublishSelectView(interaction.channelId)));
     return true;
@@ -1643,8 +1762,8 @@ async function handlePanelInteraction(interaction) {
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.tickets} Painel de Tickets Publicado`,
-        message: `Enviado em <#${chId}>.`,
+        title: `${emojis.tickets} Painel Publicado`,
+        message: `Painel de tickets enviado em <#${chId}>.`,
         actionRows: backRow('panel_nav:tickets', 'Voltar'),
         ephemeral: true,
       })
@@ -1659,8 +1778,8 @@ async function handlePanelInteraction(interaction) {
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.tickets} Painel de Tickets Publicado`,
-        message: `Enviado em <#${chId}>.`,
+        title: `${emojis.tickets} Painel Publicado`,
+        message: `Painel de tickets enviado em <#${chId}>.`,
         actionRows: backRow('panel_nav:tickets', 'Voltar'),
         ephemeral: true,
       })
@@ -1669,7 +1788,7 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_add_cat') {
-    const modal = new ModalBuilder().setCustomId('panel_modal_tkt_add_cat').setTitle('Adicionar Categoria de Ticket');
+    const modal = new ModalBuilder().setCustomId('panel_modal_tkt_add_cat').setTitle('Nova Categoria de Ticket');
     modal.addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('key').setLabel('Chave unica sem espacos (ex: reembolso)').setStyle(TextInputStyle.Short).setRequired(true)
@@ -1695,11 +1814,14 @@ async function handlePanelInteraction(interaction) {
       description: interaction.fields.getTextInputValue('description').trim(),
     });
     setSetting('ticket_categories', filtered);
+    if (typeof ticketService.refreshTicketPanel === 'function') {
+      await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
+    }
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Categoria Adicionada`,
-        message: `Categoria \`${key}\` salva. Republique o painel para atualizar o menu.`,
+        title: `${emojis.check} Categoria Salva`,
+        message: codeBlock(`Categoria "${key}" adicionada.`),
         actionRows: backRow('panel_nav:tickets', 'Voltar'),
         ephemeral: true,
       })
@@ -1708,7 +1830,7 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_del_cat') {
-    const modal = new ModalBuilder().setCustomId('panel_modal_tkt_del_cat').setTitle('Remover Categoria de Ticket');
+    const modal = new ModalBuilder().setCustomId('panel_modal_tkt_del_cat').setTitle('Remover Categoria');
     modal.addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('key').setLabel('Chave (key) da categoria a remover').setStyle(TextInputStyle.Short).setRequired(true)
@@ -1722,11 +1844,14 @@ async function handlePanelInteraction(interaction) {
     const key = interaction.fields.getTextInputValue('key').trim().toLowerCase();
     const cats = ticketService.getTicketCategories().filter((c) => c.key !== key);
     setSetting('ticket_categories', cats);
+    if (typeof ticketService.refreshTicketPanel === 'function') {
+      await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
+    }
     await interaction.reply(
       buildStatusPayload({
         type: 'warning',
         title: `${emojis.warn} Categoria Removida`,
-        message: `Categoria \`${key}\` removida.`,
+        message: codeBlock(`Categoria "${key}" removida.`),
         actionRows: backRow('panel_nav:tickets', 'Voltar'),
         ephemeral: true,
       })
@@ -1762,7 +1887,7 @@ async function handlePanelInteraction(interaction) {
       await interaction.followUp(
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Canais e Categorias Criados`,
+          title: `${emojis.check} Canais Criados`,
           message: summary.join('\n'),
           actionRows: backRow('panel_nav:channels', 'Voltar'),
           ephemeral: true,
@@ -1773,7 +1898,7 @@ async function handlePanelInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${emojis.error} Erro ao Criar Canais`,
-          message: translateError(err),
+          message: codeBlock(translateError(err)),
           actionRows: backRow('panel_nav:channels', 'Voltar'),
           ephemeral: true,
         })
@@ -1815,7 +1940,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId === 'panel_rule_edit') {
     const modal = new ModalBuilder().setCustomId('panel_modal_rule_edit').setTitle('Editar Nome e Tempos');
     modal.addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('store_name').setLabel('Nome da Loja').setValue(getSetting('store_name', 'Central de Vendas')).setStyle(TextInputStyle.Short).setRequired(true)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('store_name').setLabel('Nome da Loja').setValue(getSetting('store_name', 'WW SENSI')).setStyle(TextInputStyle.Short).setRequired(true)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('pix_expiration_minutes').setLabel('Expiracao Pix (minutos)').setValue(String(getSettingNumber('pix_expiration_minutes', 15))).setStyle(TextInputStyle.Short).setRequired(true)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('cart_close_after_delivery_minutes').setLabel('Fechar carrinho pos-entrega (minutos)').setValue(String(getSettingNumber('cart_close_after_delivery_minutes', 10))).setStyle(TextInputStyle.Short).setRequired(true)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('min_account_age_days').setLabel('Idade minima conta alerta antifraude (dias)').setValue(String(getSettingNumber('min_account_age_days', 7))).setStyle(TextInputStyle.Short).setRequired(true)),
@@ -1834,8 +1959,8 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Regras Atualizadas`,
-        message: 'Configuracoes de negocio salvas com sucesso.',
+        title: `${emojis.check} Regras Salvas`,
+        message: codeBlock('Configuracoes atualizadas.'),
         actionRows: backRow('panel_nav:rules', 'Voltar'),
         ephemeral: true,
       })
@@ -1851,7 +1976,7 @@ async function handlePanelInteraction(interaction) {
       buildStatusPayload({
         type: 'success',
         title: `${emojis.audit} Backup Concluido`,
-        message: `Snapshot consistente do SQLite salvo no volume:\n\`${path.basename(file)}\``,
+        message: codeBlock(`Arquivo: ${path.basename(file)}`),
         actionRows: backRow('panel_nav:stats', 'Voltar'),
         ephemeral: true,
       })
