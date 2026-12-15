@@ -9,6 +9,7 @@ const {
   MessageFlags,
 } = require('discord.js');
 const theme = require('./theme');
+const emojis = require('./emojis');
 
 function createContainer({
   color = null,
@@ -141,6 +142,21 @@ function buildV2UpdatePayload(containers, { files = [] } = {}) {
   return payload;
 }
 
+function buildLoadingContainer(text = 'Carregando...') {
+  return createContainer({
+    color: null,
+    sections: [`${emojis.loading} **${text}**`],
+  });
+}
+
+function buildLoadingPayload(text = 'Carregando...', { ephemeral = true } = {}) {
+  return buildV2Payload(buildLoadingContainer(text), { ephemeral });
+}
+
+function buildLoadingUpdatePayload(text = 'Carregando...') {
+  return buildV2UpdatePayload(buildLoadingContainer(text));
+}
+
 function buildStatusPayload({
   type = 'neutral',
   title,
@@ -178,5 +194,7 @@ module.exports = {
   withOutsideRows,
   buildV2Payload,
   buildV2UpdatePayload,
+  buildLoadingPayload,
+  buildLoadingUpdatePayload,
   buildStatusPayload,
 };
