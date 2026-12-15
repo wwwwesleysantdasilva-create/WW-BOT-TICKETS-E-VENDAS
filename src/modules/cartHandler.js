@@ -1,4 +1,10 @@
 const {
+  ContainerBuilder,
+  TextDisplayBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -13,9 +19,10 @@ const {
   MessageFlags,
 } = require('discord.js');
 const QRCode = require('qrcode');
-const { getDb, getSetting, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
+const { getDb, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
+const { COMPANY_NAME } = require('../ui/brandAssets');
 const { createContainer, buildV2Payload, buildV2UpdatePayload, buildStatusPayload } = require('../ui/containerHelper');
 const { translateError } = require('../utils/errorTranslator');
 const salesService = require('./salesService');
@@ -35,60 +42,125 @@ function formatInlineCode(raw) {
   return clean ? `\`${clean}\`` : '`Codigo indisponivel`';
 }
 
+function formatShortStock(v) {
+  if (!v || !v.stock) return '0';
+  if (v.stock_type === 'UNITARIO') return String(v.stock.available);
+  if (v.max_sales && v.max_sales > 0) return `${v.stock.available}/${v.max_sales}`;
+  return 'Ilimitado';
+}
+
 // -------------------- PAINEL PUBLICO DE PRODUTO --------------------
 
 function buildProductPanelContainer(product) {
-  const storeName = getSetting('store_name', 'Central de Vendas');
-  const varsLines = product.variations.length
-    ? product.variations
-        .map(
-          (v) =>
-            `${emojis.arrow} **${v.name}** ${emojis.price} \`${theme.formatCurrency(v.price_cents)}\` ${emojis.stock} \`${v.stock.label}\`${v.description ? `\n  -# ${v.description}` : ''}`
-        )
-        .join('\n')
-    : `${emojis.warn} \`Nenhuma variacao disponivel no momento.\``;
+  const container = new ContainerBuilder();
 
-  const actionRows = [];
-  if (product.variations.length === 1) {
-    const v = product.variations[0];
-    actionRows.push(
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId(`buy_open:${product.id}:${v.id}`)
-          .setLabel(theme.truncate(`Comprar ${v.name} — ${theme.formatCurrency(v.price_cents)}`, 80))
-          .setEmoji(emojis.toComponent(emojis.cart))
-          .setStyle(ButtonStyle.Success)
-          .setDisabled(v.stock.available <= 0)
+  // 1. Banner no topo (editavel)
+  if (product.banner_url && /^https?:\/\//i.test(product.banner_url.trim())) {
+    container.addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(
+        new MediaGalleryItemBuilder().setURL(product.banner_url.trim())
       )
     );
+  }
+
+  // 2. Selo Entrega Automatica (ON/OFF) + Descricao editavel
+  const autoDeliveryOn =
+    product.auto_delivery === undefined || product.auto_delivery === null
+      ? true
+      : Boolean(product.auto_delivery);
+
+  const descContent = autoDeliveryOn
+    ? `${emojis.deliveryStatusGrid}\n\n${product.description}`
+    : product.description;
+
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(theme.truncate(descContent, 3500))
+  );
+
+  // 3. Divisor
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+  );
+
+  // 4. Valor, Estoque e Botoes (Comprar cinza + Preview azul)
+  const hidePreview = String(product.preview_url || '').trim().toUpperCase() === 'OFF';
+  const actionRows = [];
+  let priceStockContent = '';
+
+  if (product.variations.length === 1) {
+    const v = product.variations[0];
+    priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${emojis.delivered}  Restam** \`${formatShortStock(v)}\`\n-# Clique em Comprar`;
+
+    const rowButtons = [
+      new ButtonBuilder()
+        .setCustomId(`buy_open:${product.id}:${v.id}`)
+        .setLabel('Comprar')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(v.stock.available <= 0),
+    ];
+
+    if (!hidePreview) {
+      rowButtons.push(
+        new ButtonBuilder()
+          .setCustomId(`buy_preview:${product.id}`)
+          .setLabel('Preview')
+          .setStyle(ButtonStyle.Primary)
+      );
+    }
+
+    actionRows.push(new ActionRowBuilder().addComponents(rowButtons));
   } else if (product.variations.length > 1) {
+    const lines = product.variations.map(
+      (v) =>
+        `**${v.name}** — **${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${emojis.delivered} Restam** \`${formatShortStock(v)}\``
+    );
+    priceStockContent = `${lines.join('\n')}\n-# Selecione uma opcao abaixo para comprar`;
+
     const select = new StringSelectMenuBuilder()
       .setCustomId(`buy_select:${product.id}`)
-      .setPlaceholder('Selecione a opcao desejada para abrir o carrinho')
+      .setPlaceholder('Selecione a opcao desejada para comprar')
       .addOptions(
         product.variations.slice(0, 25).map((v) =>
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
-            .setDescription(theme.truncate(`Estoque: ${v.stock.label}`, 95))
-            .setEmoji(emojis.toComponent(emojis.order))
+            .setDescription(theme.truncate(`Restam: ${formatShortStock(v)}`, 95))
             .setValue(String(v.id))
         )
       );
     actionRows.push(new ActionRowBuilder().addComponents(select));
+
+    if (!hidePreview) {
+      actionRows.push(
+        new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`buy_preview:${product.id}`)
+            .setLabel('Preview')
+            .setStyle(ButtonStyle.Primary)
+        )
+      );
+    }
+  } else {
+    priceStockContent = `**${emojis.price} Valor** \`Em breve\` | **${emojis.delivered}  Restam** \`0\`\n-# Em breve disponivel`;
   }
 
-  return createContainer({
-    color: null,
-    title: `${emojis.products} ${product.name}`,
-    sections: [
-      product.description,
-      `${emojis.order} **Opcoes Disponiveis:**\n${varsLines}`,
-      `${emojis.delivered} **Status de Entrega:**\n${emojis.deliveryStatusGrid}`,
-    ],
-    imageUrl: product.banner_url || null,
-    actionRows,
-    footer: `${emojis.pix} ${storeName} | Entrega Automatica`,
-  });
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(theme.truncate(priceStockContent, 1800))
+  );
+
+  for (const row of actionRows) {
+    container.addActionRowComponents(row);
+  }
+
+  // 5. Divisor final + Termos
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+  );
+
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(`-# Leia Nossos **Termos** - ${COMPANY_NAME}`)
+  );
+
+  return container;
 }
 
 async function publishProductPanel(client, productId, channelId) {
@@ -525,6 +597,51 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
 
 async function handleCartInteraction(interaction) {
   const customId = interaction.customId || '';
+
+  if (interaction.isButton() && customId.startsWith('buy_preview:')) {
+    const productId = Number(customId.split(':')[1]);
+    const product = salesService.getProductWithVariations(productId);
+    if (!product) {
+      await interaction.reply(
+        buildStatusPayload({ type: 'danger', title: `${emojis.error} Produto Nao Encontrado`, message: 'Este produto nao esta mais disponivel.', ephemeral: true })
+      );
+      return true;
+    }
+
+    const preview = String(product.preview_url || '').trim();
+    if (!preview || preview.toUpperCase() === 'OFF') {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'neutral',
+          title: `${emojis.preview} Preview — ${product.name}`,
+          message: 'Nenhuma preview cadastrada para este produto ainda.',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    const isImage = /^https?:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$/i.test(preview);
+    const isLink = /^https?:\/\/\S+$/i.test(preview);
+
+    const previewContainer = createContainer({
+      color: null,
+      title: `${emojis.preview} Preview — ${product.name}`,
+      sections: isImage ? ['Confira a previa do produto abaixo:'] : [preview],
+      imageUrl: isImage ? preview : null,
+      actionRows: isLink
+        ? [
+            new ActionRowBuilder().addComponents(
+              new ButtonBuilder().setLabel('Abrir Preview').setStyle(ButtonStyle.Link).setURL(preview)
+            ),
+          ]
+        : [],
+      footer: COMPANY_NAME,
+    });
+
+    await interaction.reply(buildV2Payload(previewContainer, { ephemeral: true }));
+    return true;
+  }
 
   if (interaction.isButton() && customId.startsWith('buy_open:')) {
     const [, productId, variationId] = customId.split(':');
