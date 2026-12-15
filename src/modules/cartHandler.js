@@ -15,6 +15,7 @@ const {
 const QRCode = require('qrcode');
 const { getDb, getSetting, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
 const theme = require('../ui/theme');
+const emojis = require('../ui/emojis');
 const { createContainer, buildV2Payload, buildV2UpdatePayload, buildStatusPayload } = require('../ui/containerHelper');
 const { translateError } = require('../utils/errorTranslator');
 const salesService = require('./salesService');
@@ -42,10 +43,10 @@ function buildProductPanelContainer(product) {
     ? product.variations
         .map(
           (v) =>
-            `- **${v.name}** — \`${theme.formatCurrency(v.price_cents)}\` | Estoque: \`${v.stock.label}\`${v.description ? `\n  -# ${v.description}` : ''}`
+            `${emojis.arrow} **${v.name}** ${emojis.price} \`${theme.formatCurrency(v.price_cents)}\` ${emojis.stock} \`${v.stock.label}\`${v.description ? `\n  -# ${v.description}` : ''}`
         )
         .join('\n')
-    : '`Nenhuma variacao disponivel no momento.`';
+    : `${emojis.warn} \`Nenhuma variacao disponivel no momento.\``;
 
   const actionRows = [];
   if (product.variations.length === 1) {
@@ -55,6 +56,7 @@ function buildProductPanelContainer(product) {
         new ButtonBuilder()
           .setCustomId(`buy_open:${product.id}:${v.id}`)
           .setLabel(`Comprar ${v.name} — ${theme.formatCurrency(v.price_cents)}`)
+          .setEmoji(emojis.cart)
           .setStyle(ButtonStyle.Success)
           .setDisabled(v.stock.available <= 0)
       )
@@ -68,6 +70,7 @@ function buildProductPanelContainer(product) {
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
             .setDescription(theme.truncate(`Estoque: ${v.stock.label}`, 95))
+            .setEmoji(emojis.order)
             .setValue(String(v.id))
         )
       );
@@ -76,11 +79,15 @@ function buildProductPanelContainer(product) {
 
   return createContainer({
     color: null,
-    title: product.name,
-    sections: [product.description, `**Opcoes Disponiveis:**\n${varsLines}`],
+    title: `${emojis.products} ${product.name}`,
+    sections: [
+      product.description,
+      `${emojis.order} **Opcoes Disponiveis:**\n${varsLines}`,
+      `${emojis.delivered} **Status de Entrega:**\n${emojis.deliveryStatusGrid}`,
+    ],
     imageUrl: product.banner_url || null,
     actionRows,
-    footer: `${storeName} | Entrega Automatica via Pix`,
+    footer: `${emojis.pix} ${storeName} | Entrega Automatica`,
   });
 }
 
@@ -138,19 +145,19 @@ function buildCartContainer(order) {
   const requireEmail = getSettingBool('require_email', false);
 
   const infoLines = [
-    `**Pedido:** \`${order.order_id}\``,
-    `**Comprador:** <@${order.discord_id}>`,
-    `**Produto:** **${product?.name || order.product_name}**`,
-    `**Variacao:** \`${variation?.name || order.variation_name}\` (${variation?.stock_type || 'UNITARIO'})`,
-    `**Quantidade:** \`${order.quantity}\` | **Estoque Disponivel:** \`${variation?.stock.label || 'N/A'}\``,
-    `**Subtotal:** \`${theme.formatCurrency(order.amount_gross_cents)}\``,
+    `${emojis.order} **Pedido:** \`${order.order_id}\``,
+    `${emojis.arrow} **Comprador:** <@${order.discord_id}>`,
+    `${emojis.products} **Produto:** **${product?.name || order.product_name}**`,
+    `${emojis.arrow} **Variacao:** \`${variation?.name || order.variation_name}\` (${variation?.stock_type || 'UNITARIO'})`,
+    `${emojis.stock} **Quantidade:** \`${order.quantity}\` | **Estoque Disponivel:** \`${variation?.stock.label || 'N/A'}\``,
+    `${emojis.price} **Subtotal:** \`${theme.formatCurrency(order.amount_gross_cents)}\``,
   ];
 
   if (order.coupon_code) {
-    infoLines.push(`**Cupom Aplicado:** \`${order.coupon_code}\` (-\`${theme.formatCurrency(order.amount_discount_cents)}\`)`);
+    infoLines.push(`${emojis.coupons} **Cupom Aplicado:** \`${order.coupon_code}\` (-\`${theme.formatCurrency(order.amount_discount_cents)}\`)`);
   }
 
-  infoLines.push(`**Total a Pagar:** \`${theme.formatCurrency(order.amount_net_cents)}\``);
+  infoLines.push(`${emojis.balance} **Total a Pagar:** \`${theme.formatCurrency(order.amount_net_cents)}\``);
 
   if (requireEmail) {
     infoLines.push(`**E-mail:** ${order.customer_email ? `\`${order.customer_email}\`` : '`Sera solicitado ao gerar o Pix`'}`);
@@ -167,6 +174,7 @@ function buildCartContainer(order) {
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
             .setDescription(theme.truncate(`Estoque: ${v.stock.label}`, 95))
+            .setEmoji(emojis.order)
             .setValue(String(v.id))
             .setDefault(v.id === order.variation_id)
         )
@@ -178,10 +186,12 @@ function buildCartContainer(order) {
     new ButtonBuilder()
       .setCustomId(`cart_pay:${order.order_id}`)
       .setLabel('Gerar Pix e Pagar')
+      .setEmoji(emojis.pix)
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId(`cart_coupon:${order.order_id}`)
       .setLabel(order.coupon_code ? 'Trocar Cupom' : 'Aplicar Cupom')
+      .setEmoji(emojis.coupons)
       .setStyle(ButtonStyle.Primary),
   ];
 
@@ -190,6 +200,7 @@ function buildCartContainer(order) {
       new ButtonBuilder()
         .setCustomId(`cart_qty:${order.order_id}`)
         .setLabel('Alterar Qtd')
+        .setEmoji(emojis.order)
         .setStyle(ButtonStyle.Secondary)
     );
   }
@@ -198,6 +209,7 @@ function buildCartContainer(order) {
     new ButtonBuilder()
       .setCustomId(`cart_cancel:${order.order_id}`)
       .setLabel('Cancelar Carrinho')
+      .setEmoji(emojis.error)
       .setStyle(ButtonStyle.Danger)
   );
 
@@ -205,7 +217,7 @@ function buildCartContainer(order) {
 
   return createContainer({
     color: null,
-    title: 'Carrinho de Compra',
+    title: `${emojis.cart} Carrinho de Compra`,
     sections: [infoLines.join('\n')],
     actionRows,
     footer: 'Revise os dados e clique em Gerar Pix e Pagar para concluir.',
@@ -223,15 +235,15 @@ async function buildPixPaymentPayload(order) {
   const attachment = new AttachmentBuilder(qrBuffer, { name: fileName });
 
   const infoLines = [
-    `**Pedido:** \`${order.order_id}\``,
-    `**Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
-    `**Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
-    `**Expira em:** \`${theme.formatDateBR(order.expires_at)}\``,
-    `**Status:** \`AGUARDANDO PAGAMENTO\``,
+    `${emojis.order} **Pedido:** \`${order.order_id}\``,
+    `${emojis.products} **Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
+    `${emojis.price} **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
+    `${emojis.clock} **Expira em:** \`${theme.formatDateBR(order.expires_at)}\``,
+    `${emojis.pix} **Status:** \`AGUARDANDO PAGAMENTO\``,
   ];
 
   const copyPasteSection = [
-    '**Pix Copia e Cola (toque no codigo para copiar):**',
+    `${emojis.pix} **Pix Copia e Cola (toque no codigo para copiar):**`,
     formatInlineCode(order.pix_copy_paste),
     'Apos o pagamento, a confirmacao e a entrega acontecem automaticamente em poucos segundos.',
   ].join('\n');
@@ -240,16 +252,18 @@ async function buildPixPaymentPayload(order) {
     new ButtonBuilder()
       .setCustomId(`cart_copy_pix:${order.order_id}`)
       .setLabel('Copiar Codigo Pix')
+      .setEmoji(emojis.pix)
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`cart_cancel:${order.order_id}`)
       .setLabel('Cancelar Pedido')
+      .setEmoji(emojis.error)
       .setStyle(ButtonStyle.Danger)
   );
 
   const container = createContainer({
     color: null,
-    title: 'Pagamento Pix Gerado',
+    title: `${emojis.pix} Pagamento Pix Gerado`,
     sections: [infoLines.join('\n'), copyPasteSection],
     imageUrl: `attachment://${fileName}`,
     actionRows: [row],
@@ -282,7 +296,7 @@ async function openCartChannel(interaction, productId, variationId) {
     return interaction.editReply(
       buildStatusPayload({
         type: 'danger',
-        title: 'Compra Nao Autorizada',
+        title: `${emojis.error} Compra Nao Autorizada`,
         message: 'Sua conta nao esta autorizada a realizar compras neste servidor. Caso acredite ser um engano, abra um ticket.',
         ephemeral: true,
       })
@@ -296,7 +310,7 @@ async function openCartChannel(interaction, productId, variationId) {
       return interaction.editReply(
         buildStatusPayload({
           type: 'warning',
-          title: 'Carrinho Ja Aberto',
+          title: `${emojis.warn} Carrinho Ja Aberto`,
           message: `Voce ja possui um carrinho aberto para este produto: <#${ch.id}> (\`${existing.order_id}\`).`,
           ephemeral: true,
         })
@@ -310,7 +324,7 @@ async function openCartChannel(interaction, productId, variationId) {
     return interaction.editReply(
       buildStatusPayload({
         type: 'warning',
-        title: 'Sem Estoque',
+        title: `${emojis.warn} Sem Estoque`,
         message: 'Esta opcao esta sem estoque no momento. Tente novamente em breve.',
         ephemeral: true,
       })
@@ -326,7 +340,7 @@ async function openCartChannel(interaction, productId, variationId) {
     return interaction.editReply(
       buildStatusPayload({
         type: 'danger',
-        title: 'Canal Invalido',
+        title: `${emojis.error} Canal Invalido`,
         message: 'Nao foi possivel identificar o canal da vitrine para abrir o carrinho.',
         ephemeral: true,
       })
@@ -339,7 +353,7 @@ async function openCartChannel(interaction, productId, variationId) {
     return interaction.editReply(
       buildStatusPayload({
         type: 'danger',
-        title: 'Permissao Insuficiente',
+        title: `${emojis.error} Permissao Insuficiente`,
         message: 'O bot precisa das permissoes **Criar Topicos Privados** e **Enviar Mensagens em Topicos** neste canal.',
         ephemeral: true,
       })
@@ -402,7 +416,7 @@ async function openCartChannel(interaction, productId, variationId) {
   return interaction.editReply(
     buildStatusPayload({
       type: 'neutral',
-      title: 'Carrinho Criado',
+      title: `${emojis.cart} Carrinho Criado`,
       message: `Seu carrinho privado foi aberto em <#${thread.id}>.\n**Pedido:** \`${order.order_id}\``,
       ephemeral: true,
     })
@@ -492,7 +506,7 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
     await interaction.editReply(
       buildStatusPayload({
         type: 'neutral',
-        title: 'Pix Gerado',
+        title: `${emojis.pix} Pix Gerado`,
         message: 'QR Code e codigo Copia e Cola atualizados no carrinho acima.',
         ephemeral: true,
       })
@@ -501,7 +515,7 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
     await interaction.editReply(
       buildStatusPayload({
         type: 'danger',
-        title: 'Erro ao Gerar Pix',
+        title: `${emojis.error} Erro ao Gerar Pix`,
         message: `Nao foi possivel gerar a cobranca Pix: \`${translateError(err)}\``,
         ephemeral: true,
       })
@@ -531,7 +545,7 @@ async function handleCartInteraction(interaction) {
       await interaction.update(buildV2UpdatePayload(buildCartContainer(updated)));
     } catch (err) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: 'Erro', message: translateError(err), ephemeral: true })
+        buildStatusPayload({ type: 'danger', title: `${emojis.error} Erro`, message: translateError(err), ephemeral: true })
       );
     }
     return true;
@@ -543,7 +557,7 @@ async function handleCartInteraction(interaction) {
 
     if (!order) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: 'Pedido Nao Encontrado', message: 'Este carrinho ja foi encerrado.', ephemeral: true })
+        buildStatusPayload({ type: 'danger', title: `${emojis.error} Pedido Nao Encontrado`, message: 'Este carrinho ja foi encerrado.', ephemeral: true })
       );
       return true;
     }
@@ -611,7 +625,7 @@ async function handleCartInteraction(interaction) {
       await interaction.reply(
         buildStatusPayload({
           type: 'neutral',
-          title: 'Pix Copia e Cola',
+          title: `${emojis.pix} Pix Copia e Cola`,
           message: formatInlineCode(order.pix_copy_paste),
           footer: 'Toque no codigo acima para copiar.',
           ephemeral: true,
@@ -625,7 +639,7 @@ async function handleCartInteraction(interaction) {
         await interaction.reply(
           buildStatusPayload({
             type: 'warning',
-            title: 'Pedido ja Pago',
+            title: `${emojis.warn} Pedido ja Pago`,
             message: 'Este pedido ja foi pago e nao pode ser cancelado.',
             ephemeral: true,
           })
@@ -636,7 +650,7 @@ async function handleCartInteraction(interaction) {
       await interaction.reply(
         buildStatusPayload({
           type: 'neutral',
-          title: 'Carrinho Cancelado',
+          title: `${emojis.cart} Carrinho Cancelado`,
           message: 'Salvando registro e encerrando este topico em 3 segundos...',
           ephemeral: true,
         })
@@ -651,7 +665,7 @@ async function handleCartInteraction(interaction) {
       await interaction.reply(
         buildStatusPayload({
           type: 'success',
-          title: 'Encerrando Carrinho',
+          title: `${emojis.delivered} Encerrando Carrinho`,
           message: 'Salvando transcript de entrega e fechando o topico...',
           ephemeral: true,
         })
@@ -670,7 +684,7 @@ async function handleCartInteraction(interaction) {
       const qty = Number(interaction.fields.getTextInputValue('qty'));
       if (!Number.isInteger(qty) || qty < 1 || qty > 25) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: 'Quantidade Invalida', message: 'Informe um numero inteiro entre 1 e 25.', ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${emojis.error} Quantidade Invalida`, message: 'Informe um numero inteiro entre 1 e 25.', ephemeral: true })
         );
         return true;
       }
@@ -681,11 +695,11 @@ async function handleCartInteraction(interaction) {
           : null;
         if (msg) await msg.edit(buildV2Payload(buildCartContainer(updated)));
         await interaction.reply(
-          buildStatusPayload({ type: 'success', title: 'Quantidade Atualizada', message: `Nova quantidade: \`${qty}\`.`, ephemeral: true })
+          buildStatusPayload({ type: 'success', title: `${emojis.check} Quantidade Atualizada`, message: `Nova quantidade: \`${qty}\`.`, ephemeral: true })
         );
       } catch (err) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: 'Erro', message: translateError(err), ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${emojis.error} Erro`, message: translateError(err), ephemeral: true })
         );
       }
       return true;
@@ -702,7 +716,7 @@ async function handleCartInteraction(interaction) {
         await interaction.reply(
           buildStatusPayload({
             type: 'success',
-            title: code ? 'Cupom Aplicado' : 'Cupom Removido',
+            title: code ? `${emojis.coupons} Cupom Aplicado` : `${emojis.coupons} Cupom Removido`,
             message: code
               ? `Cupom \`${updated.coupon_code}\` aplicado! Desconto: \`${theme.formatCurrency(updated.amount_discount_cents)}\`.`
               : 'Cupom removido do carrinho.',
@@ -711,7 +725,7 @@ async function handleCartInteraction(interaction) {
         );
       } catch (err) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: 'Cupom Invalido', message: translateError(err), ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${emojis.error} Cupom Invalido`, message: translateError(err), ephemeral: true })
         );
       }
       return true;
@@ -721,7 +735,7 @@ async function handleCartInteraction(interaction) {
       const email = interaction.fields.getTextInputValue('email').trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: 'E-mail Invalido', message: 'Digite um endereco de e-mail valido.', ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${emojis.error} E-mail Invalido`, message: 'Digite um endereco de e-mail valido.', ephemeral: true })
         );
         return true;
       }
