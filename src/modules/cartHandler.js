@@ -55,8 +55,8 @@ function buildProductPanelContainer(product) {
       new ActionRowBuilder().addComponents(
         new ButtonBuilder()
           .setCustomId(`buy_open:${product.id}:${v.id}`)
-          .setLabel(`Comprar ${v.name} — ${theme.formatCurrency(v.price_cents)}`)
-          .setEmoji(emojis.cart)
+          .setLabel(theme.truncate(`Comprar ${v.name} — ${theme.formatCurrency(v.price_cents)}`, 80))
+          .setEmoji(emojis.toComponent(emojis.cart))
           .setStyle(ButtonStyle.Success)
           .setDisabled(v.stock.available <= 0)
       )
@@ -70,7 +70,7 @@ function buildProductPanelContainer(product) {
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
             .setDescription(theme.truncate(`Estoque: ${v.stock.label}`, 95))
-            .setEmoji(emojis.order)
+            .setEmoji(emojis.toComponent(emojis.order))
             .setValue(String(v.id))
         )
       );
@@ -174,7 +174,7 @@ function buildCartContainer(order) {
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
             .setDescription(theme.truncate(`Estoque: ${v.stock.label}`, 95))
-            .setEmoji(emojis.order)
+            .setEmoji(emojis.toComponent(emojis.order))
             .setValue(String(v.id))
             .setDefault(v.id === order.variation_id)
         )
@@ -186,12 +186,12 @@ function buildCartContainer(order) {
     new ButtonBuilder()
       .setCustomId(`cart_pay:${order.order_id}`)
       .setLabel('Gerar Pix e Pagar')
-      .setEmoji(emojis.pix)
+      .setEmoji(emojis.toComponent(emojis.pix))
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId(`cart_coupon:${order.order_id}`)
       .setLabel(order.coupon_code ? 'Trocar Cupom' : 'Aplicar Cupom')
-      .setEmoji(emojis.coupons)
+      .setEmoji(emojis.toComponent(emojis.coupons))
       .setStyle(ButtonStyle.Primary),
   ];
 
@@ -200,7 +200,7 @@ function buildCartContainer(order) {
       new ButtonBuilder()
         .setCustomId(`cart_qty:${order.order_id}`)
         .setLabel('Alterar Qtd')
-        .setEmoji(emojis.order)
+        .setEmoji(emojis.toComponent(emojis.order))
         .setStyle(ButtonStyle.Secondary)
     );
   }
@@ -209,7 +209,7 @@ function buildCartContainer(order) {
     new ButtonBuilder()
       .setCustomId(`cart_cancel:${order.order_id}`)
       .setLabel('Cancelar Carrinho')
-      .setEmoji(emojis.error)
+      .setEmoji(emojis.toComponent(emojis.error))
       .setStyle(ButtonStyle.Danger)
   );
 
@@ -252,12 +252,12 @@ async function buildPixPaymentPayload(order) {
     new ButtonBuilder()
       .setCustomId(`cart_copy_pix:${order.order_id}`)
       .setLabel('Copiar Codigo Pix')
-      .setEmoji(emojis.pix)
+      .setEmoji(emojis.toComponent(emojis.pix))
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`cart_cancel:${order.order_id}`)
       .setLabel('Cancelar Pedido')
-      .setEmoji(emojis.error)
+      .setEmoji(emojis.toComponent(emojis.error))
       .setStyle(ButtonStyle.Danger)
   );
 
