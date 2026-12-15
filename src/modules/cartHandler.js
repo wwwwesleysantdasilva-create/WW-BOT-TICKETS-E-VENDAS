@@ -125,8 +125,8 @@ function formatShortStock(v) {
 }
 
 function formatItemDisplayName(item) {
-  const pName = String(item.productName || 'Produto').trim();
-  const vName = String(item.variationName || '').trim();
+  const pName = String(item.productName || item.product_name || 'Produto').trim();
+  const vName = String(item.variationName || item.variation_name || '').trim();
   if (!vName || vName.toLowerCase() === pName.toLowerCase()) return pName;
   return `${pName} — ${vName}`;
 }
@@ -169,7 +169,6 @@ async function generateQrCodeWithLogoBuffer(pixText) {
   const logoBuffer = getBrandLogoBuffer();
   if (!logoBuffer) return baseQrBuffer;
 
-  // Tenta compor com sharp (preferencial no Railway)
   try {
     const sharp = require('sharp');
     const badgeSize = 104;
@@ -194,10 +193,9 @@ async function generateQrCodeWithLogoBuffer(pixText) {
       .png()
       .toBuffer();
   } catch {
-    // fallback silencioso se sharp nao estiver instalado
+    // fallback silencioso se sharp nao estiver disponivel
   }
 
-  // Tenta compor com jimp caso esteja instalado
   try {
     const Jimp = require('jimp');
     const qrImg = await Jimp.read(baseQrBuffer);
@@ -209,40 +207,85 @@ async function generateQrCodeWithLogoBuffer(pixText) {
     qrImg.composite(logoImg, x, y);
     return await qrImg.getBufferAsync(Jimp.MIME_PNG);
   } catch {
-    // retorna QR Code limpo com correcao H sem derrubar o bot
     console.warn('[QR] Adicione "sharp" no package.json para embutir a logo no centro do QR Code.');
     return baseQrBuffer;
   }
 }
 
-// -------------------- GESTAO DE ITENS DO CARRINHO --------------------
+// -------------------- GESTAO DE ITENS DO CARRINHO (COMPATIVEL CAMEL + SNAKE) --------------------
+
+function normalizeCartItem(raw, order) {
+  const varIdCandidate = Number(raw?.variationId ?? raw?.variation_id ?? order?.variation_id);
+  const variationId = Number.isFinite(varIdCandidate) && varIdCandidate > 0 ? varIdCandidate : Number(order?.variation_id || 0);
+  const variation = variationId ? salesService.getVariationById(variationId) : null;
+
+  const prodIdCandidate = Number(raw?.productId ?? raw?.product_id ?? variation?.product_id ?? order?.product_id);
+  const productId = Number.isFinite(prodIdCandidate) && prodIdCandidate > 0 ? prodIdCandidate : Number(order?.product_id || 0);
+  const product = productId ? salesService.getProductWithVariations(productId) : null;
+
+  const qtyCandidate = Number(raw?.quantity ?? raw?.qty ?? order?.quantity ?? 1);
+  const quantity = Number.isFinite(qtyCandidate) && qtyCandidate > 0 ? Math.round(qtyCandidate) : 1;
+
+  const rawPrice = Number(raw?.priceCents ?? raw?.price_cents ?? raw?.unitPriceCents ?? raw?.unit_price_cents);
+  const priceCents =
+    Number.isFinite(rawPrice) && rawPrice > 0
+      ? Math.round(rawPrice)
+      : variation
+        ? Number(variation.price_cents)
+        : Math.round(Number(order?.amount_gross_cents || 0) / Math.max(1, quantity));
+
+  const productName =
+    raw?.productName ||
+    raw?.product_name ||
+    product?.name ||
+    order?.product_name ||
+    'Produto';
+
+  const variationName =
+    raw?.variationName ||
+    raw?.variation_name ||
+    variation?.name ||
+    order?.variation_name ||
+    '';
+
+  const stockType =
+    raw?.stockType ||
+    raw?.stock_type ||
+    variation?.stock_type ||
+    order?.stock_type ||
+    'UNITARIO';
+
+  return {
+    productId,
+    product_id: productId,
+    productName,
+    product_name: productName,
+    variationId,
+    variation_id: variationId,
+    variationName,
+    variation_name: variationName,
+    priceCents,
+    price_cents: priceCents,
+    quantity,
+    stockType,
+    stock_type: stockType,
+  };
+}
 
 function getOrderItems(order) {
   ensureCartSchemaExtensions();
-  if (order.cart_items_json) {
+  if (order?.cart_items_json) {
     try {
       const parsed = JSON.parse(order.cart_items_json);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        return parsed.map((raw) => normalizeCartItem(raw, order));
       }
     } catch {
-      // ignora JSON corrompido e recria do pedido principal
+      // ignora JSON invalido e reconstroi pelo pedido principal
     }
   }
 
-  const variation = salesService.getVariationById(order.variation_id);
-  const product = salesService.getProductWithVariations(order.product_id);
-  return [
-    {
-      productId: Number(order.product_id),
-      productName: product?.name || order.product_name || 'Produto',
-      variationId: Number(order.variation_id),
-      variationName: variation?.name || order.variation_name || '',
-      priceCents: variation ? Number(variation.price_cents) : Math.round(Number(order.amount_gross_cents || 0) / Math.max(1, Number(order.quantity || 1))),
-      quantity: Math.max(1, Number(order.quantity || 1)),
-      stockType: variation?.stock_type || order.stock_type || 'UNITARIO',
-    },
-  ];
+  return [normalizeCartItem({}, order)];
 }
 
 function saveCartItemsAndRecalculate(orderId, items, couponOverride = undefined) {
@@ -260,7 +303,8 @@ function saveCartItemsAndRecalculate(orderId, items, couponOverride = undefined)
   let grossCents = 0;
   const normalized = [];
 
-  for (const item of items) {
+  for (const rawItem of items) {
+    const item = normalizeCartItem(rawItem, order);
     const v = salesService.getVariationById(item.variationId);
     if (!v || !v.is_active) continue;
     const p = salesService.getProductWithVariations(v.product_id);
@@ -269,15 +313,20 @@ function saveCartItemsAndRecalculate(orderId, items, couponOverride = undefined)
       throw new Error(`Estoque insuficiente para **${p?.name || item.productName}** (${v.name}). Disponível: ${v.stock.available}.`);
     }
     grossCents += v.price_cents * qty;
-    normalized.push({
-      productId: Number(v.product_id),
-      productName: p?.name || item.productName || 'Produto',
-      variationId: Number(v.id),
-      variationName: v.name,
-      priceCents: Number(v.price_cents),
-      quantity: qty,
-      stockType: v.stock_type,
-    });
+    normalized.push(
+      normalizeCartItem(
+        {
+          productId: Number(v.product_id),
+          productName: p?.name || item.productName || 'Produto',
+          variationId: Number(v.id),
+          variationName: v.name,
+          priceCents: Number(v.price_cents),
+          quantity: qty,
+          stockType: v.stock_type,
+        },
+        order
+      )
+    );
   }
 
   if (normalized.length === 0) {
@@ -359,7 +408,6 @@ function buildProductPanelContainer(product) {
 
   if (product.variations.length === 1) {
     const v = product.variations[0];
-    // Valor com crase, Restam em texto cru sem crase
     priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${UI_EMOJI.delivered}  Restam** ${formatShortStock(v)}\n-# Clique em Comprar`;
 
     const rowButtons = [
@@ -563,7 +611,7 @@ function buildCartReviewComponents(order) {
     outsideRows.push(new ActionRowBuilder().addComponents(varSelect));
   }
 
-  // 2 botoes por linha fora do container (Status Revisao do Pedido)
+  // 2 botoes por linha fora do container (todos cinza na Revisao)
   outsideRows.push(
     new ActionRowBuilder().addComponents(
       makeButton({
@@ -586,8 +634,7 @@ function buildCartReviewComponents(order) {
       makeButton({
         customId: `cart_cancel:${order.order_id}`,
         label: 'Cancelar',
-        emoji: UI_EMOJI.error,
-        style: ButtonStyle.Danger,
+        style: ButtonStyle.Secondary,
       })
     )
   );
@@ -616,9 +663,7 @@ function buildPaymentMethodsComponents(order) {
       new TextDisplayBuilder().setContent(
         `**Itens** \`${totalQty}\`  |  **Total** \`${theme.formatCurrency(order.amount_net_cents)}\`\n### Produtos Selecionados\n${theme.truncate(productsLines, 1500)}`
       )
-    )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ID do Pedido \`${order.order_id}\``));
+    );
 
   // Cor padrao cinza em todos os botoes, 2 por linha fora do container
   const outsideRows = [
@@ -873,7 +918,6 @@ async function openCartChannel(interaction, productId, variationId) {
     });
   }
 
-  // Resposta padrao ao clicar em Comprar
   const goToCartRow = new ActionRowBuilder().addComponents(
     makeButton({
       url: `https://discord.com/channels/${interaction.guildId}/${thread.id}`,
@@ -956,7 +1000,6 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
   }
 
   try {
-    // Valida estoque de todos os itens antes de gerar cobrança
     const currentOrder = salesService.getOrderById(orderId);
     if (!currentOrder) throw new Error('Pedido não encontrado.');
     const items = getOrderItems(currentOrder);
@@ -1012,7 +1055,6 @@ async function handleCartInteraction(interaction) {
   ensureCartSchemaExtensions();
   const customId = interaction.customId || '';
 
-  // Preview do produto na vitrine
   if (interaction.isButton() && customId.startsWith('buy_preview:')) {
     const productId = Number(customId.split(':')[1]);
     const product = salesService.getProductWithVariations(productId);
@@ -1060,7 +1102,6 @@ async function handleCartInteraction(interaction) {
     return true;
   }
 
-  // Abertura do carrinho
   if (interaction.isButton() && customId.startsWith('buy_open:')) {
     const [, productId, variationId] = customId.split(':');
     return openCartChannel(interaction, Number(productId), Number(variationId));
@@ -1072,7 +1113,6 @@ async function handleCartInteraction(interaction) {
     return openCartChannel(interaction, Number(productId), variationId);
   }
 
-  // Alterar variacao no carrinho
   if (interaction.isStringSelectMenu() && customId.startsWith('cart_change_var:')) {
     const [, orderId] = customId.split(':');
     const variationId = Number(interaction.values[0]);
@@ -1100,7 +1140,6 @@ async function handleCartInteraction(interaction) {
     return true;
   }
 
-  // Adicionar produto extra selecionado
   if (interaction.isStringSelectMenu() && customId.startsWith('cart_add_prod_select:')) {
     const [, orderId] = customId.split(':');
     const variationId = Number(interaction.values[0]);
@@ -1161,12 +1200,10 @@ async function handleCartInteraction(interaction) {
     return true;
   }
 
-  // Botoes do carrinho
   if (interaction.isButton() && customId.startsWith('cart_')) {
     const parts = customId.split(':');
     const action = parts[0];
 
-    // Metodos de pagamento (cart_pay_method:<metodo>:<orderId>)
     if (action === 'cart_pay_method') {
       const method = parts[1];
       const orderId = parts[2];
@@ -1375,7 +1412,6 @@ async function handleCartInteraction(interaction) {
     }
   }
 
-  // Modais do carrinho
   if (interaction.isModalSubmit() && customId.startsWith('cart_modal_')) {
     const [action, orderId] = customId.split(':');
 
