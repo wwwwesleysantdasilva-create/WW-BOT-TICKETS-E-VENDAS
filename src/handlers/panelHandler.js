@@ -213,7 +213,7 @@ function buildHomeView() {
     new ButtonBuilder()
       .setCustomId('panel_nav:config')
       .setLabel('Configuracoes')
-      .setEmoji(emojis.toComponent(emojis.gatewayRules))
+      .setEmoji(emojis.toComponent(emojis.config))
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('panel_nav:customizar')
@@ -722,7 +722,7 @@ function buildConfigView() {
 
   const container = createContainer({
     color: null,
-    title: `${emojis.gatewayRules} Configuracoes`,
+    title: `${emojis.config} Configuracoes`,
     sections: [rulesSection, channelsSection],
   });
 
