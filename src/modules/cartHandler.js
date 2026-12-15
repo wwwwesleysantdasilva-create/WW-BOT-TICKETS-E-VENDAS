@@ -177,7 +177,7 @@ async function generateQrCodeWithLogoBuffer(pixText) {
 
     const badgeSvg = Buffer.from(
       `<svg width="${badgeSize}" height="${badgeSize}" xmlns="http://www.w3.org/2000/svg">` +
-        `<rect x="0" y="0" width="${badgeSize}" height="${badgeSize}" rx="20" ry="20" fill="#111111" stroke="#FFFFFF" stroke-width="5"/>` +
+        `<rect x="0" y="0" width="${badgeSize}" height="${badgeSize}" rx="18" ry="18" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="4"/>` +
         `</svg>`
     );
 
