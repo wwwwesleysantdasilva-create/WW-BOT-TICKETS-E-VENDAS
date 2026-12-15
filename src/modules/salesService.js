@@ -3,58 +3,81 @@ const { getDb, getSetting, getSettingNumber } = require('../database/db');
 const { generateId, sha256 } = require('../utils/crypto');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
-const { createContainer, buildV2Payload } = require('../ui/containerHelper');
+const { createContainer, withOutsideRows, buildV2Payload } = require('../ui/containerHelper');
 const gatewayManager = require('../gateways/gatewayManager');
 const { logEvent } = require('./auditService');
 const dataCross = require('./dataCross');
 
-let productSchemaChecked = false;
+const FENCE = '`'.repeat(3);
 
-function ensureProductExtraColumns() {
-  if (productSchemaChecked) return;
+let schemaChecked = false;
+
+function ensureExtraSchemaColumns() {
+  if (schemaChecked) return;
   const db = getDb();
-  const cols = db.prepare('PRAGMA table_info(products)').all().map((c) => c.name);
-  if (!cols.includes('preview_url')) {
+
+  const prodCols = db.prepare('PRAGMA table_info(products)').all().map((c) => c.name);
+  if (!prodCols.includes('preview_url')) {
     db.exec('ALTER TABLE products ADD COLUMN preview_url TEXT');
   }
-  if (!cols.includes('auto_delivery')) {
+  if (!prodCols.includes('auto_delivery')) {
     db.exec('ALTER TABLE products ADD COLUMN auto_delivery INTEGER NOT NULL DEFAULT 1');
   }
-  productSchemaChecked = true;
+  if (!prodCols.includes('cart_description')) {
+    db.exec('ALTER TABLE products ADD COLUMN cart_description TEXT');
+  }
+
+  const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+  if (!orderCols.includes('cart_items_json')) {
+    db.exec('ALTER TABLE orders ADD COLUMN cart_items_json TEXT');
+  }
+
+  schemaChecked = true;
 }
 
-// -------------------- PRODUTOS E VARIACOES --------------------
+// -------------------- PRODUTOS E VARIAÇÕES --------------------
 
-function createProduct({ name, description, bannerUrl = null, previewUrl = null, autoDelivery = true }) {
-  ensureProductExtraColumns();
+function createProduct({
+  name,
+  description,
+  bannerUrl = null,
+  previewUrl = null,
+  cartDescription = null,
+  autoDelivery = true,
+}) {
+  ensureExtraSchemaColumns();
   const db = getDb();
   const res = db
-    .prepare('INSERT INTO products (name, description, banner_url, preview_url, auto_delivery) VALUES (?, ?, ?, ?, ?)')
+    .prepare(
+      'INSERT INTO products (name, description, banner_url, preview_url, cart_description, auto_delivery) VALUES (?, ?, ?, ?, ?, ?)'
+    )
     .run(
       name.trim(),
       description.trim(),
       bannerUrl ? bannerUrl.trim() : null,
       previewUrl ? previewUrl.trim() : null,
+      cartDescription ? cartDescription.trim() : null,
       autoDelivery ? 1 : 0
     );
   return db.prepare('SELECT * FROM products WHERE id = ?').get(res.lastInsertRowid);
 }
 
 function updateProduct(productId, patch = {}) {
-  ensureProductExtraColumns();
+  ensureExtraSchemaColumns();
   const db = getDb();
   const current = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
-  if (!current) throw new Error('Produto nao encontrado.');
+  if (!current) throw new Error('Produto não encontrado.');
 
   db.prepare(
     `UPDATE products
-     SET name = ?, description = ?, banner_url = ?, preview_url = ?, auto_delivery = ?, panel_channel_id = ?, panel_message_id = ?, is_active = ?, updated_at = datetime('now')
+     SET name = ?, description = ?, banner_url = ?, preview_url = ?, cart_description = ?, auto_delivery = ?, panel_channel_id = ?, panel_message_id = ?, is_active = ?, updated_at = datetime('now')
      WHERE id = ?`
   ).run(
     patch.name ?? current.name,
     patch.description ?? current.description,
     patch.banner_url !== undefined ? patch.banner_url : current.banner_url,
     patch.preview_url !== undefined ? patch.preview_url : current.preview_url,
+    patch.cart_description !== undefined ? patch.cart_description : current.cart_description,
     patch.auto_delivery !== undefined ? (patch.auto_delivery ? 1 : 0) : (current.auto_delivery ?? 1),
     patch.panel_channel_id !== undefined ? patch.panel_channel_id : current.panel_channel_id,
     patch.panel_message_id !== undefined ? patch.panel_message_id : current.panel_message_id,
@@ -114,7 +137,7 @@ function deleteProduct(productId) {
 }
 
 function listProducts(onlyActive = true) {
-  ensureProductExtraColumns();
+  ensureExtraSchemaColumns();
   const db = getDb();
   const sql = onlyActive
     ? 'SELECT * FROM products WHERE is_active = 1 ORDER BY id DESC'
@@ -143,7 +166,7 @@ function getVariationStockInfo(variation) {
 }
 
 function getProductWithVariations(productId) {
-  ensureProductExtraColumns();
+  ensureExtraSchemaColumns();
   const db = getDb();
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   if (!product) return null;
@@ -194,7 +217,7 @@ function createVariation({
 function updateVariation(variationId, patch = {}) {
   const db = getDb();
   const current = db.prepare('SELECT * FROM product_variations WHERE id = ?').get(variationId);
-  if (!current) throw new Error('Variacao nao encontrada.');
+  if (!current) throw new Error('Variação não encontrada.');
 
   db.prepare(
     `UPDATE product_variations
@@ -300,7 +323,7 @@ function createCoupon({
 }) {
   const db = getDb();
   const cleanCode = String(code || '').trim().toUpperCase();
-  if (!cleanCode) throw new Error('Codigo do cupom obrigatorio.');
+  if (!cleanCode) throw new Error('Código do cupom obrigatório.');
 
   db.prepare(
     `INSERT INTO coupons (code, discount_type, discount_value, max_uses, max_uses_per_user, product_id, expires_at, is_active)
@@ -345,7 +368,7 @@ function toggleCoupon(code) {
   return Boolean(next);
 }
 
-function validateCoupon(code, discordId, productId, grossCents) {
+function validateCoupon(code, discordId, productIds, grossCents) {
   const db = getDb();
   const clean = String(code || '').trim().toUpperCase();
   const coupon = db.prepare('SELECT * FROM coupons WHERE code = ?').get(clean);
@@ -356,18 +379,21 @@ function validateCoupon(code, discordId, productId, grossCents) {
   if (coupon.expires_at && new Date(coupon.expires_at).getTime() < Date.now()) {
     return { valid: false, reason: 'Cupom expirado.' };
   }
-  if (coupon.product_id && Number(coupon.product_id) !== Number(productId)) {
-    return { valid: false, reason: 'Este cupom nao e valido para este produto.' };
+
+  const ids = Array.isArray(productIds) ? productIds.map(Number) : [Number(productIds)];
+  if (coupon.product_id && !ids.includes(Number(coupon.product_id))) {
+    return { valid: false, reason: 'Este cupom não é válido para os produtos do carrinho.' };
   }
+
   if (coupon.max_uses && coupon.uses_count >= coupon.max_uses) {
-    return { valid: false, reason: 'Este cupom atingiu o limite maximo de usos.' };
+    return { valid: false, reason: 'Este cupom atingiu o limite máximo de usos.' };
   }
 
   const userUses = db
     .prepare('SELECT COUNT(*) AS cnt FROM coupon_usages WHERE coupon_code = ? AND discord_id = ?')
     .get(clean, discordId);
   if (coupon.max_uses_per_user && Number(userUses?.cnt || 0) >= coupon.max_uses_per_user) {
-    return { valid: false, reason: 'Voce ja utilizou este cupom o numero maximo de vezes.' };
+    return { valid: false, reason: 'Você já utilizou este cupom o número máximo de vezes.' };
   }
 
   let discountCents = 0;
@@ -388,11 +414,40 @@ function validateCoupon(code, discordId, productId, grossCents) {
   };
 }
 
-// -------------------- PEDIDOS E CARRINHO --------------------
+// -------------------- PEDIDOS E CARRINHO (SUPORTE A 1 OU VÁRIOS PRODUTOS) --------------------
+
+function getOrderItems(order) {
+  if (!order) return [];
+  if (order.cart_items_json) {
+    try {
+      const parsed = JSON.parse(order.cart_items_json);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    } catch {
+      // fallback abaixo
+    }
+  }
+
+  const qty = Math.max(1, Number(order.quantity || 1));
+  const unitPrice = Math.round(Number(order.amount_gross_cents || 0) / qty);
+  return [
+    {
+      product_id: Number(order.product_id),
+      variation_id: Number(order.variation_id),
+      product_name: order.product_name || `Produto #${order.product_id}`,
+      variation_name: order.variation_name || '',
+      price_cents: unitPrice,
+      quantity: qty,
+      stock_type: order.stock_type || 'UNITARIO',
+    },
+  ];
+}
 
 function getOrderById(orderId) {
+  ensureExtraSchemaColumns();
   const db = getDb();
-  return db
+  const row = db
     .prepare(
       `SELECT o.*, p.name AS product_name, v.name AS variation_name, v.stock_type, v.role_id, v.low_stock_alert, v.fixed_content
        FROM orders o
@@ -401,9 +456,15 @@ function getOrderById(orderId) {
        WHERE o.order_id = ?`
     )
     .get(orderId);
+  if (!row) return null;
+  return {
+    ...row,
+    items: getOrderItems(row),
+  };
 }
 
 function getActiveCartForUserProduct(discordId, productId) {
+  ensureExtraSchemaColumns();
   const db = getDb();
   return db
     .prepare(
@@ -415,19 +476,33 @@ function getActiveCartForUserProduct(discordId, productId) {
 }
 
 function createCartOrder({ discordId, productId, variationId, quantity = 1, cartChannelId }) {
+  ensureExtraSchemaColumns();
   const db = getDb();
+  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   const variation = getVariationById(variationId);
-  if (!variation) throw new Error('Variacao nao encontrada.');
+  if (!product || !variation) throw new Error('Produto ou variação não encontrada.');
 
   const qty = variation.stock_type === 'FIXO' ? 1 : Math.max(1, Number(quantity || 1));
   const grossCents = variation.price_cents * qty;
   const orderId = generateId('PED');
 
+  const items = [
+    {
+      product_id: Number(product.id),
+      variation_id: Number(variation.id),
+      product_name: product.name,
+      variation_name: variation.name,
+      price_cents: variation.price_cents,
+      quantity: qty,
+      stock_type: variation.stock_type,
+    },
+  ];
+
   db.prepare(
     `INSERT INTO orders
-     (order_id, discord_id, product_id, variation_id, quantity, amount_gross_cents, amount_discount_cents, amount_net_cents, status, cart_channel_id)
-     VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'CART', ?)`
-  ).run(orderId, discordId, productId, variationId, qty, grossCents, grossCents, cartChannelId);
+     (order_id, discord_id, product_id, variation_id, quantity, amount_gross_cents, amount_discount_cents, amount_net_cents, status, cart_channel_id, cart_items_json)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'CART', ?, ?)`
+  ).run(orderId, discordId, productId, variationId, qty, grossCents, grossCents, cartChannelId, JSON.stringify(items));
 
   logEvent({
     eventType: 'CART_OPENED',
@@ -439,36 +514,54 @@ function createCartOrder({ discordId, productId, variationId, quantity = 1, cart
   return getOrderById(orderId);
 }
 
-function recalculateOrderTotals(orderId, { variationId = null, quantity = null, couponCode = undefined } = {}) {
+function persistOrderItemsAndTotals(order, items, couponCodeOverride = undefined) {
   const db = getDb();
-  const order = getOrderById(orderId);
-  if (!order || order.status !== 'CART') {
-    throw new Error('Pedido nao esta mais editavel.');
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('O carrinho precisa ter pelo menos 1 item.');
   }
 
-  const nextVarId = variationId ?? order.variation_id;
-  const variation = getVariationById(nextVarId);
-  if (!variation) throw new Error('Variacao nao encontrada.');
+  let grossCents = 0;
+  let totalQty = 0;
+  const refreshedItems = [];
 
-  const nextQty =
-    variation.stock_type === 'FIXO'
-      ? 1
-      : Math.max(1, Math.min(25, Number(quantity ?? order.quantity)));
+  for (const rawItem of items) {
+    const product = db.prepare('SELECT * FROM products WHERE id = ?').get(rawItem.product_id);
+    const variation = getVariationById(rawItem.variation_id);
+    if (!product || !variation || !variation.is_active) {
+      throw new Error(`Item indisponível no momento: ${rawItem.product_name || rawItem.variation_id}.`);
+    }
 
-  if (variation.stock.available < nextQty) {
-    throw new Error(`Estoque insuficiente. Disponivel: ${variation.stock.available}`);
+    const qty =
+      variation.stock_type === 'FIXO'
+        ? 1
+        : Math.max(1, Math.min(25, Number(rawItem.quantity || 1)));
+
+    if (variation.stock.available < qty) {
+      throw new Error(`Estoque insuficiente para ${product.name} (${variation.name}). Disponível: ${variation.stock.available}.`);
+    }
+
+    grossCents += variation.price_cents * qty;
+    totalQty += qty;
+    refreshedItems.push({
+      product_id: Number(product.id),
+      variation_id: Number(variation.id),
+      product_name: product.name,
+      variation_name: variation.name,
+      price_cents: variation.price_cents,
+      quantity: qty,
+      stock_type: variation.stock_type,
+    });
   }
 
-  const grossCents = variation.price_cents * nextQty;
-  const targetCoupon = couponCode === undefined ? order.coupon_code : couponCode;
-
+  const targetCoupon = couponCodeOverride === undefined ? order.coupon_code : couponCodeOverride;
   let discountCents = 0;
   let finalCoupon = null;
 
   if (targetCoupon) {
-    const check = validateCoupon(targetCoupon, order.discord_id, order.product_id, grossCents);
+    const productIds = refreshedItems.map((i) => i.product_id);
+    const check = validateCoupon(targetCoupon, order.discord_id, productIds, grossCents);
     if (!check.valid) {
-      if (couponCode !== undefined) {
+      if (couponCodeOverride !== undefined) {
         throw new Error(check.reason);
       }
     } else {
@@ -478,25 +571,134 @@ function recalculateOrderTotals(orderId, { variationId = null, quantity = null, 
   }
 
   const netCents = Math.max(100, grossCents - discountCents);
+  const first = refreshedItems[0];
 
   db.prepare(
     `UPDATE orders
-     SET variation_id = ?, quantity = ?, coupon_code = ?, amount_gross_cents = ?, amount_discount_cents = ?, amount_net_cents = ?
+     SET product_id = ?,
+         variation_id = ?,
+         quantity = ?,
+         coupon_code = ?,
+         amount_gross_cents = ?,
+         amount_discount_cents = ?,
+         amount_net_cents = ?,
+         cart_items_json = ?
      WHERE order_id = ?`
-  ).run(nextVarId, nextQty, finalCoupon, grossCents, discountCents, netCents, orderId);
+  ).run(
+    first.product_id,
+    first.variation_id,
+    totalQty,
+    finalCoupon,
+    grossCents,
+    discountCents,
+    netCents,
+    JSON.stringify(refreshedItems),
+    order.order_id
+  );
 
-  return getOrderById(orderId);
+  return getOrderById(order.order_id);
+}
+
+function recalculateOrderTotals(orderId, { variationId = null, quantity = null, couponCode = undefined } = {}) {
+  const order = getOrderById(orderId);
+  if (!order || order.status !== 'CART') {
+    throw new Error('Pedido não está mais editável.');
+  }
+
+  const items = getOrderItems(order).map((i) => ({ ...i }));
+
+  if (variationId !== null && variationId !== undefined) {
+    items[0].variation_id = Number(variationId);
+  }
+  if (quantity !== null && quantity !== undefined) {
+    items[0].quantity = Number(quantity);
+  }
+
+  return persistOrderItemsAndTotals(order, items, couponCode);
+}
+
+function adjustOrderQuantity(orderId, delta) {
+  const order = getOrderById(orderId);
+  if (!order || order.status !== 'CART') {
+    throw new Error('Pedido não está mais editável.');
+  }
+
+  const items = getOrderItems(order).map((i) => ({ ...i }));
+  let targetIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].stock_type === 'UNITARIO') {
+      targetIdx = i;
+      break;
+    }
+  }
+
+  if (targetIdx === -1) {
+    throw new Error('Este produto possui entrega fixa e quantidade única (1 unidade).');
+  }
+
+  const nextQty = Number(items[targetIdx].quantity || 1) + Number(delta);
+  if (nextQty < 1) {
+    throw new Error('A quantidade mínima é 1 unidade.');
+  }
+  if (nextQty > 25) {
+    throw new Error('A quantidade máxima por item é 25 unidades.');
+  }
+
+  items[targetIdx].quantity = nextQty;
+  return persistOrderItemsAndTotals(order, items);
+}
+
+function addItemToCartOrder(orderId, productId, variationId) {
+  const order = getOrderById(orderId);
+  if (!order || order.status !== 'CART') {
+    throw new Error('Pedido não está mais editável.');
+  }
+
+  const db = getDb();
+  const product = db.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').get(productId);
+  const variation = getVariationById(variationId);
+  if (!product || !variation || !variation.is_active) {
+    throw new Error('Produto ou variação indisponível.');
+  }
+  if (variation.stock.available <= 0) {
+    throw new Error('Este produto está sem estoque no momento.');
+  }
+
+  const items = getOrderItems(order).map((i) => ({ ...i }));
+  const existingIdx = items.findIndex((i) => Number(i.variation_id) === Number(variation.id));
+
+  if (existingIdx >= 0) {
+    if (variation.stock_type === 'FIXO') {
+      throw new Error('Este produto já está no seu carrinho.');
+    }
+    items[existingIdx].quantity = Number(items[existingIdx].quantity || 1) + 1;
+  } else {
+    items.push({
+      product_id: Number(product.id),
+      variation_id: Number(variation.id),
+      product_name: product.name,
+      variation_name: variation.name,
+      price_cents: variation.price_cents,
+      quantity: 1,
+      stock_type: variation.stock_type,
+    });
+  }
+
+  return persistOrderItemsAndTotals(order, items);
 }
 
 async function generatePixForOrder({ orderId, customerEmail = null }) {
   const db = getDb();
   const order = getOrderById(orderId);
-  if (!order) throw new Error('Pedido nao encontrado.');
-  if (order.status !== 'CART') throw new Error('Este pedido ja possui pagamento gerado ou foi encerrado.');
+  if (!order) throw new Error('Pedido não encontrado.');
+  if (order.status !== 'CART') throw new Error('Este pedido já possui pagamento gerado ou foi encerrado.');
 
-  const variation = getVariationById(order.variation_id);
-  if (!variation || variation.stock.available < order.quantity) {
-    throw new Error('Estoque insuficiente no momento da geracao do Pix.');
+  const items = getOrderItems(order);
+  for (const item of items) {
+    const variation = getVariationById(item.variation_id);
+    if (!variation || variation.stock.available < item.quantity) {
+      throw new Error(`Estoque insuficiente para ${item.product_name} no momento da geração do Pix.`);
+    }
   }
 
   if (customerEmail) {
@@ -504,10 +706,15 @@ async function generatePixForOrder({ orderId, customerEmail = null }) {
   }
 
   const expMinutes = getSettingNumber('pix_expiration_minutes', 15);
+  const summaryName =
+    items.length === 1
+      ? `${items[0].product_name} - ${items[0].variation_name}`
+      : `${items.length} produtos (${order.quantity} itens)`;
+
   const charge = await gatewayManager.createChargeWithFallback({
     orderId: order.order_id,
     amountCents: order.amount_net_cents,
-    description: `${order.product_name} - ${order.variation_name} (${order.order_id})`,
+    description: `${summaryName} (${order.order_id})`,
     customerEmail,
     expirationMinutes: expMinutes,
   });
@@ -544,6 +751,7 @@ async function generatePixForOrder({ orderId, customerEmail = null }) {
       externalId: charge.external_id,
       amountNetCents: order.amount_net_cents,
       customerEmail: customerEmail || null,
+      itemsCount: items.length,
     },
   });
 
@@ -553,7 +761,7 @@ async function generatePixForOrder({ orderId, customerEmail = null }) {
   };
 }
 
-function cancelOrder(orderId, reason = 'Cancelado pelo usuario', actorId = null) {
+function cancelOrder(orderId, reason = 'Cancelado pelo usuário', actorId = null) {
   const db = getDb();
   const order = getOrderById(orderId);
   if (!order) return false;
@@ -570,7 +778,7 @@ function cancelOrder(orderId, reason = 'Cancelado pelo usuario', actorId = null)
   return true;
 }
 
-// -------------------- APROVACAO IDEMPOTENTE E ENTREGA DUPLA --------------------
+// -------------------- APROVAÇÃO IDEMPOTENTE E ENTREGA DUPLA --------------------
 
 async function sendSalesLog(client, order, deliverySummary) {
   try {
@@ -579,16 +787,21 @@ async function sendSalesLog(client, order, deliverySummary) {
     const channel = await client.channels.fetch(channelId).catch(() => null);
     if (!channel || !channel.isTextBased()) return;
 
+    const items = getOrderItems(order);
+    const itemsDesc = items
+      .map((i) => `${i.quantity}x ${i.product_name}${i.variation_name ? ` (${i.variation_name})` : ''}`)
+      .join(', ');
+
     const lines = [
-      `${emojis.order} **Pedido:** \`${order.order_id}\``,
-      `${emojis.arrow} **Cliente:** <@${order.discord_id}> (\`${order.discord_id}\`)`,
-      `${emojis.products} **Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
-      `${emojis.price} **Valor Pago:** \`${theme.formatCurrency(order.amount_net_cents)}\`${order.coupon_code ? ` (${emojis.coupons} \`${order.coupon_code}\`)` : ''}`,
-      `${emojis.pix} **Gateway:** \`${gatewayManager.getGatewayLabel(order.gateway)}\` | **TxID:** \`${order.txid || 'N/A'}\``,
-      `${emojis.audit} **EndToEndId:** \`${order.end_to_end_id || 'N/A'}\``,
-      `${emojis.arrow} **Pagador:** \`${order.payer_name || 'N/A'}\` | **Doc:** \`${order.payer_document || 'N/A'}\` | **Banco:** \`${order.payer_bank || 'N/A'}\``,
-      `${emojis.delivered} **Entrega:** DM: \`${deliverySummary.dmOk ? 'ENVIADA' : 'FALHOU (DM fechada)'}\` | Topico: \`${deliverySummary.channelOk ? 'ENVIADA' : 'FALHOU'}\` | Cargo: \`${deliverySummary.roleStatus}\``,
-      `${emojis.audit} **Hash Prova (SHA-256):** \`${order.delivery_proof_hash || 'N/A'}\``,
+      `${emojis.order} **Pedido:** ${order.order_id}`,
+      `${emojis.arrow} **Cliente:** <@${order.discord_id}> (${order.discord_id})`,
+      `${emojis.products} **Produtos:** ${itemsDesc}`,
+      `${emojis.price} **Valor Pago:** \`${theme.formatCurrency(order.amount_net_cents)}\`${order.coupon_code ? ` (${emojis.coupons} ${order.coupon_code})` : ''}`,
+      `${emojis.pix} **Gateway:** ${gatewayManager.getGatewayLabel(order.gateway)} • **TxID:** ${order.txid || 'N/A'}`,
+      `${emojis.audit} **EndToEndId:** ${order.end_to_end_id || 'N/A'}`,
+      `${emojis.arrow} **Pagador:** ${order.payer_name || 'N/A'} • **Doc:** ${order.payer_document || 'N/A'} • **Banco:** ${order.payer_bank || 'N/A'}`,
+      `${emojis.delivered} **Entrega:** DM: ${deliverySummary.dmOk ? 'Enviada' : 'Falhou (DM fechada)'} • Tópico: ${deliverySummary.channelOk ? 'Enviada' : 'Falhou'} • Cargo: ${deliverySummary.roleStatus}`,
+      `${emojis.audit} **Hash Prova (SHA-256):** ${order.delivery_proof_hash || 'N/A'}`,
     ];
 
     const container = createContainer({
@@ -625,7 +838,7 @@ async function sendStockAlertIfNeeded(client, variationId) {
       color: isZero ? theme.colors.danger : theme.colors.warning,
       title: isZero ? `${emojis.error} Estoque Esgotado` : `${emojis.warn} Alerta de Estoque Baixo`,
       sections: [
-        `${emojis.products} **Produto:** **${product?.name || variation.product_id}**\n${emojis.arrow} **Variacao:** \`${variation.name}\`\n${emojis.stock} **Restante:** \`${variation.stock.available}\` (Limite de alerta: \`${variation.low_stock_alert}\`)`,
+        `${emojis.products} **Produto:** ${product?.name || variation.product_id}\n${emojis.arrow} **Variação:** ${variation.name}\n${emojis.stock} **Restante:** ${variation.stock.available} (Limite de alerta: ${variation.low_stock_alert})`,
       ],
       footer: `Reponha pelo comando /painel | ${theme.formatDateBR(new Date())}`,
     });
@@ -637,6 +850,7 @@ async function sendStockAlertIfNeeded(client, variationId) {
 }
 
 async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', onCartDeliveredCallback = null) {
+  ensureExtraSchemaColumns();
   const db = getDb();
 
   const txResult = db.transaction(() => {
@@ -663,41 +877,63 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       return { status: 'ALREADY_PROCESSED', orderId: order.order_id };
     }
 
-    let deliveredItems = [];
+    const orderItems = getOrderItems(order);
+    const deliveredBlocks = [];
+    const roleIds = new Set();
+    const touchedVariationIds = [];
     let stockInsufficient = false;
 
-    if (order.stock_type === 'UNITARIO') {
-      const items = db
-        .prepare(
-          `SELECT id, content FROM stock_items
-           WHERE variation_id = ? AND status = 'AVAILABLE'
-           ORDER BY id ASC LIMIT ?`
-        )
-        .all(order.variation_id, order.quantity);
-
-      if (items.length < order.quantity) {
+    for (const cartItem of orderItems) {
+      const vRow = db.prepare('SELECT * FROM product_variations WHERE id = ?').get(cartItem.variation_id);
+      if (!vRow) {
         stockInsufficient = true;
-      } else {
-        const markSold = db.prepare(
-          `UPDATE stock_items SET status = 'SOLD', order_id = ?, sold_at = datetime('now') WHERE id = ?`
-        );
-        for (const item of items) {
-          markSold.run(order.order_id, item.id);
-          deliveredItems.push(item.content);
-        }
-        db.prepare('UPDATE product_variations SET sold_count = sold_count + ? WHERE id = ?').run(
-          order.quantity,
-          order.variation_id
-        );
+        continue;
       }
-    } else {
-      if (order.max_sales && Number(order.sold_count || 0) >= Number(order.max_sales)) {
-        stockInsufficient = true;
+
+      touchedVariationIds.push(vRow.id);
+      if (vRow.role_id) roleIds.add(vRow.role_id);
+
+      const qty = vRow.stock_type === 'FIXO' ? 1 : Math.max(1, Number(cartItem.quantity || 1));
+
+      if (vRow.stock_type === 'UNITARIO') {
+        const stockRows = db
+          .prepare(
+            `SELECT id, content FROM stock_items
+             WHERE variation_id = ? AND status = 'AVAILABLE'
+             ORDER BY id ASC LIMIT ?`
+          )
+          .all(vRow.id, qty);
+
+        if (stockRows.length < qty) {
+          stockInsufficient = true;
+        } else {
+          const markSold = db.prepare(
+            `UPDATE stock_items SET status = 'SOLD', order_id = ?, sold_at = datetime('now') WHERE id = ?`
+          );
+          const itemContents = [];
+          for (const s of stockRows) {
+            markSold.run(order.order_id, s.id);
+            itemContents.push(s.content);
+          }
+          db.prepare('UPDATE product_variations SET sold_count = sold_count + ? WHERE id = ?').run(qty, vRow.id);
+          if (orderItems.length > 1) {
+            deliveredBlocks.push(`[${cartItem.product_name} - ${cartItem.variation_name}]\n${itemContents.join('\n')}`);
+          } else {
+            deliveredBlocks.push(itemContents.join('\n'));
+          }
+        }
       } else {
-        deliveredItems = [order.fixed_content || 'Acesso liberado automaticamente.'];
-        db.prepare('UPDATE product_variations SET sold_count = sold_count + 1 WHERE id = ?').run(
-          order.variation_id
-        );
+        if (vRow.max_sales && Number(vRow.sold_count || 0) >= Number(vRow.max_sales)) {
+          stockInsufficient = true;
+        } else {
+          const content = vRow.fixed_content || 'Acesso liberado automaticamente.';
+          db.prepare('UPDATE product_variations SET sold_count = sold_count + 1 WHERE id = ?').run(vRow.id);
+          if (orderItems.length > 1) {
+            deliveredBlocks.push(`[${cartItem.product_name} - ${cartItem.variation_name}]\n${content}`);
+          } else {
+            deliveredBlocks.push(content);
+          }
+        }
       }
     }
 
@@ -744,7 +980,9 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       status: 'APPROVED',
       orderId: order.order_id,
       stockInsufficient,
-      deliveredItems,
+      deliveredBlocks,
+      roleIds: [...roleIds],
+      touchedVariationIds: [...new Set(touchedVariationIds)],
     };
   }).immediate();
 
@@ -785,18 +1023,18 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       title: `Pagamento com Sinal de Risco (${order.order_id})`,
       severity: risk.riskScore >= 70 ? 'danger' : 'warning',
       details: [
-        `**Pedido:** \`${order.order_id}\` | **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
-        `**Comprador:** <@${order.discord_id}> (\`${order.discord_id}\`)`,
-        `**Pagador Pix:** \`${order.payer_name || 'N/A'}\` | **Doc:** \`${order.payer_document || 'N/A'}\``,
-        `**Score:** \`${risk.riskScore}/100\``,
-        `**Flags:** ${risk.flags.map((f) => `\`${f}\``).join(' | ')}`,
+        `**Pedido:** ${order.order_id} • **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
+        `**Comprador:** <@${order.discord_id}> (${order.discord_id})`,
+        `**Pagador Pix:** ${order.payer_name || 'N/A'} • **Doc:** ${order.payer_document || 'N/A'}`,
+        `**Score:** ${risk.riskScore}/100`,
+        `**Flags:** ${risk.flags.join(' | ')}`,
       ].join('\n'),
     });
   }
 
   const deliveryText = txResult.stockInsufficient
-    ? 'Pagamento confirmado, mas o estoque esgotou no instante exato da aprovacao. A equipe foi notificada para realizar sua entrega manualmente.'
-    : txResult.deliveredItems.join('\n');
+    ? 'Pagamento confirmado, mas o estoque de um ou mais itens esgotou no instante exato da aprovação. A equipe foi notificada para realizar sua entrega manualmente.'
+    : txResult.deliveredBlocks.join('\n\n');
 
   const deliveredAt = new Date().toISOString();
   const proofHash = sha256({
@@ -809,6 +1047,11 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     delivered_at: deliveredAt,
   });
 
+  const orderItems = getOrderItems(order);
+  const productsSummary = orderItems
+    .map((i) => `${i.quantity}x ${i.product_name}${i.variation_name ? ` (${i.variation_name})` : ''}`)
+    .join(', ');
+
   const deliveryContainer = createContainer({
     color: txResult.stockInsufficient ? theme.colors.warning : theme.colors.success,
     title: txResult.stockInsufficient
@@ -816,17 +1059,17 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       : `${emojis.delivered} Pagamento Aprovado — Produto Entregue`,
     sections: [
       [
-        `${emojis.order} **Pedido:** \`${order.order_id}\``,
-        `${emojis.products} **Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
+        `${emojis.order} **Pedido:** ${order.order_id}`,
+        `${emojis.products} **Produtos:** ${productsSummary}`,
         `${emojis.price} **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
         !txResult.stockInsufficient ? `\n${emojis.deliveryStatusGrid}` : '',
       ]
         .filter(Boolean)
         .join('\n'),
-      `${emojis.stock} **Conteudo Entregue:**\n\`\`\`\n${theme.truncate(deliveryText, 1500)}\n\`\`\``,
-      `${emojis.audit} **Recibo Criptografico (SHA-256):** \`${proofHash}\``,
+      `${emojis.stock} **Conteúdo Entregue:**\n${FENCE}\n${theme.truncate(deliveryText, 1500)}\n${FENCE}`,
+      `${emojis.audit} **Recibo Criptográfico (SHA-256):** ${proofHash}`,
     ],
-    footer: `Guarde seu produto com seguranca | ${theme.formatDateBR(deliveredAt)}`,
+    footer: `Guarde seu produto com segurança | ${theme.formatDateBR(deliveredAt)}`,
   });
 
   let dmOk = false;
@@ -849,7 +1092,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
         const closeRow = new ActionRowBuilder().addComponents(
           new ButtonBuilder()
             .setCustomId(`cart_close_delivered:${order.order_id}`)
-            .setLabel('Ja salvei meu produto / Fechar Carrinho')
+            .setLabel('Já salvei meu produto / Fechar')
             .setEmoji(emojis.toComponent(emojis.check))
             .setStyle(ButtonStyle.Secondary)
         );
@@ -858,43 +1101,46 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
           color: txResult.stockInsufficient ? theme.colors.warning : theme.colors.success,
           title: txResult.stockInsufficient
             ? `${emojis.warn} Pagamento Confirmado — Entrega Pendente`
-            : `${emojis.delivered} Entrega Automatica Concluida`,
+            : `${emojis.delivered} Entrega Automática Concluída`,
           sections: [
             [
               `${emojis.arrow} **Comprador:** <@${order.discord_id}>`,
-              `${emojis.order} **Pedido:** \`${order.order_id}\``,
-              `${emojis.notify} **Status DM:** \`${dmOk ? 'Tambem enviado na sua DM' : 'DM bloqueada — produto entregue aqui'}\``,
+              `${emojis.order} **Pedido:** ${order.order_id}`,
+              `${emojis.notify} **Status DM:** ${dmOk ? 'Também enviado na sua DM' : 'DM bloqueada — produto entregue aqui'}`,
               !txResult.stockInsufficient ? `\n${emojis.deliveryStatusGrid}` : '',
             ]
               .filter(Boolean)
               .join('\n'),
-            `${emojis.stock} **Conteudo Entregue:**\n\`\`\`\n${theme.truncate(deliveryText, 1500)}\n\`\`\``,
-            `${emojis.audit} **Protocolo SHA-256:** \`${proofHash}\``,
+            `${emojis.stock} **Conteúdo Entregue:**\n${FENCE}\n${theme.truncate(deliveryText, 1500)}\n${FENCE}`,
+            `${emojis.audit} **Protocolo SHA-256:** ${proofHash}`,
           ],
-          actionRows: [closeRow],
-          footer: `Este topico sera encerrado automaticamente em ${getSettingNumber('cart_close_after_delivery_minutes', 10)} minuto(s).`,
+          footer: `Este tópico será encerrado automaticamente em ${getSettingNumber('cart_close_after_delivery_minutes', 10)} minuto(s).`,
         });
 
-        const msg = await cartChannel.send(buildV2Payload(cartDeliveryContainer));
+        const msg = await cartChannel.send(buildV2Payload(withOutsideRows(cartDeliveryContainer, [closeRow])));
         channelOk = true;
         channelMsgId = msg.id;
       }
     } catch (err) {
-      console.warn(`[DELIVERY] Falha ao enviar no topico do carrinho ${order.cart_channel_id}:`, err.message);
+      console.warn(`[DELIVERY] Falha ao enviar no tópico do carrinho ${order.cart_channel_id}:`, err.message);
     }
   }
 
   let roleOk = false;
-  let roleStatus = 'Nao configurado';
-  if (order.role_id && !txResult.stockInsufficient) {
+  let roleStatus = 'Não configurado';
+  if (txResult.roleIds.length > 0 && !txResult.stockInsufficient) {
     try {
       const guildId = client.guilds.cache.first()?.id;
       const guild = guildId ? await client.guilds.fetch(guildId) : null;
       const member = guild ? await guild.members.fetch(order.discord_id).catch(() => null) : null;
       if (member) {
-        await member.roles.add(order.role_id, `Entrega automatica pedido ${order.order_id}`);
-        roleOk = true;
-        roleStatus = `Atribuido (<@&${order.role_id}>)`;
+        const addedRoles = [];
+        for (const roleId of txResult.roleIds) {
+          await member.roles.add(roleId, `Entrega automática pedido ${order.order_id}`).catch(() => {});
+          addedRoles.push(`<@&${roleId}>`);
+        }
+        roleOk = addedRoles.length > 0;
+        roleStatus = `Atribuído (${addedRoles.join(', ')})`;
       } else {
         roleStatus = 'Membro fora do servidor';
       }
@@ -945,7 +1191,9 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 
   const updatedOrder = getOrderById(order.order_id);
   await sendSalesLog(client, updatedOrder, { dmOk, channelOk, roleStatus });
-  await sendStockAlertIfNeeded(client, order.variation_id);
+  for (const vId of txResult.touchedVariationIds) {
+    await sendStockAlertIfNeeded(client, vId);
+  }
 
   if (typeof onCartDeliveredCallback === 'function') {
     await onCartDeliveredCallback(updatedOrder).catch(() => {});
@@ -973,10 +1221,13 @@ module.exports = {
   deleteCoupon,
   toggleCoupon,
   validateCoupon,
+  getOrderItems,
   getOrderById,
   getActiveCartForUserProduct,
   createCartOrder,
   recalculateOrderTotals,
+  adjustOrderQuantity,
+  addItemToCartOrder,
   generatePixForOrder,
   cancelOrder,
   processConfirmedPayment,
