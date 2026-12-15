@@ -40,6 +40,8 @@ const cartHandler = require('../modules/cartHandler');
 const ticketService = require('../modules/ticketService');
 const { runBackupNow } = require('../jobs/autoBackup');
 
+const FENCE = '`'.repeat(3);
+
 function backRow(customId, label = 'Voltar') {
   return [
     new ActionRowBuilder().addComponents(
@@ -52,8 +54,9 @@ function codeBlock(lines) {
   const text = (Array.isArray(lines) ? lines : [lines])
     .filter((l) => l !== null && l !== undefined && String(l).length > 0)
     .join('\n')
-    .replace(/```/g, "'''");
-  return `\`\`\`\n${text || 'Sem dados'}\n\`\`\``;
+    .split(FENCE)
+    .join("'''");
+  return `${FENCE}\n${text || 'Sem dados'}\n${FENCE}`;
 }
 
 const CHANNEL_SETTING_LABELS = {
@@ -998,7 +1001,7 @@ async function handlePanelInteraction(interaction) {
           new TextInputBuilder().setCustomId('token').setLabel('Bearer Token PushinPay').setStyle(TextInputStyle.Short).setRequired(true)
         ),
         new ActionRowBuilder().addComponents(
-          new TextInputBuilder().setCustomId('base_url').setLabel('Base URL (opcional)').setPlaceholder('[https://api.pushinpay.com.br/api').setStyle(TextInputStyle.Short).setRequired(false](https://api.pushinpay.com.br/api').setStyle(TextInputStyle.Short).setRequired(false))
+          new TextInputBuilder().setCustomId('base_url').setLabel('Base URL (opcional)').setPlaceholder('https://api.pushinpay.com.br/api').setStyle(TextInputStyle.Short).setRequired(false)
         )
       );
     } else if (gw === 'mercadopago') {
