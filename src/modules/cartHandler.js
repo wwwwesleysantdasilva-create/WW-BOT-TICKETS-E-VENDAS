@@ -44,6 +44,7 @@ const UI_EMOJI = {
   plus: emojis.plus || '<:mais:1582405252563603526>',
   minus: emojis.minus || '<:menos:1582405310323236905>',
   verify: emojis.verify || '<:v_:1543470056304807938>',
+  safe: emojis.safe || '<:emoji_86:1582404090015776808>',
   qrcode: emojis.qrcode || '<:imp_qrcode:1539084258805551194>',
   copy: emojis.copy || '<:copiar:1582434671739015299>',
   waiting: emojis.waiting || '<a:greenfallens:1582383559342161940>',
@@ -726,28 +727,36 @@ async function buildPixPaymentPayload(order) {
   const fileName = `pix_${order.order_id}.png`;
   const attachment = new AttachmentBuilder(qrBuffer, { name: fileName });
 
-  const cleanPixCode = String(order.pix_copy_paste || '').split(FENCE).join('');
+  const cleanPixCode = String(order.pix_copy_paste || '').split(FENCE).join('').trim();
 
-  const bodyLines = [
-    `${UI_EMOJI.qrcode} Escaneie o **QR Code** abaixo`,
-    `Ou ${UI_EMOJI.copy} pague usando o Pix **Copia e Cola.**`,
-    `-# Ao pagar, você concorda com os [Termos e Condições](${TERMS_URL})`,
+  const securityAndInfoLines = [
+    `-# **${UI_EMOJI.safe} Ambiente Seguro**`,
+    '-# Seu pagamento será processado em um ambiente 100% Seguro e protegido.',
     '',
-    `${FENCE}\n${cleanPixCode}\n${FENCE}`,
+    `${UI_EMOJI.copy} Pague usando o Pix **Copia e cola.**`,
+    '-# Ou escaneie o **Qr Code** Abaixo.',
+    '-# Ao pagar, você concorda com os ',
+    `-# [Termos e condições ](${TERMS_URL})`,
   ].join('\n');
+
+  const pixCodeSection = `**${UI_EMOJI.copy} Pix Copia e cola abaixo**\n${FENCE}\n${cleanPixCode}\n${FENCE}`;
 
   const container = new ContainerBuilder()
     .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`### ${UI_EMOJI.store} Pedido de <@${order.discord_id}>`)
+      new TextDisplayBuilder().setContent(`### ${UI_EMOJI.store}    Pedido De <@${order.discord_id}>`)
     )
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(bodyLines))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(securityAndInfoLines))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(pixCodeSection))
     .addMediaGalleryComponents(
       new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${fileName}`))
     )
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
     .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`-# ${UI_EMOJI.waiting} Aguardando Pagamento`)
+      new TextDisplayBuilder().setContent(
+        `-# ${UI_EMOJI.waiting} **Aguardando pagamento** Não se preocupe a confirmação é automática.`
+      )
     );
 
   const row = new ActionRowBuilder().addComponents(
