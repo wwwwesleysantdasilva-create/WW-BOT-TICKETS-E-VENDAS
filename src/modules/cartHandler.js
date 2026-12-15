@@ -23,7 +23,13 @@ const { getDb, getSettingBool, getSettingJson, getSettingNumber } = require('../
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
 const { COMPANY_NAME } = require('../ui/brandAssets');
-const { createContainer, buildV2Payload, buildV2UpdatePayload, buildStatusPayload } = require('../ui/containerHelper');
+const {
+  createContainer,
+  withOutsideRows,
+  buildV2Payload,
+  buildV2UpdatePayload,
+  buildStatusPayload,
+} = require('../ui/containerHelper');
 const { translateError } = require('../utils/errorTranslator');
 const salesService = require('./salesService');
 const dataCross = require('./dataCross');
@@ -49,12 +55,11 @@ function formatShortStock(v) {
   return 'Ilimitado';
 }
 
-// -------------------- PAINEL PUBLICO DE PRODUTO --------------------
+// -------------------- PAINEL PUBLICO DE PRODUTO (BOTOES DENTRO DO CONTAINER) --------------------
 
 function buildProductPanelContainer(product) {
   const container = new ContainerBuilder();
 
-  // 1. Banner no topo (editavel)
   if (product.banner_url && /^https?:\/\//i.test(product.banner_url.trim())) {
     container.addMediaGalleryComponents(
       new MediaGalleryBuilder().addItems(
@@ -63,7 +68,6 @@ function buildProductPanelContainer(product) {
     );
   }
 
-  // 2. Selo Entrega Automatica (ON/OFF) + Descricao editavel
   const autoDeliveryOn =
     product.auto_delivery === undefined || product.auto_delivery === null
       ? true
@@ -77,12 +81,10 @@ function buildProductPanelContainer(product) {
     new TextDisplayBuilder().setContent(theme.truncate(descContent, 3500))
   );
 
-  // 3. Divisor
   container.addSeparatorComponents(
     new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
   );
 
-  // 4. Valor, Estoque e Botoes (Comprar cinza + Preview azul)
   const hidePreview = String(product.preview_url || '').trim().toUpperCase() === 'OFF';
   const actionRows = [];
   let priceStockContent = '';
@@ -151,7 +153,6 @@ function buildProductPanelContainer(product) {
     container.addActionRowComponents(row);
   }
 
-  // 5. Divisor final + Termos
   container.addSeparatorComponents(
     new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
   );
@@ -209,7 +210,7 @@ async function refreshProductPanel(client, productId, { strict = false } = {}) {
   }
 }
 
-// -------------------- CONSTRUCAO DO CARRINHO --------------------
+// -------------------- CARRINHO E PIX (BOTOES FORA DO CONTAINER) --------------------
 
 function buildCartContainer(order) {
   const product = salesService.getProductWithVariations(order.product_id);
@@ -235,7 +236,7 @@ function buildCartContainer(order) {
     infoLines.push(`**E-mail:** ${order.customer_email || 'Sera solicitado ao gerar o Pix'}`);
   }
 
-  const actionRows = [];
+  const outsideRows = [];
 
   if (product && product.variations.length > 1) {
     const varSelect = new StringSelectMenuBuilder()
@@ -251,7 +252,7 @@ function buildCartContainer(order) {
             .setDefault(v.id === order.variation_id)
         )
       );
-    actionRows.push(new ActionRowBuilder().addComponents(varSelect));
+    outsideRows.push(new ActionRowBuilder().addComponents(varSelect));
   }
 
   const buttons = [
@@ -285,15 +286,16 @@ function buildCartContainer(order) {
       .setStyle(ButtonStyle.Danger)
   );
 
-  actionRows.push(new ActionRowBuilder().addComponents(buttons));
+  outsideRows.push(new ActionRowBuilder().addComponents(buttons));
 
-  return createContainer({
+  const container = createContainer({
     color: null,
     title: `${emojis.cart} Carrinho de Compra`,
     sections: [infoLines.join('\n')],
-    actionRows,
     footer: 'Revise os dados e clique em Gerar Pix e Pagar para concluir.',
   });
+
+  return withOutsideRows(container, outsideRows);
 }
 
 async function buildPixPaymentPayload(order) {
@@ -338,11 +340,10 @@ async function buildPixPaymentPayload(order) {
     title: `${emojis.pix} Pagamento Pix Gerado`,
     sections: [infoLines.join('\n'), copyPasteSection],
     imageUrl: `attachment://${fileName}`,
-    actionRows: [row],
     footer: `Gateway: ${order.gateway} | TxID: ${order.txid || order.external_id}`,
   });
 
-  return buildV2Payload(container, { files: [attachment] });
+  return buildV2Payload(withOutsideRows(container, [row]), { files: [attachment] });
 }
 
 // -------------------- ABERTURA E INTERACOES DO CARRINHO --------------------
@@ -629,17 +630,18 @@ async function handleCartInteraction(interaction) {
       title: `Preview — ${product.name}`,
       sections: isImage ? ['Confira a previa do produto abaixo:'] : [preview],
       imageUrl: isImage ? preview : null,
-      actionRows: isLink
-        ? [
-            new ActionRowBuilder().addComponents(
-              new ButtonBuilder().setLabel('Abrir Preview').setStyle(ButtonStyle.Link).setURL(preview)
-            ),
-          ]
-        : [],
       footer: COMPANY_NAME,
     });
 
-    await interaction.reply(buildV2Payload(previewContainer, { ephemeral: true }));
+    const linkRow = isLink
+      ? [
+          new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setLabel('Abrir Preview').setStyle(ButtonStyle.Link).setURL(preview)
+          ),
+        ]
+      : [];
+
+    await interaction.reply(buildV2Payload(withOutsideRows(previewContainer, linkRow), { ephemeral: true }));
     return true;
   }
 
