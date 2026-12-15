@@ -39,7 +39,7 @@ function getCustomerSlug(user) {
 
 function formatInlineCode(raw) {
   const clean = String(raw || '').replace(/`/g, '').trim();
-  return clean ? `\`${clean}\`` : '`Codigo indisponivel`';
+  return clean ? `\`${clean}\`` : 'Codigo indisponivel';
 }
 
 function formatShortStock(v) {
@@ -89,7 +89,7 @@ function buildProductPanelContainer(product) {
 
   if (product.variations.length === 1) {
     const v = product.variations[0];
-    priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${emojis.delivered}  Restam** \`${formatShortStock(v)}\`\n-# Clique em Comprar`;
+    priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${emojis.delivered}  Restam** ${formatShortStock(v)}\n-# Clique em Comprar`;
 
     const rowButtons = [
       new ButtonBuilder()
@@ -112,7 +112,7 @@ function buildProductPanelContainer(product) {
   } else if (product.variations.length > 1) {
     const lines = product.variations.map(
       (v) =>
-        `**${v.name}** — **${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${emojis.delivered} Restam** \`${formatShortStock(v)}\``
+        `**${v.name}** — **${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${emojis.delivered} Restam** ${formatShortStock(v)}`
     );
     priceStockContent = `${lines.join('\n')}\n-# Selecione uma opcao abaixo para comprar`;
 
@@ -140,7 +140,7 @@ function buildProductPanelContainer(product) {
       );
     }
   } else {
-    priceStockContent = `**${emojis.price} Valor** \`Em breve\` | **${emojis.delivered}  Restam** \`0\`\n-# Em breve disponivel`;
+    priceStockContent = `**${emojis.price} Valor** Em breve | **${emojis.delivered}  Restam** 0\n-# Em breve disponivel`;
   }
 
   container.addTextDisplayComponents(
@@ -185,7 +185,7 @@ async function refreshProductPanel(client, productId, { strict = false } = {}) {
   try {
     const product = salesService.getProductWithVariations(productId);
     if (!product || !product.panel_channel_id || !product.panel_message_id) {
-      if (strict) throw new Error('Este produto ainda nao possui uma vitrine publicada. Clique em Publicar Painel primeiro.');
+      if (strict) throw new Error('Este produto ainda nao possui uma vitrine publicada. Clique em Publicar primeiro.');
       return null;
     }
     const channel = await client.channels.fetch(product.panel_channel_id).catch(() => null);
@@ -195,7 +195,7 @@ async function refreshProductPanel(client, productId, { strict = false } = {}) {
     }
     const msg = await channel.messages.fetch(product.panel_message_id).catch(() => null);
     if (!msg) {
-      if (strict) throw new Error('A mensagem da vitrine foi apagada no Discord. Clique em Publicar Painel para reenviar.');
+      if (strict) throw new Error('A mensagem da vitrine foi apagada no Discord. Clique em Publicar para reenviar.');
       return null;
     }
 
@@ -217,22 +217,22 @@ function buildCartContainer(order) {
   const requireEmail = getSettingBool('require_email', false);
 
   const infoLines = [
-    `${emojis.order} **Pedido:** \`${order.order_id}\``,
+    `${emojis.order} **Pedido:** ${order.order_id}`,
     `${emojis.arrow} **Comprador:** <@${order.discord_id}>`,
-    `${emojis.products} **Produto:** **${product?.name || order.product_name}**`,
-    `${emojis.arrow} **Variacao:** \`${variation?.name || order.variation_name}\` (${variation?.stock_type || 'UNITARIO'})`,
-    `${emojis.stock} **Quantidade:** \`${order.quantity}\` | **Estoque Disponivel:** \`${variation?.stock.label || 'N/A'}\``,
+    `${emojis.products} **Produto:** ${product?.name || order.product_name}`,
+    `${emojis.arrow} **Variacao:** ${variation?.name || order.variation_name} (${variation?.stock_type || 'UNITARIO'})`,
+    `${emojis.stock} **Quantidade:** ${order.quantity} • **Estoque:** ${variation?.stock.label || 'N/A'}`,
     `${emojis.price} **Subtotal:** \`${theme.formatCurrency(order.amount_gross_cents)}\``,
   ];
 
   if (order.coupon_code) {
-    infoLines.push(`${emojis.coupons} **Cupom Aplicado:** \`${order.coupon_code}\` (-\`${theme.formatCurrency(order.amount_discount_cents)}\`)`);
+    infoLines.push(`${emojis.coupons} **Cupom:** ${order.coupon_code} (-\`${theme.formatCurrency(order.amount_discount_cents)}\`)`);
   }
 
   infoLines.push(`${emojis.balance} **Total a Pagar:** \`${theme.formatCurrency(order.amount_net_cents)}\``);
 
   if (requireEmail) {
-    infoLines.push(`**E-mail:** ${order.customer_email ? `\`${order.customer_email}\`` : '`Sera solicitado ao gerar o Pix`'}`);
+    infoLines.push(`**E-mail:** ${order.customer_email || 'Sera solicitado ao gerar o Pix'}`);
   }
 
   const actionRows = [];
@@ -307,11 +307,11 @@ async function buildPixPaymentPayload(order) {
   const attachment = new AttachmentBuilder(qrBuffer, { name: fileName });
 
   const infoLines = [
-    `${emojis.order} **Pedido:** \`${order.order_id}\``,
-    `${emojis.products} **Produto:** **${order.product_name}** — \`${order.variation_name}\` (Qtd: \`${order.quantity}\`)`,
+    `${emojis.order} **Pedido:** ${order.order_id}`,
+    `${emojis.products} **Produto:** ${order.product_name} — ${order.variation_name} (Qtd: ${order.quantity})`,
     `${emojis.price} **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
-    `${emojis.clock} **Expira em:** \`${theme.formatDateBR(order.expires_at)}\``,
-    `${emojis.pix} **Status:** \`AGUARDANDO PAGAMENTO\``,
+    `${emojis.clock} **Expira em:** ${theme.formatDateBR(order.expires_at)}`,
+    `${emojis.pix} **Status:** AGUARDANDO PAGAMENTO`,
   ];
 
   const copyPasteSection = [
@@ -363,7 +363,7 @@ async function openCartChannel(interaction, productId, variationId) {
     await dataCross.sendSecurityAlert(interaction.client, {
       title: 'Tentativa de Compra Bloqueada (Blacklist)',
       severity: 'danger',
-      details: `**Usuario:** <@${user.id}> (\`${user.id}\`)\n**Flags:** ${risk.flags.join(' | ')}`,
+      details: `**Usuario:** <@${user.id}> (${user.id})\n**Flags:** ${risk.flags.join(' | ')}`,
     });
     return interaction.editReply(
       buildStatusPayload({
@@ -383,7 +383,7 @@ async function openCartChannel(interaction, productId, variationId) {
         buildStatusPayload({
           type: 'warning',
           title: `${emojis.warn} Carrinho Ja Aberto`,
-          message: `Voce ja possui um carrinho aberto para este produto: <#${ch.id}> (\`${existing.order_id}\`).`,
+          message: `Voce ja possui um carrinho aberto para este produto: <#${ch.id}> (${existing.order_id}).`,
           ephemeral: true,
         })
       );
@@ -477,10 +477,10 @@ async function openCartChannel(interaction, productId, variationId) {
       title: `Abertura de Carrinho com Sinal de Risco (${order.order_id})`,
       severity: risk.riskScore >= 70 ? 'danger' : 'warning',
       details: [
-        `**Usuario:** <@${user.id}> (\`${user.id}\`)`,
-        `**Carrinho:** <#${thread.id}> | **Pedido:** \`${order.order_id}\``,
-        `**Score:** \`${risk.riskScore}/100\``,
-        `**Flags:** ${risk.flags.map((f) => `\`${f}\``).join(' | ')}`,
+        `**Usuario:** <@${user.id}> (${user.id})`,
+        `**Carrinho:** <#${thread.id}> • **Pedido:** ${order.order_id}`,
+        `**Score:** ${risk.riskScore}/100`,
+        `**Flags:** ${risk.flags.join(' | ')}`,
       ].join('\n'),
     });
   }
@@ -489,7 +489,7 @@ async function openCartChannel(interaction, productId, variationId) {
     buildStatusPayload({
       type: 'neutral',
       title: `${emojis.cart} Carrinho Criado`,
-      message: `Seu carrinho privado foi aberto em <#${thread.id}>.\n**Pedido:** \`${order.order_id}\``,
+      message: `Seu carrinho privado foi aberto em <#${thread.id}>.\n**Pedido:** ${order.order_id}`,
       ephemeral: true,
     })
   );
@@ -588,7 +588,7 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
       buildStatusPayload({
         type: 'danger',
         title: `${emojis.error} Erro ao Gerar Pix`,
-        message: `Nao foi possivel gerar a cobranca Pix: \`${translateError(err)}\``,
+        message: `Nao foi possivel gerar a cobranca Pix: ${translateError(err)}`,
         ephemeral: true,
       })
     );
@@ -613,7 +613,7 @@ async function handleCartInteraction(interaction) {
       await interaction.reply(
         buildStatusPayload({
           type: 'neutral',
-          title: `${emojis.preview} Preview — ${product.name}`,
+          title: `Preview — ${product.name}`,
           message: 'Nenhuma preview cadastrada para este produto ainda.',
           ephemeral: true,
         })
@@ -626,7 +626,7 @@ async function handleCartInteraction(interaction) {
 
     const previewContainer = createContainer({
       color: null,
-      title: `${emojis.preview} Preview — ${product.name}`,
+      title: `Preview — ${product.name}`,
       sections: isImage ? ['Confira a previa do produto abaixo:'] : [preview],
       imageUrl: isImage ? preview : null,
       actionRows: isLink
@@ -812,7 +812,7 @@ async function handleCartInteraction(interaction) {
           : null;
         if (msg) await msg.edit(buildV2Payload(buildCartContainer(updated)));
         await interaction.reply(
-          buildStatusPayload({ type: 'success', title: `${emojis.check} Quantidade Atualizada`, message: `Nova quantidade: \`${qty}\`.`, ephemeral: true })
+          buildStatusPayload({ type: 'success', title: `${emojis.check} Quantidade Atualizada`, message: `Nova quantidade: ${qty}.`, ephemeral: true })
         );
       } catch (err) {
         await interaction.reply(
@@ -835,7 +835,7 @@ async function handleCartInteraction(interaction) {
             type: 'success',
             title: code ? `${emojis.coupons} Cupom Aplicado` : `${emojis.coupons} Cupom Removido`,
             message: code
-              ? `Cupom \`${updated.coupon_code}\` aplicado! Desconto: \`${theme.formatCurrency(updated.amount_discount_cents)}\`.`
+              ? `Cupom ${updated.coupon_code} aplicado! Desconto: \`${theme.formatCurrency(updated.amount_discount_cents)}\`.`
               : 'Cupom removido do carrinho.',
             ephemeral: true,
           })
