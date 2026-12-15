@@ -38,6 +38,7 @@ const gatewayManager = require('../gateways/gatewayManager');
 const salesService = require('../modules/salesService');
 const cartHandler = require('../modules/cartHandler');
 const ticketService = require('../modules/ticketService');
+const testHandler = require('./testHandler');
 const { runBackupNow } = require('../jobs/autoBackup');
 
 const UI_EMOJI = {
@@ -253,6 +254,7 @@ function buildHomeView() {
     makeButton({ customId: 'panel_nav:status', label: 'Status', emoji: emojis.ranking, style: ButtonStyle.Primary }),
     makeButton({ customId: 'panel_nav:config', label: 'Configurações', emoji: UI_EMOJI.config, style: ButtonStyle.Secondary }),
     makeButton({ customId: 'panel_nav:customizar', label: 'Customizar', emoji: emojis.idea, style: ButtonStyle.Secondary }),
+    makeButton({ customId: 'panel_nav:test', label: 'Testar', emoji: emojis.audit, style: ButtonStyle.Secondary }),
   ]);
 
   const container = createContainer({
@@ -1014,9 +1016,19 @@ async function handlePanelInteraction(interaction) {
 
   if (!(await ensureAdmin(interaction))) return true;
 
+  // Central de Testes
+  if (customId.startsWith('panel_test_')) {
+    return testHandler.handleTestInteraction(interaction);
+  }
+
   // Navegacao principal
   if (interaction.isButton() && customId.startsWith('panel_nav:')) {
     const view = customId.split(':')[1];
+    if (view === 'test') {
+      await interaction.update(buildV2UpdatePayload(testHandler.buildTestView(interaction.user.id)));
+      return true;
+    }
+
     const map = {
       home: buildHomeView,
       bank: buildBankView,
