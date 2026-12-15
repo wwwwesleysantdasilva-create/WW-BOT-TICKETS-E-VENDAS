@@ -51,4 +51,18 @@ const emojis = {
   idea: '<:lampada_StorM:1530945689922834545>',
 };
 
-module.exports = emojis;
+function toComponent(input) {
+  const raw = typeof emojis[input] === 'string' ? emojis[input] : String(input || '');
+  const match = raw.trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (!match) return undefined;
+  return {
+    animated: match[1] === 'a',
+    name: match[2],
+    id: match[3],
+  };
+}
+
+module.exports = {
+  ...emojis,
+  toComponent,
+};
