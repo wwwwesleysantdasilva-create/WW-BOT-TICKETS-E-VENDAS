@@ -933,9 +933,9 @@ function buildTicketsView(options = {}) {
           categories.slice(0, 25).map((c) => {
             const opt = new StringSelectMenuOptionBuilder()
               .setLabel(theme.truncate(c.label, 95))
-              .setDescription(theme.truncate(c.description || 'Editar nome e descrição', 95))
+              .setDescription(theme.truncate(c.description || 'Editar nome, descrição e emoji', 95))
               .setValue(c.key);
-            const em = safeEmoji(emojis.tickets);
+            const em = (c.emoji ? safeEmoji(c.emoji) : undefined) || safeEmoji(emojis.tickets);
             if (em) opt.setEmoji(em);
             return opt;
           })
@@ -2547,6 +2547,14 @@ async function handlePanelInteraction(interaction) {
       ),
       new ActionRowBuilder().addComponents(
         new TextInputBuilder().setCustomId('description').setLabel('Descrição curta').setStyle(TextInputStyle.Short).setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('emoji')
+          .setLabel('Emoji da categoria (opcional)')
+          .setPlaceholder('<:nome:id>, :nome: ou emoji do teclado')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
       )
     );
     await interaction.showModal(modal);
@@ -2556,16 +2564,19 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isModalSubmit() && customId === 'panel_modal_tkt_add_cat') {
     const label = interaction.fields.getTextInputValue('label');
     const description = interaction.fields.getTextInputValue('description');
-    learnEmojisFromFields(label, description);
+    const emoji = interaction.fields.getTextInputValue('emoji').trim();
+    learnEmojisFromFields(label, description, emoji);
 
-    const created = ticketService.upsertTicketCategory({ label, description });
-    await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
+    const created = ticketService.upsertTicketCategory({ label, description, emoji });
+    const synced = await ticketService.refreshTicketPanel(interaction.client).catch(() => null);
+    const url = synced ? buildDiscordLink(interaction.guildId, synced.channelId, synced.messageId) : null;
+
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Categoria Salva`,
         message: `Categoria **${created.label}** adicionada.`,
-        actionRows: backRow('panel_tkt_manage_cats'),
+        actionRows: backWithRedirectRow('panel_tkt_manage_cats', url, 'Ir para o painel'),
         ephemeral: true,
       })
     );
@@ -2607,6 +2618,15 @@ async function handlePanelInteraction(interaction) {
           .setValue(cat.description || '')
           .setStyle(TextInputStyle.Short)
           .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('emoji')
+          .setLabel('Emoji da categoria (opcional)')
+          .setPlaceholder('<:nome:id>, :nome: ou deixe vazio p/ padrão')
+          .setValue(cat.emoji || '')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
       )
     );
     await interaction.showModal(modal);
@@ -2617,16 +2637,19 @@ async function handlePanelInteraction(interaction) {
     const key = customId.split(':')[1];
     const label = interaction.fields.getTextInputValue('label');
     const description = interaction.fields.getTextInputValue('description');
-    learnEmojisFromFields(label, description);
+    const emoji = interaction.fields.getTextInputValue('emoji').trim();
+    learnEmojisFromFields(label, description, emoji);
 
-    const updated = ticketService.upsertTicketCategory({ key, label, description });
-    await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
+    const updated = ticketService.upsertTicketCategory({ key, label, description, emoji });
+    const synced = await ticketService.refreshTicketPanel(interaction.client).catch(() => null);
+    const url = synced ? buildDiscordLink(interaction.guildId, synced.channelId, synced.messageId) : null;
+
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Categoria Atualizada`,
         message: `Categoria **${updated.label}** salva e sincronizada.`,
-        actionRows: backRow('panel_tkt_manage_cats'),
+        actionRows: backWithRedirectRow('panel_tkt_manage_cats', url, 'Ir para o painel'),
         ephemeral: true,
       })
     );
