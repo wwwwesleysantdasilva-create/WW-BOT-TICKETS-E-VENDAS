@@ -37,6 +37,10 @@ const { generateChannelTranscript } = require('../utils/transcriptGenerator');
 
 const FENCE = '`'.repeat(3);
 const TERMS_URL = 'https://discord.com/channels/1457783825353412812/1557691177019506748';
+const FEEDBACK_CHANNEL_ID = '1465774134989689084';
+const FEEDBACK_URL = 'https://discord.com/channels/1457783825353412812/1465774134989689084';
+const SUPPORT_CHANNEL_ID = '1458842555071336541';
+const SUPPORT_URL = 'https://discord.com/channels/1457783825353412812/1458842555071336541';
 const COMPANY_NAME = brandAssets.COMPANY_NAME || 'WW SENSI';
 
 const UI_EMOJI = {
@@ -54,6 +58,8 @@ const UI_EMOJI = {
   store: emojis.store || '<:1398472286310367282:1530944535876862165>',
   pkg: emojis.stock || '<:package1:1571125254733041725>',
   error: emojis.error || '<:negative:1539069715413078106>',
+  feedback: '<:like_StorM:1530945533214982214>',
+  support: '<:suporte_emoji:1558760623582478437>',
 };
 
 const scheduledCartClosures = new Map();
@@ -1234,6 +1240,48 @@ async function handleCartInteraction(interaction) {
   if (interaction.isButton() && customId.startsWith('cart_')) {
     const parts = customId.split(':');
     const action = parts[0];
+
+    if (action === 'cart_delivery_feedback') {
+      const linkRow = new ActionRowBuilder().addComponents(
+        makeButton({
+          url: FEEDBACK_URL,
+          label: 'Ir para o Feedback',
+          emoji: UI_EMOJI.feedback,
+          style: ButtonStyle.Link,
+        })
+      );
+      const container = createContainer({
+        color: theme.colors.success,
+        title: `${UI_EMOJI.feedback} Deixe seu Feedback`,
+        sections: [
+          `Curtiu o atendimento e a entrega? Compartilhe sua avaliação em <#${FEEDBACK_CHANNEL_ID}> clicando no botão abaixo.`,
+        ],
+        footer: COMPANY_NAME,
+      });
+      await interaction.reply(buildV2Payload(withOutsideRows(container, [linkRow]), { ephemeral: true }));
+      return true;
+    }
+
+    if (action === 'cart_delivery_help') {
+      const linkRow = new ActionRowBuilder().addComponents(
+        makeButton({
+          url: SUPPORT_URL,
+          label: 'Ir para o Suporte',
+          emoji: UI_EMOJI.support,
+          style: ButtonStyle.Link,
+        })
+      );
+      const container = createContainer({
+        color: null,
+        title: `${UI_EMOJI.support} Precisa de Ajuda?`,
+        sections: [
+          `Ficou com alguma dúvida ou precisa de suporte com seu produto? Acesse <#${SUPPORT_CHANNEL_ID}> clicando no botão abaixo.`,
+        ],
+        footer: COMPANY_NAME,
+      });
+      await interaction.reply(buildV2Payload(withOutsideRows(container, [linkRow]), { ephemeral: true }));
+      return true;
+    }
 
     if (action === 'cart_pay_method') {
       const method = parts[1];
