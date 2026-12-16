@@ -95,12 +95,13 @@ function makeBackButton(customId, label = 'Voltar') {
   });
 }
 
-function makeCancelButton(customId, label = 'Cancelar', style = ButtonStyle.Danger) {
+function makeCancelButton(customId, label = 'Cancelar', { style = ButtonStyle.Danger, disabled = false } = {}) {
   return makeButton({
     customId,
     label,
     style,
     emoji: UI_EMOJI.cancel,
+    disabled,
   });
 }
 
@@ -705,30 +706,27 @@ function buildTicketsView(options = {}) {
   const categories = ticketService.getTicketCategories();
   const panelCh = getSetting('ticket_panel_channel_id', '');
   const panelMsg = getSetting('ticket_panel_message_id', '');
-  const embedBanner = getSetting('ticket_panel_banner_url', '').trim();
   const bannerPos = ticketService.getTicketPanelBannerPosition();
   const showCategories = ticketService.getTicketPanelShowCategories();
 
-  const sampleContainer = ticketService.buildTicketPanelContainer();
+  const sampleContainer = ticketService.buildTicketPanelContainer({ preview: true });
   const outsideRows = [];
 
   if (mode === 'embed_options') {
     const posSelect = new StringSelectMenuBuilder()
       .setCustomId('panel_tkt_set_banner_pos')
-      .setPlaceholder(`Posição da imagem atual: ${BANNER_POS_LABELS[bannerPos] || 'Meio'}`)
+      .setPlaceholder(`Posição da imagem: ${BANNER_POS_LABELS[bannerPos] || 'Meio'}`)
       .addOptions(
         BANNER_POSITIONS.map((pos) =>
           new StringSelectMenuOptionBuilder()
             .setLabel(`Imagem no ${BANNER_POS_LABELS[pos]}`)
-            .setDescription(`Posiciona o banner na ${BANNER_POS_LABELS[pos].toLowerCase()} do container`)
+            .setDescription(`Posiciona a imagem na ${BANNER_POS_LABELS[pos].toLowerCase()} do container`)
             .setValue(pos)
             .setDefault(pos === bannerPos)
         )
       );
 
-    if (embedBanner) {
-      outsideRows.push(new ActionRowBuilder().addComponents(posSelect));
-    }
+    outsideRows.push(new ActionRowBuilder().addComponents(posSelect));
 
     outsideRows.push(
       ...pairRows([
@@ -745,59 +743,59 @@ function buildTicketsView(options = {}) {
     return withOutsideRows(sampleContainer, outsideRows);
   }
 
-  if (mode === 'edit_cat' && categories.length > 0) {
-    const editSelect = new StringSelectMenuBuilder()
-      .setCustomId('panel_tkt_cat_pick_edit')
-      .setPlaceholder('Escolha uma categoria para editar')
-      .addOptions(
-        categories.slice(0, 25).map((c) =>
-          new StringSelectMenuOptionBuilder()
-            .setLabel(theme.truncate(c.label, 95))
-            .setDescription(theme.truncate(c.description || 'Editar nome e descrição', 95))
-            .setValue(c.key)
-        )
-      );
-    outsideRows.push(new ActionRowBuilder().addComponents(editSelect));
-  }
+  if (mode === 'cats') {
+    if (categories.length > 0) {
+      const editSelect = new StringSelectMenuBuilder()
+        .setCustomId('panel_tkt_cat_pick_edit')
+        .setPlaceholder('Selecionar categoria para editar')
+        .addOptions(
+          categories.slice(0, 25).map((c) =>
+            new StringSelectMenuOptionBuilder()
+              .setLabel(theme.truncate(c.label, 95))
+              .setDescription(theme.truncate(c.description || 'Editar nome e descrição', 95))
+              .setValue(c.key)
+          )
+        );
 
-  if (mode === 'delete_cat' && categories.length > 0) {
-    const delSelect = new StringSelectMenuBuilder()
-      .setCustomId('panel_tkt_cat_pick_delete')
-      .setPlaceholder('Escolha uma categoria para remover')
-      .addOptions(
-        categories.slice(0, 25).map((c) =>
-          new StringSelectMenuOptionBuilder()
-            .setLabel(theme.truncate(`Remover: ${c.label}`, 95))
-            .setDescription(theme.truncate(c.description || 'Excluir esta categoria', 95))
-            .setValue(c.key)
-        )
+      const delSelect = new StringSelectMenuBuilder()
+        .setCustomId('panel_tkt_cat_pick_delete')
+        .setPlaceholder('Selecionar categoria para remover')
+        .addOptions(
+          categories.slice(0, 25).map((c) =>
+            new StringSelectMenuOptionBuilder()
+              .setLabel(theme.truncate(`Remover: ${c.label}`, 95))
+              .setDescription(theme.truncate(c.description || 'Excluir esta categoria', 95))
+              .setValue(c.key)
+          )
+        );
+
+      outsideRows.push(
+        new ActionRowBuilder().addComponents(editSelect),
+        new ActionRowBuilder().addComponents(delSelect)
       );
-    outsideRows.push(new ActionRowBuilder().addComponents(delSelect));
+    }
+
+    outsideRows.push(
+      ...pairRows([
+        makeButton({ customId: 'panel_tkt_add_cat', label: '+ Nova Categoria', style: ButtonStyle.Success }),
+        makeBackButton('panel_nav:tickets'),
+      ])
+    );
+
+    return withOutsideRows(sampleContainer, outsideRows);
   }
 
   outsideRows.push(
     ...pairRows([
-      makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_tkt_publish', label: 'Publicar', emoji: emojis.tickets, style: ButtonStyle.Success }),
+      makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_manage_cats', label: 'Editar Categoria', style: ButtonStyle.Primary }),
       makeButton({
         customId: 'panel_tkt_sync',
         label: 'Sincronizar',
         emoji: UI_EMOJI.sync,
         style: ButtonStyle.Secondary,
         disabled: !panelCh || !panelMsg,
-      }),
-      makeButton({ customId: 'panel_tkt_add_cat', label: '+ Categoria', style: ButtonStyle.Success }),
-      makeButton({
-        customId: 'panel_tkt_open_edit_cat',
-        label: 'Editar Categoria',
-        style: ButtonStyle.Primary,
-        disabled: categories.length === 0,
-      }),
-      makeButton({
-        customId: 'panel_tkt_open_del_cat',
-        label: '- Categoria',
-        style: ButtonStyle.Danger,
-        disabled: categories.length === 0,
       }),
       makeBackButton('panel_nav:home'),
     ])
@@ -1025,8 +1023,8 @@ function buildRolesSelectView() {
     new ActionRowBuilder().addComponents(staffSelect),
     new ActionRowBuilder().addComponents(adminSelect),
     ...pairRows([
-      makeCancelButton('panel_clear_roles:staff', 'Limpar Staff', ButtonStyle.Danger),
-      makeCancelButton('panel_clear_roles:admin', 'Limpar Admin', ButtonStyle.Danger),
+      makeCancelButton('panel_clear_roles:staff', 'Limpar Staff', { disabled: staffRoles.length === 0 }),
+      makeCancelButton('panel_clear_roles:admin', 'Limpar Admin', { disabled: adminRoles.length === 0 }),
       makeBackButton('panel_nav:config'),
     ]),
   ]);
@@ -1995,6 +1993,11 @@ async function handlePanelInteraction(interaction) {
     return true;
   }
 
+  if (interaction.isButton() && customId === 'panel_tkt_manage_cats') {
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'cats' })));
+    return true;
+  }
+
   if (interaction.isButton() && customId === 'panel_tkt_sync') {
     await replyLoading(interaction, 'Sincronizando painel de tickets...');
     try {
@@ -2086,15 +2089,10 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Categoria Salva`,
         message: `Categoria **${created.label}** adicionada.`,
-        actionRows: backRow('panel_nav:tickets'),
+        actionRows: backRow('panel_tkt_manage_cats'),
         ephemeral: true,
       })
     );
-    return true;
-  }
-
-  if (interaction.isButton() && customId === 'panel_tkt_open_edit_cat') {
-    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'edit_cat' })));
     return true;
   }
 
@@ -2107,7 +2105,7 @@ async function handlePanelInteraction(interaction) {
           type: 'warning',
           title: `${emojis.warn} Categoria Não Encontrada`,
           message: 'Essa categoria não existe mais.',
-          actionRows: backRow('panel_nav:tickets'),
+          actionRows: backRow('panel_tkt_manage_cats'),
           ephemeral: true,
         })
       );
@@ -2152,15 +2150,10 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Categoria Atualizada`,
         message: `Categoria **${updated.label}** salva e sincronizada.`,
-        actionRows: backRow('panel_nav:tickets'),
+        actionRows: backRow('panel_tkt_manage_cats'),
         ephemeral: true,
       })
     );
-    return true;
-  }
-
-  if (interaction.isButton() && customId === 'panel_tkt_open_del_cat') {
-    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'delete_cat' })));
     return true;
   }
 
@@ -2169,13 +2162,13 @@ async function handlePanelInteraction(interaction) {
     const target = ticketService.getTicketCategories().find((c) => c.key === key);
     ticketService.removeTicketCategoryByKey(key);
     await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
-    await interaction.update(buildV2UpdatePayload(buildTicketsView()));
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'cats' })));
     await interaction.followUp(
       buildStatusPayload({
         type: 'warning',
         title: `${emojis.warn} Categoria Removida`,
         message: `Categoria **${target?.label || key}** removida.`,
-        actionRows: backRow('panel_nav:tickets'),
+        actionRows: backRow('panel_tkt_manage_cats'),
         ephemeral: true,
       })
     );
