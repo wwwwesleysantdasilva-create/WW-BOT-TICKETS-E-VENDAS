@@ -37,10 +37,10 @@ const { logEvent } = require('./auditService');
 const { generateChannelTranscript } = require('../utils/transcriptGenerator');
 
 const DEFAULT_TICKET_CATEGORIES = [
-  { key: 'suporte', label: 'Suporte Técnico', description: 'Ajuda com produtos adquiridos e configuração.' },
-  { key: 'pre_venda', label: 'Dúvidas Pré-Venda', description: 'Informações antes de realizar sua compra.' },
-  { key: 'financeiro', label: 'Financeiro / MED', description: 'Pagamentos, comprovantes e questões financeiras.' },
-  { key: 'parcerias', label: 'Parcerias', description: 'Propostas comerciais e divulgação.' },
+  { key: 'suporte', label: 'Suporte Técnico', description: 'Ajuda com produtos adquiridos e configuração.', emoji: '' },
+  { key: 'pre_venda', label: 'Dúvidas Pré-Venda', description: 'Informações antes de realizar sua compra.', emoji: '' },
+  { key: 'financeiro', label: 'Financeiro / MED', description: 'Pagamentos, comprovantes e questões financeiras.', emoji: '' },
+  { key: 'parcerias', label: 'Parcerias', description: 'Propostas comerciais e divulgação.', emoji: '' },
 ];
 
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
@@ -372,6 +372,7 @@ function getTicketCategories() {
       key: String(c.key).trim().toLowerCase(),
       label: String(c.label).trim(),
       description: String(c.description || '').trim(),
+      emoji: String(c.emoji || '').trim(),
     }));
 }
 
@@ -395,10 +396,15 @@ function buildCategoryKeyFromLabel(label, existingCategories = []) {
   return `${base}_${suffix}`;
 }
 
-function upsertTicketCategory({ key = null, label, description = '' }) {
+function upsertTicketCategory({ key = null, label, description = '', emoji = '' }) {
   const cleanLabel = String(label || '').trim();
   if (!cleanLabel) throw new Error('Informe o nome da categoria.');
   const cleanDesc = String(description || '').trim() || 'Atendimento especializado.';
+  const cleanEmoji = String(emoji || '').trim();
+
+  if (cleanEmoji && typeof emojis.learnFromText === 'function') {
+    emojis.learnFromText(cleanEmoji);
+  }
 
   const current = getTicketCategories();
   const normalizedKey = key
@@ -412,6 +418,7 @@ function upsertTicketCategory({ key = null, label, description = '' }) {
     key: normalizedKey,
     label: cleanLabel,
     description: cleanDesc,
+    emoji: cleanEmoji,
   };
 
   if (idx >= 0) {
@@ -698,7 +705,11 @@ function buildTicketPanelContainer({ preview = false } = {}) {
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
     const catLines = categories.length
       ? categories
-          .map((c) => `${arrowEmoji} **${c.label}** — ${c.description || 'Atendimento especializado.'}`)
+          .map((c) => {
+            const resolvedCustom = c.emoji ? emojis.resolveText(c.emoji).trim() : '';
+            const prefix = resolvedCustom || arrowEmoji;
+            return `${prefix} **${c.label}** — ${c.description || 'Atendimento especializado.'}`;
+          })
           .join('\n')
       : 'Nenhuma categoria disponível no momento.';
 
@@ -724,7 +735,9 @@ function buildTicketPanelContainer({ preview = false } = {}) {
             .setLabel(theme.truncate(c.label, 95))
             .setDescription(theme.truncate(c.description || 'Abrir atendimento', 95))
             .setValue(c.key);
-          if (ticketOptEmoji) opt.setEmoji(ticketOptEmoji);
+          const customOptEmoji = c.emoji ? safeComponentEmoji(c.emoji) : undefined;
+          const finalEmoji = customOptEmoji || ticketOptEmoji;
+          if (finalEmoji) opt.setEmoji(finalEmoji);
           return opt;
         })
       );
