@@ -48,19 +48,6 @@ const DEFAULT_TICKET_CATEGORIES = [
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
 const SCHEDULE_LINK = 'https://discord.com/channels/14577838';
 
-const TICKET_EMOJI = {
-  support: emojis.tickets || '<:suporte_emoji:1558760623582478437>',
-  chats: emojis.chats || '<:chats:1582772657420771370>',
-  image: emojis.image || '<:image:1582772819555524688>',
-  members: emojis.members || '<:gratian_membros:1582748448258523167>',
-  shield: emojis.shield || '<:escudo:1473536744954662965>',
-  scan: emojis.scan || '<:lupa_Ghost:1457210126573244579>',
-  welcome: emojis.welcome || '<:welcome:1539037082356424775>',
-  clock: emojis.clock || '<:n_relogio:1571124790289244231>',
-  arrow: emojis.arrow || '<:setinha:1549112833642336286>',
-  stock: emojis.stock || '<:package1:1571125254733041725>',
-};
-
 let scheduleWatcherStarted = false;
 let scheduleCheckRunning = false;
 let ticketSchemaChecked = false;
@@ -76,6 +63,32 @@ function ensureTicketExtraColumns() {
     db.exec('ALTER TABLE tickets ADD COLUMN linked_order_id TEXT');
   }
   ticketSchemaChecked = true;
+}
+
+function getEmoji(key, fallback = '') {
+  return emojis.get(key) || fallback;
+}
+
+function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
+  const container = createContainer({
+    color: null,
+    sections: [`${getEmoji('loading', '<a:loading:1562856824267472906>')} **${text}**`],
+  });
+  return buildV2Payload(container, { ephemeral });
+}
+
+function stripFlags(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const { flags: _ignored, ...rest } = payload;
+  return rest;
+}
+
+function makeRedirectRow(url, label = 'Ir para o ticket') {
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url)
+    ),
+  ];
 }
 
 function getCustomerSlug(user) {
@@ -121,13 +134,7 @@ function generateSequentialTicketId() {
 
 function safeComponentEmoji(raw) {
   if (!raw) return undefined;
-  if (typeof emojis.toComponent === 'function') {
-    const parsed = emojis.toComponent(raw);
-    if (parsed) return parsed;
-  }
-  const match = String(raw).trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
-  if (!match) return undefined;
-  return { animated: match[1] === 'a', name: match[2], id: match[3] };
+  return emojis.toComponent(raw);
 }
 
 function resolveAccentColor(color, fallback = 0x22c55e) {
@@ -346,9 +353,9 @@ function getTicketHoursConfig() {
 function buildTicketHoursBlock() {
   const cfg = getTicketHoursConfig();
   return [
-    `**${TICKET_EMOJI.clock} Horario de atendimento:**`,
-    `${TICKET_EMOJI.arrow} Segunda a sexta Das : [${cfg.start}](${SCHEDULE_LINK}) ~ [ ${cfg.end}](${SCHEDULE_LINK})`,
-    `${TICKET_EMOJI.arrow} Finais de semana : [${cfg.weekend} ](${SCHEDULE_LINK})`,
+    `**${getEmoji('clock', '<:n_relogio:1571124790289244231>')} Horario de atendimento:**`,
+    `${getEmoji('arrow', '<:setinha:1549112833642336286>')} Segunda a sexta Das : [${cfg.start}](${SCHEDULE_LINK}) ~ [ ${cfg.end}](${SCHEDULE_LINK})`,
+    `${getEmoji('arrow', '<:setinha:1549112833642336286>')} Finais de semana : [${cfg.weekend} ](${SCHEDULE_LINK})`,
   ].join('\n');
 }
 
@@ -430,6 +437,7 @@ function isWithinTicketHours() {
 
 async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
   if (!client) return null;
+  await emojis.syncFromClient(client).catch(() => {});
   const cfg = getTicketHoursConfig();
 
   if (!cfg.announceChannelId) return null;
@@ -459,6 +467,7 @@ async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
 
   const storeName = getSetting('store_name', 'WW SENSI');
   const panelChId = getSetting('ticket_panel_channel_id', '');
+  const clockEmoji = getEmoji('clock', '<:n_relogio:1571124790289244231>');
   const hoursBlock = buildTicketHoursBlock();
 
   const container = new ContainerBuilder().setAccentColor(
@@ -473,7 +482,7 @@ async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
       : '';
     container.addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        `### ${TICKET_EMOJI.clock} Atendimento Online\n\nNosso suporte está disponível agora.${openHint}\n\n${hoursBlock}`
+        `### ${clockEmoji} Atendimento Online\n\nNosso suporte está disponível agora.${openHint}\n\n${hoursBlock}`
       )
     );
   } else {
@@ -482,7 +491,7 @@ async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
       : '\n\nVocê ainda pode abrir seu ticket normalmente e responderemos assim que retornarmos.';
     container.addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        `### ${TICKET_EMOJI.clock} Atendimento Indisponível\n\nNosso expediente foi encerrado no momento.${offlineHint}\n\n${hoursBlock}`
+        `### ${clockEmoji} Atendimento Indisponível\n\nNosso expediente foi encerrado no momento.${offlineHint}\n\n${hoursBlock}`
       )
     );
   }
@@ -499,7 +508,9 @@ async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
 }
 
 function startTicketScheduleWatcher(client) {
-  if (scheduleWatcherStarted || !client) return;
+  if (!client) return;
+  emojis.syncFromClient(client).catch(() => {});
+  if (scheduleWatcherStarted) return;
   scheduleWatcherStarted = true;
 
   const timer = setInterval(async () => {
@@ -553,20 +564,27 @@ function buildBannerGalleryBlock(bannerUrl) {
 
 function buildTicketPanelContainer({ preview = false } = {}) {
   const storeName = getSetting('store_name', 'WW SENSI');
-  const title = getSetting('ticket_panel_title', `Central de Atendimento — ${storeName}`);
-  const description = getSetting(
-    'ticket_panel_description',
-    'Selecione abaixo a categoria correspondente ao seu assunto para abrir um tópico privado com a equipe.'
+  const title = emojis.resolveText(getSetting('ticket_panel_title', `Central de Atendimento — ${storeName}`));
+  const description = emojis.resolveText(
+    getSetting(
+      'ticket_panel_description',
+      'Selecione abaixo a categoria correspondente ao seu assunto para abrir um tópico privado com a equipe.'
+    )
   );
   const bannerRaw = getSetting('ticket_panel_banner_url', '').trim();
   const bannerUrl = /^https?:\/\//i.test(bannerRaw) ? bannerRaw : null;
   const bannerPos = getTicketPanelBannerPosition();
   const showCategories = getTicketPanelShowCategories();
   const showHours = getTicketHoursConfig().enabled;
-  const footer = getSetting(
-    'ticket_panel_footer',
-    'Todos os atendimentos são registrados e possuem transcript automático.'
+  const footer = emojis.resolveText(
+    getSetting(
+      'ticket_panel_footer',
+      'Todos os atendimentos são registrados e possuem transcript automático.'
+    )
   );
+
+  const supportEmoji = getEmoji('tickets', '<:suporte_emoji:1558760623582478437>');
+  const arrowEmoji = getEmoji('arrow', '<:setinha:1549112833642336286>');
 
   const categories = getTicketCategories();
   const container = new ContainerBuilder();
@@ -577,7 +595,7 @@ function buildTicketPanelContainer({ preview = false } = {}) {
   }
 
   container.addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(`### ${TICKET_EMOJI.support} ${title}\n\n${theme.truncate(description, 2200)}`)
+    new TextDisplayBuilder().setContent(`### ${supportEmoji} ${title}\n\n${theme.truncate(description, 2200)}`)
   );
 
   if (showHours) {
@@ -591,7 +609,7 @@ function buildTicketPanelContainer({ preview = false } = {}) {
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
     const catLines = categories.length
       ? categories
-          .map((c) => `${TICKET_EMOJI.arrow} **${c.label}** — ${c.description || 'Atendimento especializado.'}`)
+          .map((c) => `${arrowEmoji} **${c.label}** — ${c.description || 'Atendimento especializado.'}`)
           .join('\n')
       : 'Nenhuma categoria disponível no momento.';
 
@@ -606,7 +624,7 @@ function buildTicketPanelContainer({ preview = false } = {}) {
   }
 
   if (categories.length > 0) {
-    const ticketOptEmoji = safeComponentEmoji(TICKET_EMOJI.support);
+    const ticketOptEmoji = safeComponentEmoji(supportEmoji);
     const select = new StringSelectMenuBuilder()
       .setCustomId(preview ? 'ticket_open_select_preview' : 'ticket_open_select')
       .setPlaceholder('Selecione a categoria do seu atendimento')
@@ -643,6 +661,7 @@ function buildTicketPanelContainer({ preview = false } = {}) {
 
 async function publishTicketPanel(client, channelId) {
   startTicketScheduleWatcher(client);
+  await emojis.syncFromClient(client).catch(() => {});
   const channel = await client.channels.fetch(channelId);
   if (!channel || !channel.isTextBased()) throw new Error('Canal inválido para painel de tickets.');
 
@@ -654,6 +673,7 @@ async function publishTicketPanel(client, channelId) {
 
 async function refreshTicketPanel(client, { strict = false } = {}) {
   startTicketScheduleWatcher(client);
+  await emojis.syncFromClient(client).catch(() => {});
   try {
     const channelId = getSetting('ticket_panel_channel_id', '');
     const messageId = getSetting('ticket_panel_message_id', '');
@@ -687,14 +707,14 @@ async function refreshTicketPanel(client, { strict = false } = {}) {
 
 function buildPurchaseDetectionComponents(ticket, orders, { guildId = null, guildIconUrl = null, isThreadPanel = true } = {}) {
   const storeName = getSetting('store_name', 'WW SENSI');
+  const stockEmojiStr = getEmoji('stock', '<:package1:1571125254733041725>');
   const displayOrders = orders.slice(0, 4);
 
-  const container = new ContainerBuilder()
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `### ${TICKET_EMOJI.stock} Compras Detectadas\n-# Encontramos produto(s) adquirido(s) na sua conta. Se o atendimento for sobre algum deles, selecione abaixo:`
-      )
-    );
+  const container = new ContainerBuilder().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(
+      `### ${stockEmojiStr} Compras Detectadas\n-# Encontramos produto(s) adquirido(s) na sua conta. Se o atendimento for sobre algum deles, selecione abaixo:`
+    )
+  );
 
   for (const o of displayOrders) {
     const baseName = o.product_name || 'Produto';
@@ -752,7 +772,7 @@ function buildPurchaseDetectionComponents(ticket, orders, { guildId = null, guil
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(footerText));
 
-  const stockEmoji = safeComponentEmoji(TICKET_EMOJI.stock);
+  const stockEmoji = safeComponentEmoji(stockEmojiStr);
   const orderSelect = new StringSelectMenuBuilder()
     .setCustomId(`ticket_pick_order:${ticket.ticket_id}`)
     .setPlaceholder('Selecione o produto referente à sua dúvida')
@@ -784,7 +804,7 @@ function buildPurchaseDetectionComponents(ticket, orders, { guildId = null, guil
       .setCustomId(`ticket_dismiss_purchase:${ticket.ticket_id}`)
       .setLabel('Não é sobre uma compra')
       .setStyle(ButtonStyle.Secondary);
-    const errEmoji = safeComponentEmoji(emojis.error);
+    const errEmoji = safeComponentEmoji(getEmoji('error'));
     if (errEmoji) dismissBtn.setEmoji(errEmoji);
     outsideRows.push(new ActionRowBuilder().addComponents(dismissBtn));
   }
@@ -806,11 +826,11 @@ function applyOpenTicketPlaceholders(template, { ticket, storeName, dateStr }) {
 function buildHowItWorksText() {
   return [
     '**Como funciona:**',
-    `${TICKET_EMOJI.chats} 1. Descreva seu problema`,
+    `${getEmoji('chats', '<:chats:1582772657420771370>')} 1. Descreva seu problema`,
     '-# Explique detalhadamente o que aconteceu.',
-    `${TICKET_EMOJI.image} 2. Envie evidências`,
+    `${getEmoji('image', '<:image:1582772819555524688>')} 2. Envie evidências`,
     '-# Se necessário, envie prints ou vídeos aqui mesmo.',
-    `${TICKET_EMOJI.members} 3. Aguarde o atendimento`,
+    `${getEmoji('members', '<:gratian_membros:1582748448258523167>')} 3. Aguarde o atendimento`,
     '-# Nossa equipe analisará sua solicitação.',
   ].join('\n');
 }
@@ -818,6 +838,9 @@ function buildHowItWorksText() {
 function buildTicketControlComponents(ticket, { preview = false, outsideHours = false } = {}) {
   const storeName = getSetting('store_name', 'WW SENSI');
   const dateDotStr = formatTicketDateBR(ticket.created_at);
+  const shieldEmoji = getEmoji('shield', '<:escudo:1473536744954662965>');
+  const supportEmoji = getEmoji('tickets', '<:suporte_emoji:1558760623582478437>');
+  const stockEmojiStr = getEmoji('stock', '<:package1:1571125254733041725>');
 
   const rawTitle = getSetting('ticket_open_title', 'Central de Atendimento');
   const rawDesc = getSetting('ticket_open_description', 'Seu atendimento foi iniciado com sucesso.');
@@ -827,14 +850,18 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
   const detectPurchase = getTicketOpenDetectPurchase();
   const rawFooter = getSetting(
     'ticket_open_footer',
-    `${TICKET_EMOJI.shield} Atendimento oficial {store}. Não compartilhe senhas ou códigos.`
+    `${shieldEmoji} Atendimento oficial {store}. Não compartilhe senhas ou códigos.`
   );
 
-  const resolvedTitle = applyOpenTicketPlaceholders(rawTitle, { ticket, storeName, dateStr: dateDotStr });
+  const resolvedTitle = emojis.resolveText(
+    applyOpenTicketPlaceholders(rawTitle, { ticket, storeName, dateStr: dateDotStr })
+  );
   const resolvedDesc = rawDesc
-    ? applyOpenTicketPlaceholders(rawDesc, { ticket, storeName, dateStr: dateDotStr })
+    ? emojis.resolveText(applyOpenTicketPlaceholders(rawDesc, { ticket, storeName, dateStr: dateDotStr }))
     : '';
-  const resolvedFooter = applyOpenTicketPlaceholders(rawFooter, { ticket, storeName, dateStr: dateDotStr });
+  const resolvedFooter = emojis.resolveText(
+    applyOpenTicketPlaceholders(rawFooter, { ticket, storeName, dateStr: dateDotStr })
+  );
 
   const statusColorMap = {
     OPEN: null,
@@ -859,18 +886,19 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
   const linkedOrder = ticket.linked_order_id ? getOrderSummaryById(ticket.linked_order_id) : null;
   if (linkedOrder) {
     const prodLabel =
-      linkedOrder.variation_name && linkedOrder.variation_name.toLowerCase() !== String(linkedOrder.product_name || '').toLowerCase()
+      linkedOrder.variation_name &&
+      linkedOrder.variation_name.toLowerCase() !== String(linkedOrder.product_name || '').toLowerCase()
         ? `${linkedOrder.product_name} (${linkedOrder.variation_name})`
         : linkedOrder.product_name || 'Produto';
     infoLines.push(`-# Produto vinculado: **${prodLabel}** (\`#${linkedOrder.order_id}\`)`);
   }
 
   if (outsideHours) {
-    infoLines.push(`-# ${emojis.warn} Aberto fora do horário de expediente.`);
+    infoLines.push(`-# ${getEmoji('warn')} Aberto fora do horário de expediente.`);
   }
 
   if (preview && detectPurchase) {
-    infoLines.push(`-# ${TICKET_EMOJI.stock} Detecção de compra ativa (painel de produtos abre ao iniciar).`);
+    infoLines.push(`-# ${stockEmojiStr} Detecção de compra ativa (painel de produtos abre ao iniciar).`);
   }
 
   const container = new ContainerBuilder();
@@ -885,8 +913,8 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
   }
 
   const headerText = resolvedDesc
-    ? `### ${TICKET_EMOJI.support} ${resolvedTitle}\n${theme.truncate(resolvedDesc, 1500)}`
-    : `### ${TICKET_EMOJI.support} ${resolvedTitle}`;
+    ? `### ${supportEmoji} ${resolvedTitle}\n${theme.truncate(resolvedDesc, 1500)}`
+    : `### ${supportEmoji} ${resolvedTitle}`;
 
   container
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText))
@@ -900,9 +928,10 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
   }
 
   if (resolvedFooter) {
+    const formattedFooter = resolvedFooter.startsWith('-#') ? resolvedFooter : `-# ${resolvedFooter}`;
     container
       .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${theme.truncate(resolvedFooter, 500)}`));
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(formattedFooter, 500)));
   }
 
   const teamRoleIds = getTeamRoleIds();
@@ -922,12 +951,12 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
     return topComponents;
   }
 
-  const opt = (label, description, value, emojiRaw) => {
+  const opt = (label, description, value, emojiKey) => {
     const o = new StringSelectMenuOptionBuilder()
       .setLabel(label)
       .setDescription(description)
       .setValue(value);
-    const em = safeComponentEmoji(emojiRaw);
+    const em = safeComponentEmoji(emojiKey);
     if (em) o.setEmoji(em);
     return o;
   };
@@ -936,14 +965,14 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
     .setCustomId(`ticket_more_options:${ticket.ticket_id}`)
     .setPlaceholder('Ver mais opções')
     .addOptions(
-      opt('Scan do Cliente (Staff)', 'Consultar compras, cargos, score de risco e MEDs', 'SCAN_USER', TICKET_EMOJI.scan),
-      opt('Vincular Compra / Produto', 'Abrir painel com produtos comprados e vincular ao ticket', 'LINK_ORDER', TICKET_EMOJI.stock),
-      opt('Status: Aguardando Staff', 'Alterar status do atendimento para aguardando equipe', 'STATUS:WAITING_STAFF', TICKET_EMOJI.clock),
-      opt('Status: Em Atendimento', 'Alterar status do atendimento para em andamento', 'STATUS:CLAIMED', emojis.check),
-      opt('Status: Aguardando Cliente', 'Alterar status do atendimento para aguardando resposta', 'STATUS:WAITING_CUSTOMER', TICKET_EMOJI.chats),
-      opt('Renomear Tópico (Staff)', 'Definir um nome personalizado para este canal', 'RENAME_THREAD', emojis.config),
-      opt('Transferir Atendimento (Staff)', 'Passar este ticket para outro membro da equipe', 'TRANSFER_CLAIM', TICKET_EMOJI.members),
-      opt('Prévia do Transcript (Staff)', 'Baixar histórico atual em HTML sem fechar o ticket', 'SEND_TRANSCRIPT', emojis.link)
+      opt('Scan do Cliente (Staff)', 'Consultar compras, cargos, score de risco e MEDs', 'SCAN_USER', 'scan'),
+      opt('Vincular Compra / Produto', 'Abrir painel com produtos comprados e vincular ao ticket', 'LINK_ORDER', 'stock'),
+      opt('Status: Aguardando Staff', 'Alterar status do atendimento para aguardando equipe', 'STATUS:WAITING_STAFF', 'clock'),
+      opt('Status: Em Atendimento', 'Alterar status do atendimento para em andamento', 'STATUS:CLAIMED', 'check'),
+      opt('Status: Aguardando Cliente', 'Alterar status do atendimento para aguardando resposta', 'STATUS:WAITING_CUSTOMER', 'chats'),
+      opt('Renomear Tópico (Staff)', 'Definir um nome personalizado para este canal', 'RENAME_THREAD', 'config'),
+      opt('Transferir Atendimento (Staff)', 'Passar este ticket para outro membro da equipe', 'TRANSFER_CLAIM', 'members'),
+      opt('Prévia do Transcript (Staff)', 'Baixar histórico atual em HTML sem fechar o ticket', 'SEND_TRANSCRIPT', 'link')
     );
 
   const rowSelect = new ActionRowBuilder().addComponents(moreSelect);
@@ -953,28 +982,28 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
     .setLabel(ticket.claimed_by ? 'Assumido' : 'Assumir')
     .setStyle(ButtonStyle.Success)
     .setDisabled(Boolean(ticket.claimed_by));
-  const claimEmoji = safeComponentEmoji(TICKET_EMOJI.welcome);
+  const claimEmoji = safeComponentEmoji('welcome');
   if (claimEmoji) claimBtn.setEmoji(claimEmoji);
 
   const notifyBtn = new ButtonBuilder()
     .setCustomId(`ticket_notify:${ticket.ticket_id}`)
     .setLabel('Notificar DM')
     .setStyle(ButtonStyle.Primary);
-  const notifyEmoji = safeComponentEmoji(emojis.notify);
+  const notifyEmoji = safeComponentEmoji('notify');
   if (notifyEmoji) notifyBtn.setEmoji(notifyEmoji);
 
   const membersBtn = new ButtonBuilder()
     .setCustomId(`ticket_members:${ticket.ticket_id}`)
     .setLabel('Membros')
     .setStyle(ButtonStyle.Secondary);
-  const membersEmoji = safeComponentEmoji(TICKET_EMOJI.members);
+  const membersEmoji = safeComponentEmoji('members');
   if (membersEmoji) membersBtn.setEmoji(membersEmoji);
 
   const closeBtn = new ButtonBuilder()
     .setCustomId(`ticket_close:${ticket.ticket_id}`)
     .setLabel('Fechar')
     .setStyle(ButtonStyle.Danger);
-  const closeEmoji = safeComponentEmoji(emojis.error);
+  const closeEmoji = safeComponentEmoji('error');
   if (closeEmoji) closeBtn.setEmoji(closeEmoji);
 
   const rowButtons1 = new ActionRowBuilder().addComponents(claimBtn, notifyBtn);
@@ -1080,6 +1109,7 @@ async function buildCustomerScanContainer(interaction, ticket) {
     `**Alertas:** ${flags.length ? flags.join(' | ') : 'Nenhum alerta ativo'}`,
   ].join('\n');
 
+  const arrowEmoji = getEmoji('arrow', '<:setinha:1549112833642336286>');
   const ordersSection = orders.length
     ? [
         `**Últimos Pedidos (${orders.length})**`,
@@ -1088,7 +1118,7 @@ async function buildCustomerScanContainer(interaction, ticket) {
             o.variation_name && o.variation_name !== o.product_name
               ? `${o.product_name} (${o.variation_name})`
               : o.product_name || 'Produto';
-          return `${TICKET_EMOJI.arrow} \`#${o.order_id}\` — **${prod}** • \`${theme.formatCurrency(o.amount_net_cents)}\` • ${o.status} (${formatShortDateBR(o.delivered_at || o.paid_at || o.created_at)})`;
+          return `${arrowEmoji} \`#${o.order_id}\` — **${prod}** • \`${theme.formatCurrency(o.amount_net_cents)}\` • ${o.status} (${formatShortDateBR(o.delivered_at || o.paid_at || o.created_at)})`;
         }),
       ].join('\n')
     : '**Últimos Pedidos**\nNenhuma compra confirmada encontrada neste ID.';
@@ -1102,7 +1132,7 @@ async function buildCustomerScanContainer(interaction, ticket) {
 
   return createContainer({
     color,
-    title: `${TICKET_EMOJI.scan} Scan do Cliente — #${ticket.ticket_id}`,
+    title: `${getEmoji('scan', '<:lupa_Ghost:1457210126573244579>')} Scan do Cliente — #${ticket.ticket_id}`,
     sections: [profileSection, statsSection, ordersSection],
     footer: 'Consulta interna visível apenas para Staff.',
   });
@@ -1123,7 +1153,7 @@ function buildTicketMembersManageView(ticket) {
 
   const container = createContainer({
     color: null,
-    title: `${TICKET_EMOJI.members} Gerenciar Membros — #${ticket.ticket_id}`,
+    title: `${getEmoji('members', '<:gratian_membros:1582748448258523167>')} Gerenciar Membros — #${ticket.ticket_id}`,
     sections: [
       `Cliente titular: <@${ticket.discord_id}>\nSelecione direto nos menus abaixo quem você deseja adicionar ou remover deste tópico privado:`,
     ],
@@ -1139,26 +1169,30 @@ function buildTicketMembersManageView(ticket) {
 async function openTicket(interaction, categoryKey) {
   ensureTicketExtraColumns();
   startTicketScheduleWatcher(interaction.client);
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  await interaction.reply(buildLoadingPayload('Criando seu ticket...', true));
 
   const db = getDb();
   const categories = getTicketCategories();
   const category = categories.find((c) => c.key === categoryKey);
   if (!category) {
     return interaction.editReply(
-      buildStatusPayload({ type: 'danger', title: `${emojis.error} Categoria Inválida`, message: 'Categoria não encontrada.', ephemeral: true })
+      stripFlags(
+        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Categoria Inválida`, message: 'Categoria não encontrada.', ephemeral: true })
+      )
     );
   }
 
   const hoursEval = evaluateTicketBusinessHours();
   if (hoursEval.enabled && !hoursEval.isOpen && hoursEval.config.blockOutside) {
     return interaction.editReply(
-      buildStatusPayload({
-        type: 'warning',
-        title: `${TICKET_EMOJI.clock} Atendimento Indisponível`,
-        message: `Estamos fora do horário de expediente no momento.\n\n${buildTicketHoursBlock()}`,
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'warning',
+          title: `${getEmoji('clock')} Atendimento Indisponível`,
+          message: `Estamos fora do horário de expediente no momento.\n\n${buildTicketHoursBlock()}`,
+          ephemeral: true,
+        })
+      )
     );
   }
 
@@ -1172,13 +1206,17 @@ async function openTicket(interaction, categoryKey) {
   if (existing && existing.channel_id) {
     const ch = await interaction.guild.channels.fetch(existing.channel_id).catch(() => null);
     if (ch && !ch.archived) {
+      const existingUrl = `https://discord.com/channels/${interaction.guildId}/${ch.id}`;
       return interaction.editReply(
-        buildStatusPayload({
-          type: 'warning',
-          title: `${emojis.warn} Ticket Já Aberto`,
-          message: `Você já possui um ticket aberto nesta categoria: <#${ch.id}> (#${existing.ticket_id}).`,
-          ephemeral: true,
-        })
+        stripFlags(
+          buildStatusPayload({
+            type: 'warning',
+            title: `${getEmoji('warn')} Ticket Já Aberto`,
+            message: `Você já possui um ticket aberto nesta categoria em <#${ch.id}> (#${existing.ticket_id}).`,
+            actionRows: makeRedirectRow(existingUrl, 'Ir para o ticket'),
+            ephemeral: true,
+          })
+        )
       );
     }
     db.prepare("UPDATE tickets SET status = 'CLOSED', closed_at = datetime('now') WHERE ticket_id = ?").run(existing.ticket_id);
@@ -1191,12 +1229,14 @@ async function openTicket(interaction, categoryKey) {
 
   if (!parentChannel || !parentChannel.isTextBased()) {
     return interaction.editReply(
-      buildStatusPayload({
-        type: 'danger',
-        title: `${emojis.error} Canal Inválido`,
-        message: 'Não foi possível identificar o canal de atendimento para abrir o tópico.',
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${getEmoji('error')} Canal Inválido`,
+          message: 'Não foi possível identificar o canal de atendimento para abrir o tópico.',
+          ephemeral: true,
+        })
+      )
     );
   }
 
@@ -1204,12 +1244,14 @@ async function openTicket(interaction, categoryKey) {
   const perms = parentChannel.permissionsFor(me);
   if (!perms?.has([PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads])) {
     return interaction.editReply(
-      buildStatusPayload({
-        type: 'danger',
-        title: `${emojis.error} Permissão Insuficiente`,
-        message: 'O bot precisa das permissões **Criar Tópicos Privados** e **Enviar Mensagens em Tópicos** neste canal.',
-        ephemeral: true,
-      })
+      stripFlags(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${getEmoji('error')} Permissão Insuficiente`,
+          message: 'O bot precisa das permissões **Criar Tópicos Privados** e **Enviar Mensagens em Tópicos** neste canal.',
+          ephemeral: true,
+        })
+      )
     );
   }
 
@@ -1242,14 +1284,12 @@ async function openTicket(interaction, categoryKey) {
 
   db.prepare('UPDATE tickets SET control_message_id = ? WHERE ticket_id = ?').run(controlMsg.id, ticketId);
 
-  // Garante acesso do cliente sem adicionar staff/gerente individualmente
   const customerInThread = await thread.members.fetch(user.id).catch(() => null);
   if (!customerInThread) {
     await thread.members.add(user.id).catch(() => {});
     cleanupThreadSystemMessages(thread, 500);
   }
 
-  // Abre automaticamente o painel visual de compras detectadas (se ativado e o cliente tiver pedidos)
   if (getTicketOpenDetectPurchase()) {
     const recentOrders = getUserConfirmedOrders(user.id, 10);
     if (recentOrders.length > 0) {
@@ -1270,13 +1310,20 @@ async function openTicket(interaction, categoryKey) {
     details: { categoryKey, channelId: thread.id, outsideHours },
   });
 
+  const ticketUrl = `https://discord.com/channels/${interaction.guildId}/${thread.id}`;
+  const createdContainer = new ContainerBuilder().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(
+      `### ${getEmoji('verified', getEmoji('check'))} Seu ticket foi criado com sucesso\nAtendimento aberto em <#${thread.id}>\n\n-# Protocolo \`#${ticketId}\``
+    )
+  );
+
   return interaction.editReply(
-    buildStatusPayload({
-      type: 'neutral',
-      title: `${TICKET_EMOJI.support} Ticket Criado`,
-      message: `Seu ticket privado foi aberto em <#${thread.id}> (#${ticketId}).`,
-      ephemeral: true,
-    })
+    stripFlags(
+      buildV2Payload(
+        withOutsideRows(createdContainer, makeRedirectRow(ticketUrl, 'Ir para o ticket')),
+        { ephemeral: true }
+      )
+    )
   );
 }
 
@@ -1335,7 +1382,7 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
         : [];
       const container = createContainer({
         color: null,
-        title: `${TICKET_EMOJI.support} Ticket Encerrado — #${ticket.ticket_id}`,
+        title: `${getEmoji('tickets')} Ticket Encerrado — #${ticket.ticket_id}`,
         sections: [
           [
             `**Cliente:** <@${ticket.discord_id}> (${ticket.discord_id})`,
@@ -1430,26 +1477,23 @@ async function handleTicketInteraction(interaction) {
     const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
     if (!ticket) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${emojis.error} Ticket Não Encontrado`, message: 'Este ticket não existe mais.', ephemeral: true })
+        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Ticket Não Encontrado`, message: 'Este ticket não existe mais.', ephemeral: true })
       );
       return true;
     }
 
     if (selected === 'SCAN_USER') {
       if (!(await ensureStaff(interaction))) return true;
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await interaction.reply(buildLoadingPayload('Consultando dados do cliente...', true));
       const scanContainer = await buildCustomerScanContainer(interaction, ticket);
-      await interaction.editReply({
-        flags: MessageFlags.IsComponentsV2,
-        components: [scanContainer],
-      });
+      await interaction.editReply(stripFlags(buildV2Payload(scanContainer, { ephemeral: true })));
       return true;
     }
 
     if (selected === 'LINK_ORDER') {
       if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${emojis.error} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode consultar compras.', ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode consultar compras.', ephemeral: true })
         );
         return true;
       }
@@ -1459,7 +1503,7 @@ async function handleTicketInteraction(interaction) {
         await interaction.reply(
           buildStatusPayload({
             type: 'warning',
-            title: `${emojis.warn} Nenhuma Compra Encontrada`,
+            title: `${getEmoji('warn')} Nenhuma Compra Encontrada`,
             message: 'Não encontramos compras confirmadas registradas nesta conta.',
             ephemeral: true,
           })
@@ -1515,7 +1559,7 @@ async function handleTicketInteraction(interaction) {
 
       const container = createContainer({
         color: null,
-        title: `${TICKET_EMOJI.members} Transferir Atendimento — #${ticket.ticket_id}`,
+        title: `${getEmoji('members')} Transferir Atendimento — #${ticket.ticket_id}`,
         sections: ['Selecione abaixo o membro da equipe que assumirá este chamado:'],
       });
 
@@ -1527,7 +1571,7 @@ async function handleTicketInteraction(interaction) {
 
     if (selected === 'SEND_TRANSCRIPT') {
       if (!(await ensureStaff(interaction))) return true;
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await interaction.reply(buildLoadingPayload('Gerando prévia do transcript...', true));
       try {
         const transcriptPath = await generateChannelTranscript(interaction.channel, {
           prefix: 'ticket-preview',
@@ -1544,21 +1588,20 @@ async function handleTicketInteraction(interaction) {
         const file = new AttachmentBuilder(transcriptPath, { name: path.basename(transcriptPath) });
         const container = createContainer({
           color: theme.colors.success,
-          title: `${emojis.check} Prévia do Transcript Gerada`,
+          title: `${getEmoji('check')} Prévia do Transcript Gerada`,
           sections: ['Arquivo HTML anexado acima (o ticket permanece aberto normalmente).'],
         });
-        await interaction.editReply({
-          flags: MessageFlags.IsComponentsV2,
-          components: [container],
-          files: [file],
-        });
+        await interaction.editReply(stripFlags(buildV2Payload(container, { files: [file], ephemeral: true })));
       } catch (err) {
         await interaction.editReply(
-          buildStatusPayload({
-            type: 'danger',
-            title: `${emojis.error} Erro ao Gerar Transcript`,
-            message: err.message || 'Não foi possível gerar o arquivo agora.',
-          })
+          stripFlags(
+            buildStatusPayload({
+              type: 'danger',
+              title: `${getEmoji('error')} Erro ao Gerar Transcript`,
+              message: err.message || 'Não foi possível gerar o arquivo agora.',
+              ephemeral: true,
+            })
+          )
         );
       }
       return true;
@@ -1573,7 +1616,7 @@ async function handleTicketInteraction(interaction) {
 
     if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${emojis.error} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode vincular pedidos.', ephemeral: true })
+        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode vincular pedidos.', ephemeral: true })
       );
       return true;
     }
@@ -1581,7 +1624,7 @@ async function handleTicketInteraction(interaction) {
     const order = getOrderSummaryById(orderId);
     if (!order || order.discord_id !== ticket.discord_id) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${emojis.error} Pedido Inválido`, message: 'Este pedido não pertence ao titular do ticket.', ephemeral: true })
+        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Pedido Inválido`, message: 'Este pedido não pertence ao titular do ticket.', ephemeral: true })
       );
       return true;
     }
@@ -1597,7 +1640,7 @@ async function handleTicketInteraction(interaction) {
 
     const confirmContainer = createContainer({
       color: theme.colors.success,
-      title: `${emojis.check} Compra Vinculada`,
+      title: `${getEmoji('check')} Compra Vinculada`,
       sections: [
         `Produto **${prodLabel}** (\`#${order.order_id}\`) vinculado ao atendimento e atualizado no painel principal.`,
       ],
@@ -1638,7 +1681,7 @@ async function handleTicketInteraction(interaction) {
       buildV2UpdatePayload(
         createContainer({
           color: theme.colors.success,
-          title: `${emojis.check} Atendimento Transferido`,
+          title: `${getEmoji('check')} Atendimento Transferido`,
           sections: [`Este ticket foi transferido para <@${newStaffId}>.`],
         })
       )
@@ -1683,7 +1726,7 @@ async function handleTicketInteraction(interaction) {
     const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
     if (!ticket) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${emojis.error} Ticket Não Encontrado`, message: 'Este ticket não existe mais.', ephemeral: true })
+        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Ticket Não Encontrado`, message: 'Este ticket não existe mais.', ephemeral: true })
       );
       return true;
     }
@@ -1691,7 +1734,7 @@ async function handleTicketInteraction(interaction) {
     if (action === 'ticket_dismiss_purchase') {
       if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${emojis.error} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode fechar este painel.', ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode fechar este painel.', ephemeral: true })
         );
         return true;
       }
@@ -1708,7 +1751,7 @@ async function handleTicketInteraction(interaction) {
         await interaction.reply(
           buildStatusPayload({
             type: 'warning',
-            title: `${emojis.warn} Já Assumido`,
+            title: `${getEmoji('warn')} Já Assumido`,
             message: `Este ticket já foi assumido por <@${ticket.claimed_by}>.`,
             ephemeral: true,
           })
@@ -1741,12 +1784,7 @@ async function handleTicketInteraction(interaction) {
       if (!(await ensureStaff(interaction))) return true;
       try {
         const userObj = await interaction.client.users.fetch(ticket.discord_id);
-        const linkBtn = new ActionRowBuilder().addComponents(
-          new ButtonBuilder()
-            .setLabel('Ir para o Ticket')
-            .setStyle(ButtonStyle.Link)
-            .setURL(`https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`)
-        );
+        const ticketUrl = `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`;
         const container = createContainer({
           color: theme.colors.warning,
           title: 'Sua Resposta é Aguardada no Ticket',
@@ -1754,13 +1792,15 @@ async function handleTicketInteraction(interaction) {
             `A equipe respondeu o seu ticket #${ticket.ticket_id} (**${ticket.category_label}**). Clique abaixo para acessar.`,
           ],
         });
-        await userObj.send(buildV2Payload(withOutsideRows(container, [linkBtn])));
+        await userObj.send(
+          buildV2Payload(withOutsideRows(container, makeRedirectRow(ticketUrl, 'Ir para o ticket')))
+        );
         await interaction.reply(
-          buildStatusPayload({ type: 'success', title: `${emojis.check} Cliente Notificado`, message: 'Aviso enviado na DM do cliente.', ephemeral: true })
+          buildStatusPayload({ type: 'success', title: `${getEmoji('check')} Cliente Notificado`, message: 'Aviso enviado na DM do cliente.', ephemeral: true })
         );
       } catch {
         await interaction.reply(
-          buildStatusPayload({ type: 'warning', title: `${emojis.warn} DM Fechada`, message: 'Não foi possível enviar DM para este usuário.', ephemeral: true })
+          buildStatusPayload({ type: 'warning', title: `${getEmoji('warn')} DM Fechada`, message: 'Não foi possível enviar DM para este usuário.', ephemeral: true })
         );
       }
       return true;
@@ -1775,7 +1815,7 @@ async function handleTicketInteraction(interaction) {
     if (action === 'ticket_close') {
       if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${emojis.error} Sem Permissão`, message: 'Apenas o dono do ticket ou a Staff pode fechar.', ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Sem Permissão`, message: 'Apenas o dono do ticket ou a Staff pode fechar.', ephemeral: true })
         );
         return true;
       }
@@ -1820,7 +1860,7 @@ async function handleTicketInteraction(interaction) {
         buildV2UpdatePayload(
           createContainer({
             color: theme.colors.success,
-            title: `${emojis.check} Membro(s) Adicionado(s)`,
+            title: `${getEmoji('check')} Membro(s) Adicionado(s)`,
             sections: [
               added.length
                 ? `Adicionado(s) ao tópico: ${added.join(', ')}.`
@@ -1848,7 +1888,7 @@ async function handleTicketInteraction(interaction) {
         buildV2UpdatePayload(
           createContainer({
             color: removed.length ? theme.colors.success : theme.colors.warning,
-            title: removed.length ? `${emojis.check} Membro(s) Removido(s)` : `${emojis.warn} Nenhum Membro Removido`,
+            title: removed.length ? `${getEmoji('check')} Membro(s) Removido(s)` : `${getEmoji('warn')} Nenhum Membro Removido`,
             sections: [
               removed.length
                 ? `Removido(s) do tópico: ${removed.join(', ')}.`
@@ -1871,7 +1911,7 @@ async function handleTicketInteraction(interaction) {
       const rawName = stripEmojis(interaction.fields.getTextInputValue('new_name')).replace(/^•\s*/, '');
       if (!rawName) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${emojis.error} Nome Inválido`, message: 'Informe um nome válido (sem emojis) para o tópico.', ephemeral: true })
+          buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Nome Inválido`, message: 'Informe um nome válido (sem emojis) para o tópico.', ephemeral: true })
         );
         return true;
       }
@@ -1881,7 +1921,7 @@ async function handleTicketInteraction(interaction) {
       await interaction.reply(
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Tópico Renomeado`,
+          title: `${getEmoji('check')} Tópico Renomeado`,
           message: `Nome alterado para **${formattedName}**.`,
           ephemeral: true,
         })
@@ -1891,14 +1931,7 @@ async function handleTicketInteraction(interaction) {
 
     if (action === 'ticket_modal_close') {
       const reason = interaction.fields.getTextInputValue('reason').trim() || 'Atendimento concluído';
-      await interaction.reply(
-        buildStatusPayload({
-          type: 'neutral',
-          title: `${TICKET_EMOJI.support} Encerrando Ticket`,
-          message: 'Gerando transcript visual HTML e salvando no volume /data. O tópico será fechado em instantes...',
-          ephemeral: true,
-        })
-      );
+      await interaction.reply(buildLoadingPayload('Gerando transcript e encerrando ticket...', true));
       setTimeout(() => {
         closeTicketById(interaction.client, ticketId, { closedBy: interaction.user.id, reason }).catch(() => {});
       }, 2000);
@@ -1910,11 +1943,11 @@ async function handleTicketInteraction(interaction) {
       const comment = interaction.fields.getTextInputValue('comment').trim() || null;
       const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
       if (!ticket) {
-        await interaction.reply(buildStatusPayload({ type: 'danger', title: `${emojis.error} Erro`, message: 'Ticket não encontrado.', ephemeral: true }));
+        await interaction.reply(buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Erro`, message: 'Ticket não encontrado.', ephemeral: true }));
         return true;
       }
       if (ticket.rating) {
-        await interaction.reply(buildStatusPayload({ type: 'warning', title: `${emojis.warn} Já Avaliado`, message: 'Você já enviou sua avaliação para este atendimento.', ephemeral: true }));
+        await interaction.reply(buildStatusPayload({ type: 'warning', title: `${getEmoji('warn')} Já Avaliado`, message: 'Você já enviou sua avaliação para este atendimento.', ephemeral: true }));
         return true;
       }
 
@@ -1953,7 +1986,7 @@ async function handleTicketInteraction(interaction) {
       await interaction.reply(
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Avaliação Registrada`,
+          title: `${getEmoji('check')} Avaliação Registrada`,
           message: `Obrigado! Sua nota **${stars}/5** foi registrada com sucesso.`,
           ephemeral: true,
         })
