@@ -44,11 +44,58 @@ const DEFAULT_TICKET_CATEGORIES = [
 ];
 
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
+const SCHEDULE_LINK = 'https://discord.com/channels/14577838';
+
+let scheduleWatcherStarted = false;
+let scheduleCheckRunning = false;
 
 function getCustomerSlug(user) {
   const raw = user?.username || user?.tag || 'cliente';
   return raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 22) || 'cliente';
 }
+
+function safeComponentEmoji(raw) {
+  if (!raw) return undefined;
+  if (typeof emojis.toComponent === 'function') {
+    const parsed = emojis.toComponent(raw);
+    if (parsed) return parsed;
+  }
+  const match = String(raw).trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (!match) return undefined;
+  return { animated: match[1] === 'a', name: match[2], id: match[3] };
+}
+
+function resolveNamedComponentEmoji(keys, fallbackRaw = undefined) {
+  for (const k of keys) {
+    const val = emojis[k];
+    if (typeof val === 'string' && val.trim()) {
+      const parsed = safeComponentEmoji(val);
+      if (parsed) return parsed;
+    }
+  }
+  return fallbackRaw ? safeComponentEmoji(fallbackRaw) : undefined;
+}
+
+function resolveNamedTextEmoji(keys, fallbackStr = '') {
+  for (const k of keys) {
+    const val = emojis[k];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return fallbackStr;
+}
+
+function resolveAccentColor(color, fallback = 0x22c55e) {
+  if (typeof color === 'number' && Number.isFinite(color)) return color;
+  if (typeof color === 'string') {
+    const hex = color.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16);
+  }
+  return fallback;
+}
+
+// -------------------- CATEGORIAS --------------------
 
 function getTicketCategories() {
   const raw = getSettingJson('ticket_categories', DEFAULT_TICKET_CATEGORIES);
@@ -119,6 +166,204 @@ function removeTicketCategoryByKey(key) {
   return next.length !== current.length;
 }
 
+// -------------------- HORÁRIOS E EXPEDIENTE --------------------
+
+function getTicketHoursConfig() {
+  return {
+    enabled: getSettingBool('ticket_hours_enabled', false),
+    start: String(getSetting('ticket_hours_start', '10:00') || '10:00').trim(),
+    end: String(getSetting('ticket_hours_end', '20:00') || '20:00').trim(),
+    weekend: String(getSetting('ticket_hours_weekend', 'Horario Indefinido') || 'Horario Indefinido').trim(),
+    blockOutside: getSettingBool('ticket_hours_block_outside', false),
+    announceEnabled: getSettingBool('ticket_hours_announce_enabled', false),
+    announceChannelId: String(getSetting('ticket_hours_announce_channel_id', '') || '').trim(),
+  };
+}
+
+function buildTicketHoursBlock() {
+  const cfg = getTicketHoursConfig();
+  const clockEmoji = resolveNamedTextEmoji(['n_relogio', 'relogio', 'clock', 'waiting'], '🕒');
+  const arrowEmoji = resolveNamedTextEmoji(['setinha', 'arrow'], '→');
+
+  return [
+    `**${clockEmoji} Horario de atendimento:**`,
+    `${arrowEmoji} Segunda a sexta Das : [${cfg.start}](${SCHEDULE_LINK}) ~ [ ${cfg.end}](${SCHEDULE_LINK})`,
+    `${arrowEmoji} Finais de semana : [${cfg.weekend} ](${SCHEDULE_LINK})`,
+  ].join('\n');
+}
+
+function parseMinutesFromClock(raw) {
+  const match = String(raw || '').trim().match(/^(\d{1,2})(?:[:h](\d{2}))?$/i);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2] || 0);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+function isMinuteInsideRange(nowMin, startMin, endMin) {
+  if (startMin === null || endMin === null) return true;
+  if (startMin === endMin) return true;
+  if (startMin < endMin) {
+    return nowMin >= startMin && nowMin < endMin;
+  }
+  return nowMin >= startMin || nowMin < endMin;
+}
+
+function getSaoPauloNowParts() {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+
+  const map = {};
+  for (const p of parts) {
+    map[p.type] = p.value;
+  }
+  const weekdayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const dayOfWeek = weekdayMap[map.weekday] ?? new Date().getDay();
+  const rawHour = Number(map.hour || 0);
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(map.minute || 0);
+
+  return {
+    dayOfWeek,
+    isWeekend: dayOfWeek === 0 || dayOfWeek === 6,
+    minutesOfDay: hour * 60 + minute,
+  };
+}
+
+function evaluateTicketBusinessHours() {
+  const cfg = getTicketHoursConfig();
+  if (!cfg.enabled) {
+    return { enabled: false, isOpen: true, config: cfg };
+  }
+
+  const now = getSaoPauloNowParts();
+  if (now.isWeekend) {
+    const weekendRange = cfg.weekend.match(/(\d{1,2}[:h]\d{2})\D+(\d{1,2}[:h]\d{2})/i);
+    if (!weekendRange) {
+      return { enabled: true, isOpen: false, config: cfg };
+    }
+    const wStart = parseMinutesFromClock(weekendRange[1]);
+    const wEnd = parseMinutesFromClock(weekendRange[2]);
+    return {
+      enabled: true,
+      isOpen: isMinuteInsideRange(now.minutesOfDay, wStart, wEnd),
+      config: cfg,
+    };
+  }
+
+  const startMin = parseMinutesFromClock(cfg.start);
+  const endMin = parseMinutesFromClock(cfg.end);
+  return {
+    enabled: true,
+    isOpen: isMinuteInsideRange(now.minutesOfDay, startMin, endMin),
+    config: cfg,
+  };
+}
+
+function isWithinTicketHours() {
+  return evaluateTicketBusinessHours().isOpen;
+}
+
+async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
+  if (!client) return null;
+  const cfg = getTicketHoursConfig();
+
+  if (!cfg.announceChannelId) return null;
+  if (!force && (!cfg.enabled || !cfg.announceEnabled)) return null;
+
+  const { isOpen } = evaluateTicketBusinessHours();
+  const currentState = isOpen ? 'ONLINE' : 'OFFLINE';
+  const lastState = String(getSetting('ticket_hours_last_announced_state', '') || '').trim();
+
+  if (!force && currentState === lastState) {
+    return { skipped: true, state: currentState };
+  }
+
+  const channel = await client.channels.fetch(cfg.announceChannelId).catch(() => null);
+  if (!channel || !channel.isTextBased()) {
+    if (force) throw new Error('O canal de avisos configurado não foi encontrado.');
+    return null;
+  }
+
+  const oldMsgId = String(getSetting('ticket_hours_last_announce_msg_id', '') || '').trim();
+  if (oldMsgId) {
+    const oldMsg = await channel.messages.fetch(oldMsgId).catch(() => null);
+    if (oldMsg && oldMsg.deletable) {
+      await oldMsg.delete().catch(() => {});
+    }
+  }
+
+  const storeName = getSetting('store_name', 'WW SENSI');
+  const panelChId = getSetting('ticket_panel_channel_id', '');
+  const clockEmoji = resolveNamedTextEmoji(['n_relogio', 'relogio', 'clock', 'waiting'], '🕒');
+  const hoursBlock = buildTicketHoursBlock();
+
+  const container = new ContainerBuilder().setAccentColor(
+    isOpen
+      ? resolveAccentColor(theme.colors?.success, 0x22c55e)
+      : resolveAccentColor(theme.colors?.danger, 0xef4444)
+  );
+
+  if (isOpen) {
+    const openHint = panelChId
+      ? `\n\nAbra seu chamado em <#${panelChId}> para ser atendido pela equipe.`
+      : '';
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `### ${clockEmoji} Atendimento Online\n\nNosso suporte está disponível agora.${openHint}\n\n${hoursBlock}`
+      )
+    );
+  } else {
+    const offlineHint = cfg.blockOutside
+      ? '\n\nA abertura de novos tickets fica pausada até o próximo expediente.'
+      : '\n\nVocê ainda pode abrir seu ticket normalmente e responderemos assim que retornarmos.';
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `### ${clockEmoji} Atendimento Indisponível\n\nNosso expediente foi encerrado no momento.${offlineHint}\n\n${hoursBlock}`
+      )
+    );
+  }
+
+  container
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${storeName}`));
+
+  const sentMsg = await channel.send(buildV2Payload(container));
+  setSetting('ticket_hours_last_announce_msg_id', sentMsg.id);
+  setSetting('ticket_hours_last_announced_state', currentState);
+
+  return { posted: true, state: currentState, channelId: channel.id, messageId: sentMsg.id };
+}
+
+function startTicketScheduleWatcher(client) {
+  if (scheduleWatcherStarted || !client) return;
+  scheduleWatcherStarted = true;
+
+  const timer = setInterval(async () => {
+    if (scheduleCheckRunning) return;
+    scheduleCheckRunning = true;
+    try {
+      await syncTicketScheduleAnnouncement(client, { force: false });
+    } catch (err) {
+      console.warn('[TICKET-HOURS] Erro na checagem de expediente:', err.message);
+    } finally {
+      scheduleCheckRunning = false;
+    }
+  }, 60 * 1000);
+
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+}
+
+// -------------------- CONFIGURAÇÕES VISUAIS DAS EMBEDS --------------------
+
 function getTicketPanelShowCategories() {
   return getSettingBool('ticket_panel_show_categories', true);
 }
@@ -133,21 +378,14 @@ function getTicketPanelBannerPosition() {
   return BANNER_POSITIONS.includes(raw) ? raw : 'middle';
 }
 
+function getTicketOpenShowSummary() {
+  return getSettingBool('ticket_open_show_summary', true);
+}
+
 function buildBannerGalleryBlock(bannerUrl) {
   return new MediaGalleryBuilder().addItems(
     new MediaGalleryItemBuilder().setURL(bannerUrl)
   );
-}
-
-function safeComponentEmoji(raw) {
-  if (!raw) return undefined;
-  if (typeof emojis.toComponent === 'function') {
-    const parsed = emojis.toComponent(raw);
-    if (parsed) return parsed;
-  }
-  const match = String(raw).trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
-  if (!match) return undefined;
-  return { animated: match[1] === 'a', name: match[2], id: match[3] };
 }
 
 // -------------------- PAINEL PUBLICO DE TICKETS (MENU DENTRO DO CONTAINER) --------------------
@@ -163,6 +401,7 @@ function buildTicketPanelContainer({ preview = false } = {}) {
   const bannerUrl = /^https?:\/\//i.test(bannerRaw) ? bannerRaw : null;
   const bannerPos = getTicketPanelBannerPosition();
   const showCategories = getTicketPanelShowCategories();
+  const showHours = getTicketHoursConfig().enabled;
   const footer = getSetting(
     'ticket_panel_footer',
     'Todos os atendimentos sao registrados e possuem transcript automatico.'
@@ -179,6 +418,13 @@ function buildTicketPanelContainer({ preview = false } = {}) {
   container.addTextDisplayComponents(
     new TextDisplayBuilder().setContent(`### ${emojis.tickets} ${title}\n\n${theme.truncate(description, 2200)}`)
   );
+
+  if (showHours) {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(buildTicketHoursBlock())
+    );
+  }
 
   if (showCategories) {
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
@@ -235,6 +481,7 @@ function buildTicketPanelContainer({ preview = false } = {}) {
 }
 
 async function publishTicketPanel(client, channelId) {
+  startTicketScheduleWatcher(client);
   const channel = await client.channels.fetch(channelId);
   if (!channel || !channel.isTextBased()) throw new Error('Canal invalido para painel de tickets.');
 
@@ -245,6 +492,7 @@ async function publishTicketPanel(client, channelId) {
 }
 
 async function refreshTicketPanel(client, { strict = false } = {}) {
+  startTicketScheduleWatcher(client);
   try {
     const channelId = getSetting('ticket_panel_channel_id', '');
     const messageId = getSetting('ticket_panel_message_id', '');
@@ -274,9 +522,38 @@ async function refreshTicketPanel(client, { strict = false } = {}) {
   }
 }
 
-// -------------------- CONTROLES INTERNOS DO TICKET (BOTOES FORA DO CONTAINER) --------------------
+// -------------------- CONTROLES INTERNOS DO TICKET (SELECT ACIMA + BOTOES ABAIXO) --------------------
 
-function buildTicketControlContainer(ticket, dossierSummary) {
+function applyOpenTicketPlaceholders(template, { ticket, storeName, dateStr }) {
+  return String(template || '')
+    .replace(/\{ticket_id\}/gi, ticket.ticket_id || '')
+    .replace(/\{category\}/gi, ticket.category_label || '')
+    .replace(/\{user\}/gi, ticket.discord_id ? `<@${ticket.discord_id}>` : '@Cliente')
+    .replace(/\{store\}/gi, storeName)
+    .replace(/\{date\}/gi, dateStr);
+}
+
+function buildTicketOpenPreviewContainer() {
+  const sampleTicket = {
+    ticket_id: 'TKT-EXEMPLO',
+    category_label: 'Suporte Técnico',
+    discord_id: null,
+    status: 'OPEN',
+    claimed_by: null,
+    created_at: new Date().toISOString(),
+  };
+
+  const sampleDossier = [
+    '**Resumo Rapido do Cliente**',
+    `**Compras:** 3 • **Total Gasto:** \`${theme.formatCurrency(2100)}\``,
+    '**Score de Risco:** 0/100 • **MEDs:** 0 • **Blacklist:** NAO',
+    '**Alertas:** Nenhum alerta ativo',
+  ].join('\n');
+
+  return buildTicketControlContainer(sampleTicket, sampleDossier, { preview: true });
+}
+
+function buildTicketControlContainer(ticket, dossierSummary, { preview = false } = {}) {
   const statusLabels = {
     OPEN: 'Aberto (Aguardando Staff)',
     CLAIMED: 'Em Atendimento',
@@ -293,37 +570,68 @@ function buildTicketControlContainer(ticket, dossierSummary) {
     CLOSED: null,
   };
 
+  const storeName = getSetting('store_name', 'WW SENSI');
+  const dateStr = theme.formatDateBR(ticket.created_at);
+  const rawTitle = getSetting('ticket_open_title', 'Atendimento #{ticket_id}');
+  const rawDesc = getSetting('ticket_open_description', '').trim();
+  const bannerRaw = getSetting('ticket_open_banner_url', '').trim();
+  const bannerUrl = /^https?:\/\//i.test(bannerRaw) ? bannerRaw : null;
+  const showSummary = getTicketOpenShowSummary();
+  const rawFooter = getSetting('ticket_open_footer', 'Aberto em {date}');
+
+  const resolvedTitle = applyOpenTicketPlaceholders(rawTitle, { ticket, storeName, dateStr });
+  const resolvedDesc = rawDesc
+    ? applyOpenTicketPlaceholders(rawDesc, { ticket, storeName, dateStr })
+    : '';
+  const resolvedFooter = applyOpenTicketPlaceholders(rawFooter, { ticket, storeName, dateStr });
+
+  const customerDisplay = ticket.discord_id
+    ? `<@${ticket.discord_id}> (${ticket.discord_id})`
+    : '@Cliente (Prévia)';
+
   const infoLines = [
     `**Ticket:** ${ticket.ticket_id}`,
     `**Categoria:** ${ticket.category_label}`,
-    `**Cliente:** <@${ticket.discord_id}> (${ticket.discord_id})`,
+    `**Cliente:** ${customerDisplay}`,
     `**Status:** ${statusLabels[ticket.status] || ticket.status}`,
     `**Atendente:** ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : 'Aguardando Claim'}`,
   ];
 
-  const row1 = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`ticket_claim:${ticket.ticket_id}`)
-      .setLabel(ticket.claimed_by ? 'Assumido' : 'Assumir')
-      .setEmoji(emojis.toComponent(emojis.check))
-      .setStyle(ButtonStyle.Success)
-      .setDisabled(Boolean(ticket.claimed_by)),
-    new ButtonBuilder()
-      .setCustomId(`ticket_notify:${ticket.ticket_id}`)
-      .setLabel('Notificar DM')
-      .setEmoji(emojis.toComponent(emojis.notify))
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`ticket_members:${ticket.ticket_id}`)
-      .setLabel('Membros')
-      .setEmoji(emojis.toComponent(emojis.roles))
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(`ticket_close:${ticket.ticket_id}`)
-      .setLabel('Fechar')
-      .setEmoji(emojis.toComponent(emojis.error))
-      .setStyle(ButtonStyle.Danger)
-  );
+  const container = new ContainerBuilder();
+  const accent = statusColorMap[ticket.status];
+  if (accent !== null && accent !== undefined) {
+    container.setAccentColor(resolveAccentColor(accent));
+  }
+
+  if (bannerUrl) {
+    container.addMediaGalleryComponents(buildBannerGalleryBlock(bannerUrl));
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  }
+
+  const headerText = resolvedDesc
+    ? `### ${emojis.tickets} ${resolvedTitle}\n\n${theme.truncate(resolvedDesc, 1500)}`
+    : `### ${emojis.tickets} ${resolvedTitle}`;
+
+  container
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(infoLines.join('\n')));
+
+  if (showSummary && dossierSummary) {
+    container
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(dossierSummary, 1800)));
+  }
+
+  if (resolvedFooter) {
+    container
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${theme.truncate(resolvedFooter, 500)}`));
+  }
+
+  if (preview) {
+    return container;
+  }
 
   const statusSelect = new StringSelectMenuBuilder()
     .setCustomId(`ticket_status:${ticket.ticket_id}`)
@@ -334,16 +642,41 @@ function buildTicketControlContainer(ticket, dossierSummary) {
       new StringSelectMenuOptionBuilder().setLabel('Aguardando Cliente').setValue('WAITING_CUSTOMER')
     );
 
-  const row2 = new ActionRowBuilder().addComponents(statusSelect);
+  const rowSelect = new ActionRowBuilder().addComponents(statusSelect);
 
-  const container = createContainer({
-    color: statusColorMap[ticket.status] ?? null,
-    title: `${emojis.tickets} Atendimento #${ticket.ticket_id}`,
-    sections: [infoLines.join('\n'), dossierSummary],
-    footer: `Aberto em ${theme.formatDateBR(ticket.created_at)}`,
-  });
+  const claimBtn = new ButtonBuilder()
+    .setCustomId(`ticket_claim:${ticket.ticket_id}`)
+    .setLabel(ticket.claimed_by ? 'Assumido' : 'Assumir')
+    .setStyle(ButtonStyle.Success)
+    .setDisabled(Boolean(ticket.claimed_by));
+  const claimEmoji = resolveNamedComponentEmoji(['welcome', 'Welcome', 'WELCOME'], emojis.check);
+  if (claimEmoji) claimBtn.setEmoji(claimEmoji);
 
-  return withOutsideRows(container, [row1, row2]);
+  const notifyBtn = new ButtonBuilder()
+    .setCustomId(`ticket_notify:${ticket.ticket_id}`)
+    .setLabel('Notificar DM')
+    .setStyle(ButtonStyle.Primary);
+  const notifyEmoji = resolveNamedComponentEmoji(['notify'], emojis.notify);
+  if (notifyEmoji) notifyBtn.setEmoji(notifyEmoji);
+
+  const membersBtn = new ButtonBuilder()
+    .setCustomId(`ticket_members:${ticket.ticket_id}`)
+    .setLabel('Membros')
+    .setStyle(ButtonStyle.Secondary);
+  const membersEmoji = resolveNamedComponentEmoji(['gratian_membros', 'membros', 'members', 'roles'], emojis.roles);
+  if (membersEmoji) membersBtn.setEmoji(membersEmoji);
+
+  const closeBtn = new ButtonBuilder()
+    .setCustomId(`ticket_close:${ticket.ticket_id}`)
+    .setLabel('Fechar')
+    .setStyle(ButtonStyle.Danger);
+  const closeEmoji = resolveNamedComponentEmoji(['error', 'cancel'], emojis.error);
+  if (closeEmoji) closeBtn.setEmoji(closeEmoji);
+
+  const rowButtons1 = new ActionRowBuilder().addComponents(claimBtn, notifyBtn);
+  const rowButtons2 = new ActionRowBuilder().addComponents(membersBtn, closeBtn);
+
+  return withOutsideRows(container, [rowSelect, rowButtons1, rowButtons2]);
 }
 
 function buildTicketMembersManageView(ticket) {
@@ -375,6 +708,7 @@ function buildTicketMembersManageView(ticket) {
 }
 
 async function openTicket(interaction, categoryKey) {
+  startTicketScheduleWatcher(interaction.client);
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const db = getDb();
@@ -383,6 +717,19 @@ async function openTicket(interaction, categoryKey) {
   if (!category) {
     return interaction.editReply(
       buildStatusPayload({ type: 'danger', title: `${emojis.error} Categoria Invalida`, message: 'Categoria nao encontrada.', ephemeral: true })
+    );
+  }
+
+  const hoursEval = evaluateTicketBusinessHours();
+  if (hoursEval.enabled && !hoursEval.isOpen && hoursEval.config.blockOutside) {
+    const clockEmoji = resolveNamedTextEmoji(['n_relogio', 'relogio', 'clock', 'waiting'], '🕒');
+    return interaction.editReply(
+      buildStatusPayload({
+        type: 'warning',
+        title: `${clockEmoji} Atendimento Indisponível`,
+        message: `Estamos fora do horário de expediente no momento.\n\n${buildTicketHoursBlock()}`,
+        ephemeral: true,
+      })
     );
   }
 
@@ -474,12 +821,18 @@ async function openTicket(interaction, categoryKey) {
   const dossier = dataCross.buildDossierData(user.id);
 
   const staffMentions = staffRoleIds.map((id) => `<@&${id}>`).join(' ');
+  const outsideHoursNote =
+    hoursEval.enabled && !hoursEval.isOpen
+      ? `\n${emojis.warn} **Fora do Expediente:** Responderemos assim que o atendimento retornar.`
+      : '';
+
   const dossierSummary = [
     '**Resumo Rapido do Cliente**',
     `**Compras:** ${dossier?.user?.total_orders || 0} • **Total Gasto:** \`${theme.formatCurrency(dossier?.user?.total_spent_cents || 0)}\``,
     `**Score de Risco:** ${dossier?.risk?.riskScore || 0}/100 • **MEDs:** ${dossier?.user?.med_count || 0} • **Blacklist:** ${dossier?.risk?.isBlacklisted ? 'SIM' : 'NAO'}`,
     `**Alertas:** ${dossier?.risk?.flags?.length ? dossier.risk.flags.join(' | ') : 'Nenhum alerta ativo'}`,
     staffMentions ? `\n**Equipe:** ${staffMentions}` : '',
+    outsideHoursNote,
   ]
     .filter(Boolean)
     .join('\n');
@@ -490,7 +843,7 @@ async function openTicket(interaction, categoryKey) {
     eventType: 'TICKET_OPENED',
     discordId: user.id,
     ticketId,
-    details: { categoryKey, channelId: thread.id },
+    details: { categoryKey, channelId: thread.id, outsideHours: hoursEval.enabled && !hoursEval.isOpen },
   });
 
   return interaction.editReply(
@@ -618,6 +971,7 @@ function recordTicketMessageActivity(channelId) {
 }
 
 async function handleTicketInteraction(interaction) {
+  startTicketScheduleWatcher(interaction.client);
   const customId = interaction.customId || '';
   const db = getDb();
 
@@ -931,9 +1285,17 @@ module.exports = {
   getTicketCategories,
   upsertTicketCategory,
   removeTicketCategoryByKey,
+  getTicketHoursConfig,
+  buildTicketHoursBlock,
+  evaluateTicketBusinessHours,
+  isWithinTicketHours,
+  syncTicketScheduleAnnouncement,
+  startTicketScheduleWatcher,
   getTicketPanelShowCategories,
   getTicketPanelBannerPosition,
+  getTicketOpenShowSummary,
   buildTicketPanelContainer,
+  buildTicketOpenPreviewContainer,
   publishTicketPanel,
   refreshTicketPanel,
   closeTicketById,
