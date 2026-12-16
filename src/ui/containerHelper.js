@@ -3,73 +3,124 @@ const {
   TextDisplayBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
+  SectionBuilder,
+  ThumbnailBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
   FileBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   MessageFlags,
 } = require('discord.js');
 const theme = require('./theme');
 const emojis = require('./emojis');
 
+function resolveEmojiText(text) {
+  if (typeof text !== 'string') return '';
+  return typeof emojis.resolveText === 'function' ? emojis.resolveText(text) : text;
+}
+
+function resolveAccentColor(color) {
+  if (color === null || color === undefined) return null;
+  if (typeof color === 'number' && Number.isFinite(color)) return color;
+  if (typeof color === 'string') {
+    const hex = color.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16);
+  }
+  return null;
+}
+
 function createContainer({
   color = null,
   title = '',
+  subtitle = '',
   sections = [],
+  thumbnailUrl = null,
   imageUrl = null,
   actionRows = [],
   footer = '',
 } = {}) {
   const container = new ContainerBuilder();
+  const accent = resolveAccentColor(color);
 
-  if (color !== null && color !== undefined) {
-    container.setAccentColor(color);
+  if (accent !== null) {
+    container.setAccentColor(accent);
   }
+
+  const validThumb = /^https?:\/\/\S+$/i.test(String(thumbnailUrl || '').trim())
+    ? String(thumbnailUrl).trim()
+    : null;
+
+  let hasBlock = false;
 
   if (title) {
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`### ${theme.truncate(title, 240)}`)
-    );
+    const resolvedTitle = resolveEmojiText(theme.truncate(title, 240));
+    const resolvedSub = subtitle ? resolveEmojiText(theme.truncate(subtitle, 600)) : '';
+    const headerContent = resolvedSub ? `### ${resolvedTitle}\n${resolvedSub}` : `### ${resolvedTitle}`;
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerContent));
+    hasBlock = true;
   }
 
-  const validSections = sections
+  const validSections = (Array.isArray(sections) ? sections : [sections])
     .filter((s) => typeof s === 'string' && s.trim().length > 0)
-    .map((s) => theme.truncate(s, 1800));
+    .map((s) => resolveEmojiText(theme.truncate(s, 2200)));
 
   validSections.forEach((text, index) => {
-    if (title || index > 0) {
+    if (hasBlock) {
       container.addSeparatorComponents(
         new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
       );
     }
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+
+    if (index === 0 && validThumb) {
+      container.addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(text))
+          .setThumbnailAccessory(new ThumbnailBuilder().setURL(validThumb))
+      );
+    } else {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+    }
+    hasBlock = true;
   });
 
-  if (imageUrl) {
-    container.addSeparatorComponents(
-      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
-    );
+  if (imageUrl && /^https?:\/\/\S+$/i.test(String(imageUrl).trim())) {
+    if (hasBlock) {
+      container.addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      );
+    }
     container.addMediaGalleryComponents(
       new MediaGalleryBuilder().addItems(
-        new MediaGalleryItemBuilder().setURL(imageUrl)
+        new MediaGalleryItemBuilder().setURL(String(imageUrl).trim())
       )
     );
+    hasBlock = true;
   }
 
   if (Array.isArray(actionRows) && actionRows.length > 0) {
-    container.addSeparatorComponents(
-      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
-    );
+    if (hasBlock) {
+      container.addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      );
+    }
     for (const row of actionRows) {
       if (row) container.addActionRowComponents(row);
     }
+    hasBlock = true;
   }
 
-  if (footer) {
-    container.addSeparatorComponents(
-      new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small)
-    );
+  if (footer && typeof footer === 'string' && footer.trim()) {
+    if (hasBlock) {
+      container.addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      );
+    }
+    const cleanFooter = resolveEmojiText(footer.trim());
+    const formatted = cleanFooter.startsWith('-#') ? cleanFooter : `-# ${cleanFooter}`;
     container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`-# ${theme.truncate(footer, 200)}`)
+      new TextDisplayBuilder().setContent(theme.truncate(formatted, 350))
     );
   }
 
@@ -77,8 +128,30 @@ function createContainer({
 }
 
 function withOutsideRows(container, actionRows = []) {
+  const base = Array.isArray(container) ? container.filter(Boolean) : [container];
   const validRows = Array.isArray(actionRows) ? actionRows.filter(Boolean) : [];
-  return validRows.length > 0 ? [container, ...validRows] : container;
+  return validRows.length > 0 ? [...base, ...validRows] : base.length === 1 ? base[0] : base;
+}
+
+function makeRedirectRow(url, label = 'Acessar', emojiKey = null) {
+  if (!url || !/^https?:\/\/\S+$/i.test(String(url).trim())) return [];
+  const btn = new ButtonBuilder()
+    .setLabel(label)
+    .setStyle(ButtonStyle.Link)
+    .setURL(String(url).trim());
+
+  if (emojiKey && typeof emojis.toComponent === 'function') {
+    const parsed = emojis.toComponent(emojiKey);
+    if (parsed) btn.setEmoji(parsed);
+  }
+
+  return [new ActionRowBuilder().addComponents(btn)];
+}
+
+function stripFlags(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const { flags: _ignored, ...rest } = payload;
+  return rest;
 }
 
 function buildFileComponents(list, files = []) {
@@ -111,7 +184,7 @@ function buildFileComponents(list, files = []) {
   return fileComponents;
 }
 
-function buildV2Payload(containers, { ephemeral = false, files = [] } = {}) {
+function buildV2Payload(containers, { ephemeral = false, files = [], allowedMentions = undefined } = {}) {
   const list = Array.isArray(containers) ? [...containers] : [containers];
   const fileComponents = buildFileComponents(list, files);
   const flags = ephemeral
@@ -127,10 +200,14 @@ function buildV2Payload(containers, { ephemeral = false, files = [] } = {}) {
     payload.files = files;
   }
 
+  if (allowedMentions !== undefined) {
+    payload.allowedMentions = allowedMentions;
+  }
+
   return payload;
 }
 
-function buildV2UpdatePayload(containers, { files = [] } = {}) {
+function buildV2UpdatePayload(containers, { files = [], allowedMentions = undefined } = {}) {
   const list = Array.isArray(containers) ? [...containers] : [containers];
   const fileComponents = buildFileComponents(list, files);
   const payload = {
@@ -139,14 +216,17 @@ function buildV2UpdatePayload(containers, { files = [] } = {}) {
   if (files && files.length > 0) {
     payload.files = files;
   }
+  if (allowedMentions !== undefined) {
+    payload.allowedMentions = allowedMentions;
+  }
   return payload;
 }
 
 function buildLoadingContainer(text = 'Carregando...') {
-  return createContainer({
-    color: null,
-    sections: [`${emojis.loading} **${text}**`],
-  });
+  const loadingEmoji = (typeof emojis.get === 'function' ? emojis.get('loading') : null) || emojis.loading || '<a:loading:1562856824267472906>';
+  return new ContainerBuilder().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(`${loadingEmoji} **${text}**`)
+  );
 }
 
 function buildLoadingPayload(text = 'Carregando...', { ephemeral = true } = {}) {
@@ -159,14 +239,18 @@ function buildLoadingUpdatePayload(text = 'Carregando...') {
 
 function buildStatusPayload({
   type = 'neutral',
-  title,
-  message,
+  title = '',
+  subtitle = '',
+  message = '',
+  sections = null,
+  thumbnailUrl = null,
+  imageUrl = null,
   footer = '',
   actionRows = [],
   ephemeral = true,
   files = [],
   buttonsOutside = true,
-}) {
+} = {}) {
   const colorMap = {
     primary: null,
     success: theme.colors.success,
@@ -176,11 +260,15 @@ function buildStatusPayload({
   };
 
   const validRows = Array.isArray(actionRows) ? actionRows.filter(Boolean) : [];
+  const finalSections = Array.isArray(sections) ? sections : message ? [message] : [];
 
   const container = createContainer({
     color: type in colorMap ? colorMap[type] : null,
     title,
-    sections: [message],
+    subtitle,
+    sections: finalSections,
+    thumbnailUrl,
+    imageUrl,
     actionRows: buttonsOutside ? [] : validRows,
     footer,
   });
@@ -192,8 +280,11 @@ function buildStatusPayload({
 module.exports = {
   createContainer,
   withOutsideRows,
+  makeRedirectRow,
+  stripFlags,
   buildV2Payload,
   buildV2UpdatePayload,
+  buildLoadingContainer,
   buildLoadingPayload,
   buildLoadingUpdatePayload,
   buildStatusPayload,
