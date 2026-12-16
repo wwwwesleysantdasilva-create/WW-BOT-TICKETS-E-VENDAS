@@ -45,6 +45,7 @@ const DEFAULT_TICKET_CATEGORIES = [
 
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
 const SCHEDULE_LINK = 'https://discord.com/channels/14577838';
+const RATING_STAR_FALLBACK = '<:75645star:1530945292667715666>';
 
 let scheduleWatcherStarted = false;
 let scheduleCheckRunning = false;
@@ -198,15 +199,6 @@ function makeRedirectRow(url, label = 'Ir para o ticket', emojiKey = 'tickets') 
   const em = emojiKey ? safeComponentEmoji(emojiKey) : undefined;
   if (em) btn.setEmoji(em);
   return [new ActionRowBuilder().addComponents(btn)];
-}
-
-function pairButtonRows(buttons) {
-  const list = buttons.filter(Boolean);
-  const rows = [];
-  for (let i = 0; i < list.length; i += 2) {
-    rows.push(new ActionRowBuilder().addComponents(list.slice(i, i + 2)));
-  }
-  return rows;
 }
 
 function getCustomerSlug(user) {
@@ -799,6 +791,54 @@ async function refreshTicketPanel(client, { strict = false } = {}) {
     console.warn('[TICKET] Não foi possível sincronizar painel de tickets:', err.message);
     return null;
   }
+}
+
+// -------------------- FEEDBACK DE AVALIAÇÃO NA DM (LAYOUT DO PRINT) --------------------
+
+function buildTicketRatingDmContainer({ ticket, serverName = null, preview = false } = {}) {
+  const resolvedServerName = String(serverName || getSetting('store_name', 'WW SENSI')).trim();
+  const starEmojiRaw = getEmoji('75645star', RATING_STAR_FALLBACK);
+  if (typeof emojis.learnFromText === 'function') {
+    emojis.learnFromText(starEmojiRaw);
+  }
+  const starComponentEmoji = safeComponentEmoji(starEmojiRaw);
+
+  const rateRow = new ActionRowBuilder().addComponents(
+    [1, 2, 3, 4, 5].map((star) => {
+      const btn = new ButtonBuilder()
+        .setCustomId(
+          preview
+            ? `ticket_rate_preview:${ticket.ticket_id}:${star}`
+            : `ticket_rate:${ticket.ticket_id}:${star}`
+        )
+        .setLabel(String(star))
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(Boolean(preview));
+      if (starComponentEmoji) btn.setEmoji(starComponentEmoji);
+      return btn;
+    })
+  );
+
+  return new ContainerBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        [
+          '### ⭐ Avalie seu atendimento',
+          '',
+          `Seu ticket de **${ticket.category_label}** em **${resolvedServerName}** foi encerrado.`,
+          'Como foi o atendimento? Escolha uma nota de **1 a 5 estrelas.**',
+        ].join('\n')
+      )
+    )
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addActionRowComponents(rateRow)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        '-# Depois de escolher a nota você pode deixar um comentário (opcional).'
+      )
+    );
 }
 
 // -------------------- PAINEL VISUAL DE DETECÇÃO DE COMPRAS (COM MINIATURA DO PRODUTO) --------------------
@@ -1443,8 +1483,8 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
   if (!ticket || ticket.status === 'CLOSED') return null;
 
   const storeName = getSetting('store_name', 'WW SENSI');
-  const shieldEmoji = getEmoji('shield', '<:escudo:1473536744954662965>');
   const channel = ticket.channel_id ? await client.channels.fetch(ticket.channel_id).catch(() => null) : null;
+  const serverName = channel?.guild?.name || storeName;
   const guildIconUrl = channel?.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
   const userObj = await client.users.fetch(ticket.discord_id).catch(() => null);
   const buyerAvatarUrl = userObj?.displayAvatarURL?.({ extension: 'png', size: 256 }) || null;
@@ -1522,41 +1562,12 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
 
   if (userObj) {
     try {
-      const rateOptions = [
-        { star: 5, label: '5 ★ Excelente', style: ButtonStyle.Success },
-        { star: 4, label: '4 ★ Muito Bom', style: ButtonStyle.Success },
-        { star: 3, label: '3 ★ Bom', style: ButtonStyle.Primary },
-        { star: 2, label: '2 ★ Regular', style: ButtonStyle.Secondary },
-        { star: 1, label: '1 ★ Ruim', style: ButtonStyle.Danger },
-      ];
-
-      const rateRows = pairButtonRows(
-        rateOptions.map((item) =>
-          new ButtonBuilder()
-            .setCustomId(`ticket_rate:${ticket.ticket_id}:${item.star}`)
-            .setLabel(item.label)
-            .setStyle(item.style)
-        )
-      );
-
-      const dmContainer = buildStandardContainer({
-        accentColor: null,
-        header: `### ${getEmoji('like', '⭐')} Avalie seu Atendimento\nSeu chamado foi encerrado. Conte como foi sua experiência com nossa equipe.`,
-        sections: [
-          [
-            '**Resumo do Atendimento:**',
-            `-# Protocolo: \`#${ticket.ticket_id}\``,
-            `-# Categoria: ${ticket.category_label}`,
-            `-# Atendente: ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : 'Equipe'}`,
-            `-# Motivo: ${reason}`,
-            `-# Encerrado em ${closedDateStr}`,
-          ].join('\n'),
-        ],
-        thumbnailUrl: guildIconUrl,
-        footer: `${shieldEmoji} ${storeName} • Selecione uma nota abaixo (1 a 5 estrelas).`,
+      const dmContainer = buildTicketRatingDmContainer({
+        ticket,
+        serverName,
+        preview: false,
       });
-
-      await userObj.send(buildV2Payload(withOutsideRows(dmContainer, rateRows)));
+      await userObj.send(buildV2Payload(dmContainer));
     } catch {
       // DM fechada
     }
@@ -2174,14 +2185,15 @@ async function handleTicketInteraction(interaction) {
       if (ratingsChannelId) {
         const ch = await interaction.client.channels.fetch(ratingsChannelId).catch(() => null);
         if (ch && ch.isTextBased()) {
-          const starsBar = '★'.repeat(stars) + '☆'.repeat(5 - stars);
+          const starEmojiRaw = getEmoji('75645star', RATING_STAR_FALLBACK);
+          const starsVisual = `${starEmojiRaw} `.repeat(stars).trim();
           const buyerAvatarUrl = interaction.user?.displayAvatarURL?.({ extension: 'png', size: 256 }) || null;
           const ratingColor =
             stars >= 4 ? theme.colors.success : stars === 3 ? theme.colors.warning : theme.colors.danger;
 
           const logContainer = buildStandardContainer({
             accentColor: ratingColor,
-            header: `### ${stars >= 3 ? getEmoji('like', '⭐') : getEmoji('dislike', '⚠️')} Nova Avaliação — ${stars}/5\n${starsBar}`,
+            header: `### ⭐ Nova Avaliação — ${stars}/5\n${starsVisual}`,
             sections: [
               [
                 '**Detalhes da Avaliação:**',
@@ -2231,6 +2243,7 @@ module.exports = {
   getTicketOpenDetectPurchase,
   buildTicketPanelContainer,
   buildTicketOpenPreviewComponents,
+  buildTicketRatingDmContainer,
   publishTicketPanel,
   refreshTicketPanel,
   closeTicketById,
