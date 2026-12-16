@@ -10,7 +10,6 @@ const {
   ActionRowBuilder,
   TextInputBuilder,
   TextInputStyle,
-  MessageFlags,
 } = require('discord.js');
 
 const { validateEnv, ensureStorageDirectories, env } = require('./config/env');
@@ -20,7 +19,8 @@ const { startWebhookServer, stopWebhookServer } = require('./server/webhookServe
 const { startPaymentPoller, stopPaymentPoller } = require('./jobs/paymentPoller');
 const { startTicketInactivityJob, stopTicketInactivityJob } = require('./jobs/ticketInactivity');
 const { startAutoBackupJob, stopAutoBackupJob } = require('./jobs/autoBackup');
-const { buildV2Payload, buildStatusPayload } = require('./ui/containerHelper');
+const emojis = require('./ui/emojis');
+const { createContainer, buildV2Payload, buildStatusPayload } = require('./ui/containerHelper');
 const { ensureStaff } = require('./utils/permissions');
 const { translateError } = require('./utils/errorTranslator');
 const dataCross = require('./modules/dataCross');
@@ -34,6 +34,23 @@ validateEnv();
 ensureStorageDirectories();
 initDatabase();
 
+function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
+  const loadingEmoji = emojis.loading || '<a:loading:1562856824267472906>';
+  const container = createContainer({
+    color: null,
+    sections: [`${loadingEmoji} **${text}**`],
+  });
+  return buildV2Payload(container, { ephemeral });
+}
+
+function stripFlags(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const { flags: _ignored, ...rest } = payload;
+  return rest;
+}
+
+const emojiIntent = GatewayIntentBits.GuildExpressions ?? GatewayIntentBits.GuildEmojisAndStickers;
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -41,6 +58,7 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.DirectMessages,
+    ...(emojiIntent ? [emojiIntent] : []),
   ],
   partials: [Partials.Channel, Partials.Message, Partials.User],
 });
@@ -102,7 +120,7 @@ async function handleQuickDossierInteractions(interaction) {
     const reason = interaction.fields.getTextInputValue('reason').trim() || 'Contestacao Pix / MED aberta pelo pagador';
     const autoBlacklist = interaction.fields.getTextInputValue('auto_blacklist').trim().toUpperCase() !== 'NAO';
 
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    await interaction.reply(buildLoadingPayload('Gerando pacote de defesa MED...', true));
     try {
       const res = await medDefense.generateMedDefensePackage({
         client: interaction.client,
@@ -112,10 +130,14 @@ async function handleQuickDossierInteractions(interaction) {
         actorId: interaction.user.id,
         autoBlacklist,
       });
-      await interaction.editReply(buildV2Payload(res.summaryContainer, { ephemeral: true, files: res.attachments }));
+      await interaction.editReply(
+        stripFlags(buildV2Payload(res.summaryContainer, { ephemeral: true, files: res.attachments }))
+      );
     } catch (err) {
       await interaction.editReply(
-        buildStatusPayload({ type: 'danger', title: 'Erro na Defesa MED', message: translateError(err), ephemeral: true })
+        stripFlags(
+          buildStatusPayload({ type: 'danger', title: 'Erro na Defesa MED', message: translateError(err), ephemeral: true })
+        )
       );
     }
     return true;
@@ -174,6 +196,13 @@ client.once(Events.ClientReady, async (readyClient) => {
   console.log(`[BOT] Online como ${readyClient.user.tag} (${readyClient.user.id})`);
 
   try {
+    const syncedCount = await emojis.syncFromClient(readyClient, { force: true });
+    console.log(`[EMOJIS] ${syncedCount} emoji(s) sincronizado(s) automaticamente.`);
+  } catch (err) {
+    console.warn('[EMOJIS] Aviso ao sincronizar emojis na inicializacao:', err.message);
+  }
+
+  try {
     await deploySlashCommands();
   } catch (err) {
     console.error('[DEPLOY] Aviso ao registrar comandos na inicializacao:', err.message);
@@ -192,7 +221,18 @@ client.once(Events.ClientReady, async (readyClient) => {
   startPaymentPoller(readyClient, 20000);
   startTicketInactivityJob(readyClient, 15 * 60 * 1000);
   startAutoBackupJob(6 * 60 * 60 * 1000);
+
+  ticketService.startTicketScheduleWatcher(readyClient);
+  await ticketService.syncTicketScheduleAnnouncement(readyClient, { force: false }).catch((err) => {
+    console.warn('[TICKET-HOURS] Aviso na checagem inicial de expediente:', err.message);
+  });
 });
+
+for (const ev of [Events.GuildEmojiCreate, Events.GuildEmojiUpdate, Events.GuildEmojiDelete]) {
+  client.on(ev, () => {
+    emojis.syncFromClient(client, { force: true }).catch(() => {});
+  });
+}
 
 client.on(Events.MessageCreate, (message) => {
   if (!message.guild || message.author?.bot) return;
