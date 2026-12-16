@@ -1,4 +1,4 @@
-const emojis = {
+const BASE_EMOJIS = {
   // Vitrine, pedidos, carrinho e estoque
   order: '<:pedidoouadicionar:1582186074254352444>',
   delivered: '<:pedidoentregue:1582187978262843422>',
@@ -67,16 +67,216 @@ const emojis = {
   idea: '<:lampada_StorM:1530945689922834545>',
 };
 
-function toComponent(input) {
-  const raw = typeof emojis[input] === 'string' ? emojis[input] : String(input || '');
-  const match = raw.trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
-  if (!match) return undefined;
-  return match[1] === 'a'
-    ? { id: match[3], animated: true }
-    : { id: match[3] };
+const TAG_REGEX = /^<(a?):([a-zA-Z0-9_]+):(\d+)>$/;
+const GLOBAL_TAG_REGEX = /<(a?):([a-zA-Z0-9_]+):(\d+)>/g;
+
+const dynamicEmojis = {};
+const liveAccessibleByName = {};
+const liveAccessibleIds = new Set();
+const baseByEmojiName = {};
+
+for (const val of Object.values(BASE_EMOJIS)) {
+  if (typeof val !== 'string') continue;
+  const m = val.trim().match(TAG_REGEX);
+  if (m) {
+    baseByEmojiName[m[2].toLowerCase()] = val.trim();
+  }
 }
 
-module.exports = {
-  ...emojis,
+let dbLoaded = false;
+let lastSyncMs = 0;
+
+function getDbApi() {
+  try {
+    return require('../database/db');
+  } catch {
+    return null;
+  }
+}
+
+function ensureLoadedFromDb() {
+  if (dbLoaded) return;
+  const dbApi = getDbApi();
+  if (!dbApi || typeof dbApi.getSettingJson !== 'function') return;
+  try {
+    const saved = dbApi.getSettingJson('auto_emojis_map', {});
+    if (saved && typeof saved === 'object') {
+      for (const [key, tag] of Object.entries(saved)) {
+        if (typeof tag === 'string' && TAG_REGEX.test(tag.trim())) {
+          dynamicEmojis[key.toLowerCase()] = tag.trim();
+        }
+      }
+    }
+    dbLoaded = true;
+  } catch {
+    // banco ainda inicializando
+  }
+}
+
+function persistDynamicMap() {
+  const dbApi = getDbApi();
+  if (!dbApi || typeof dbApi.setSetting !== 'function') return;
+  try {
+    dbApi.setSetting('auto_emojis_map', dynamicEmojis);
+  } catch {
+    // silencioso
+  }
+}
+
+function formatEmojiTag(emojiObj) {
+  if (!emojiObj?.id || !emojiObj?.name) return null;
+  return `<${emojiObj.animated ? 'a' : ''}:${emojiObj.name}:${emojiObj.id}>`;
+}
+
+function learnFromText(text) {
+  if (!text || typeof text !== 'string') return false;
+  ensureLoadedFromDb();
+  let changed = false;
+  GLOBAL_TAG_REGEX.lastIndex = 0;
+  let match;
+  while ((match = GLOBAL_TAG_REGEX.exec(text)) !== null) {
+    const fullTag = match[0];
+    const nameKey = match[2].toLowerCase();
+    if (dynamicEmojis[nameKey] !== fullTag) {
+      dynamicEmojis[nameKey] = fullTag;
+      changed = true;
+    }
+  }
+  if (changed) persistDynamicMap();
+  return changed;
+}
+
+async function syncFromClient(client, { force = false } = {}) {
+  if (!client) return 0;
+  const now = Date.now();
+  if (!force && now - lastSyncMs < 5 * 60 * 1000) return Object.keys(liveAccessibleByName).length;
+  lastSyncMs = now;
+  ensureLoadedFromDb();
+
+  let changed = false;
+
+  if (client.emojis?.cache) {
+    for (const emojiObj of client.emojis.cache.values()) {
+      const tag = formatEmojiTag(emojiObj);
+      if (!tag) continue;
+      const nameKey = emojiObj.name.toLowerCase();
+      liveAccessibleByName[nameKey] = tag;
+      liveAccessibleIds.add(String(emojiObj.id));
+      if (dynamicEmojis[nameKey] !== tag) {
+        dynamicEmojis[nameKey] = tag;
+        changed = true;
+      }
+    }
+  }
+
+  if (client.application?.emojis && typeof client.application.emojis.fetch === 'function') {
+    const appEmojis = await client.application.emojis.fetch().catch(() => null);
+    if (appEmojis) {
+      for (const emojiObj of appEmojis.values()) {
+        const tag = formatEmojiTag(emojiObj);
+        if (!tag) continue;
+        const nameKey = emojiObj.name.toLowerCase();
+        liveAccessibleByName[nameKey] = tag;
+        liveAccessibleIds.add(String(emojiObj.id));
+        if (dynamicEmojis[nameKey] !== tag) {
+          dynamicEmojis[nameKey] = tag;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (changed) persistDynamicMap();
+  return Object.keys(liveAccessibleByName).length;
+}
+
+function get(keyOrName) {
+  if (!keyOrName || typeof keyOrName !== 'string') return undefined;
+  ensureLoadedFromDb();
+
+  const raw = keyOrName.trim();
+  const cleanKey = raw.replace(/^:+|:+$/g, '');
+  const lower = cleanKey.toLowerCase();
+
+  // 1. Prioriza emoji acessível ao vivo com o mesmo nome
+  if (liveAccessibleByName[lower]) return liveAccessibleByName[lower];
+
+  // 2. Se for uma chave conhecida do BASE_EMOJIS, tenta curar automaticamente se o ID estiver fora do servidor
+  const baseVal = BASE_EMOJIS[cleanKey];
+  if (typeof baseVal === 'string') {
+    const m = baseVal.trim().match(TAG_REGEX);
+    if (m) {
+      const emojiNameLower = m[2].toLowerCase();
+      const emojiId = m[3];
+      if (liveAccessibleIds.size > 0 && !liveAccessibleIds.has(emojiId) && liveAccessibleByName[emojiNameLower]) {
+        return liveAccessibleByName[emojiNameLower];
+      }
+    }
+    return baseVal;
+  }
+
+  // 3. Procura nos emojis memorizados no banco ou pelo nome real nos padrões
+  if (dynamicEmojis[lower]) return dynamicEmojis[lower];
+  if (baseByEmojiName[lower]) return baseByEmojiName[lower];
+
+  return undefined;
+}
+
+function resolveText(text) {
+  if (!text || typeof text !== 'string') return text;
+  ensureLoadedFromDb();
+  learnFromText(text);
+
+  return text.replace(/(<a?:([a-zA-Z0-9_]+):(\d+)>)|:([a-zA-Z][a-zA-Z0-9_]{1,31}):/g, (full, fullTag, tagName, tagId, shortName) => {
+    if (fullTag) {
+      const nameLower = tagName.toLowerCase();
+      if (liveAccessibleIds.size > 0 && !liveAccessibleIds.has(tagId) && liveAccessibleByName[nameLower]) {
+        return liveAccessibleByName[nameLower];
+      }
+      return fullTag;
+    }
+
+    const resolved = get(shortName);
+    return resolved || full;
+  });
+}
+
+function toComponent(input) {
+  if (!input) return undefined;
+  const rawStr = String(input).trim();
+  const resolved = get(rawStr) || rawStr;
+  const match = resolved.trim().match(TAG_REGEX);
+  if (match) {
+    return match[1] === 'a'
+      ? { id: match[3], animated: true }
+      : { id: match[3] };
+  }
+  if (resolved.length <= 8 && /[^\x00-\x7F]/.test(resolved)) {
+    return { name: resolved };
+  }
+  return undefined;
+}
+
+const target = {
+  ...BASE_EMOJIS,
+  get,
+  learnFromText,
+  resolveText,
+  syncFromClient,
   toComponent,
 };
+
+const emojis = new Proxy(target, {
+  get(obj, prop, receiver) {
+    if (typeof prop === 'symbol') return Reflect.get(obj, prop, receiver);
+    if (prop in obj) {
+      if (typeof obj[prop] === 'string') {
+        return get(prop) || obj[prop];
+      }
+      return obj[prop];
+    }
+    return get(prop);
+  },
+});
+
+module.exports = emojis;
