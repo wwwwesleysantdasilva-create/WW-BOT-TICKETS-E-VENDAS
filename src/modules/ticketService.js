@@ -728,7 +728,6 @@ function buildTicketPanelContainer({ preview = false } = {}) {
     const select = new StringSelectMenuBuilder()
       .setCustomId(preview ? 'ticket_open_select_preview' : 'ticket_open_select')
       .setPlaceholder('Selecione a categoria do seu atendimento')
-      .setDisabled(Boolean(preview))
       .addOptions(
         categories.slice(0, 25).map((c) => {
           const opt = new StringSelectMenuOptionBuilder()
@@ -1630,6 +1629,22 @@ async function handleTicketInteraction(interaction) {
   const db = getDb();
   const storeName = getSetting('store_name', 'WW SENSI');
   const shieldEmoji = getEmoji('shield', '<:escudo:1473536744954662965>');
+
+  if (interaction.isStringSelectMenu() && customId === 'ticket_open_select_preview') {
+    const cat = getTicketCategories().find((c) => c.key === interaction.values[0]);
+    await interaction.reply(
+      buildNoticePayload({
+        type: 'neutral',
+        title: 'Prévia do Seletor',
+        subtitle: cat
+          ? `Categoria **${cat.label}** testada com sucesso (modo prévia — nenhum ticket foi aberto).`
+          : 'Seletor funcionando em modo prévia (nenhum ticket foi aberto).',
+        footer: `${shieldEmoji} ${storeName}`,
+        ephemeral: true,
+      })
+    );
+    return true;
+  }
 
   if (interaction.isStringSelectMenu() && customId === 'ticket_open_select') {
     await openTicket(interaction, interaction.values[0]);
