@@ -42,12 +42,12 @@ const testHandler = require('./testHandler');
 const { runBackupNow } = require('../jobs/autoBackup');
 
 const UI_EMOJI = {
-  loading: '<a:loading:1562856824267472906>',
+  loading: emojis.loading || '<a:loading:1562856824267472906>',
   config: emojis.config || '<:configuracao:1571125536418299965>',
-  back: '<:voltar:1582733673378218055>',
-  cancel: '<:negative:1539069715413078106>',
-  sync: '<a:loading:1562856824267472906>',
-  clock: emojis.n_relogio || emojis.relogio || emojis.waiting || '🕒',
+  back: emojis.back || '<:voltar:1582733673378218055>',
+  cancel: emojis.error || '<:negative:1539069715413078106>',
+  sync: emojis.loading || '<a:loading:1562856824267472906>',
+  clock: emojis.clock || '<:n_relogio:1571124790289244231>',
 };
 
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
@@ -70,13 +70,23 @@ function ensureProductCartDescriptionColumn() {
 
 function safeEmoji(input) {
   const raw = typeof emojis[input] === 'string' ? emojis[input] : String(input || '');
-  const match = raw.trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
-  if (!match) return undefined;
-  return {
-    animated: match[1] === 'a',
-    name: match[2],
-    id: match[3],
-  };
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  const match = trimmed.match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (match) {
+    return {
+      animated: match[1] === 'a',
+      name: match[2],
+      id: match[3],
+    };
+  }
+
+  if (trimmed.length <= 8 && /[^\x00-\x7F]/.test(trimmed)) {
+    return { name: trimmed };
+  }
+
+  return undefined;
 }
 
 function makeButton({ customId, label, style = ButtonStyle.Secondary, emoji = null, disabled = false }) {
@@ -143,10 +153,10 @@ async function finishLoading(interaction, payload) {
 
 function normalizeClockInput(raw, fallback) {
   const clean = String(raw || '').trim();
-  const match = clean.match(/^(\d{1,2})[:h]?(\d{2})$/i);
+  const match = clean.match(/^(\d{1,2})(?:[:h](\d{2}))?$/i);
   if (!match) return null;
   const h = Number(match[1]);
-  const m = Number(match[2]);
+  const m = Number(match[2] ?? 0);
   if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` || fallback;
 }
@@ -500,10 +510,11 @@ function buildProductDetailView(productId) {
         style: ButtonStyle.Secondary,
         disabled: !isPublished,
       }),
-      makeButton({ customId: `panel_prod_edit:${product.id}`, label: 'Editar Produto', style: ButtonStyle.Secondary }),
+      makeButton({ customId: `panel_prod_edit:${product.id}`, label: 'Editar Produto', emoji: UI_EMOJI.config, style: ButtonStyle.Secondary }),
       makeButton({
         customId: `panel_prod_toggle_auto:${product.id}`,
         label: `Entrega Auto: ${autoDeliveryOn ? 'ON' : 'OFF'}`,
+        emoji: emojis.delivered,
         style: autoDeliveryOn ? ButtonStyle.Success : ButtonStyle.Secondary,
       }),
       makeCancelButton(`panel_prod_delete:${product.id}`, 'Excluir Produto'),
@@ -579,14 +590,14 @@ function buildVariationDetailView(variationId) {
           makeButton({ customId: `panel_stock_peek:${v.id}`, label: 'Ver Estoque', emoji: emojis.audit, style: ButtonStyle.Secondary }),
           makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: emojis.price, style: ButtonStyle.Primary }),
           makeCancelButton(`panel_stock_clear:${v.id}`, 'Limpar Estoque'),
-          makeButton({ customId: `panel_var_role_clear:${v.id}`, label: 'Remover Cargo', style: ButtonStyle.Secondary, disabled: !v.role_id }),
+          makeButton({ customId: `panel_var_role_clear:${v.id}`, label: 'Remover Cargo', emoji: emojis.roles, style: ButtonStyle.Secondary, disabled: !v.role_id }),
           makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
           makeBackButton(`panel_prod_back:${v.product_id}`),
         ]
       : [
           makeButton({ customId: `panel_stock_fixed:${v.id}`, label: 'Editar Entrega Fixa', emoji: emojis.stock, style: ButtonStyle.Success }),
           makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: emojis.price, style: ButtonStyle.Primary }),
-          makeButton({ customId: `panel_var_role_clear:${v.id}`, label: 'Remover Cargo', style: ButtonStyle.Secondary, disabled: !v.role_id }),
+          makeButton({ customId: `panel_var_role_clear:${v.id}`, label: 'Remover Cargo', emoji: emojis.roles, style: ButtonStyle.Secondary, disabled: !v.role_id }),
           makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
           makeBackButton(`panel_prod_back:${v.product_id}`),
         ];
@@ -743,6 +754,7 @@ function buildTicketHoursView() {
       makeButton({
         customId: 'panel_tkt_hours_toggle_embed',
         label: `Na Embed: ${cfg.enabled ? 'ON' : 'OFF'}`,
+        emoji: UI_EMOJI.clock,
         style: cfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
       }),
       makeButton({
@@ -754,16 +766,19 @@ function buildTicketHoursView() {
       makeButton({
         customId: 'panel_tkt_hours_toggle_block',
         label: `Fora Horário: ${cfg.blockOutside ? 'Bloquear' : 'Permitir'}`,
+        emoji: cfg.blockOutside ? emojis.error : emojis.check,
         style: cfg.blockOutside ? ButtonStyle.Danger : ButtonStyle.Secondary,
       }),
       makeButton({
         customId: 'panel_tkt_hours_toggle_announce',
         label: `Avisos Auto: ${cfg.announceEnabled ? 'ON' : 'OFF'}`,
+        emoji: emojis.notify,
         style: cfg.announceEnabled ? ButtonStyle.Success : ButtonStyle.Secondary,
       }),
       makeButton({
         customId: 'panel_tkt_hours_post_now',
         label: 'Postar Aviso Agora',
+        emoji: emojis.notify,
         style: ButtonStyle.Primary,
         disabled: !cfg.announceChannelId,
       }),
@@ -795,11 +810,13 @@ function buildTicketsView(options = {}) {
         makeButton({
           customId: 'panel_tkt_open_edit_modal',
           label: 'Textos e Banner',
+          emoji: emojis.idea,
           style: ButtonStyle.Primary,
         }),
         makeButton({
           customId: 'panel_tkt_open_toggle_summary',
           label: `Resumo Cliente: ${showSummary ? 'ON' : 'OFF'}`,
+          emoji: emojis.audit,
           style: showSummary ? ButtonStyle.Success : ButtonStyle.Secondary,
         }),
         makeBackButton('panel_nav:tickets'),
@@ -828,15 +845,22 @@ function buildTicketsView(options = {}) {
 
     outsideRows.push(
       ...pairRows([
-        makeButton({ customId: 'panel_tkt_edit_embed_modal', label: 'Textos e Banner', style: ButtonStyle.Primary }),
+        makeButton({
+          customId: 'panel_tkt_edit_embed_modal',
+          label: 'Textos e Banner',
+          emoji: emojis.idea,
+          style: ButtonStyle.Primary,
+        }),
         makeButton({
           customId: 'panel_tkt_toggle_cats',
           label: `Categorias: ${showCategories ? 'ON' : 'OFF'}`,
+          emoji: emojis.products,
           style: showCategories ? ButtonStyle.Success : ButtonStyle.Secondary,
         }),
         makeButton({
           customId: 'panel_tkt_toggle_hours',
           label: `Horário: ${hoursCfg.enabled ? 'ON' : 'OFF'}`,
+          emoji: UI_EMOJI.clock,
           style: hoursCfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
         }),
         makeBackButton('panel_nav:tickets'),
@@ -852,24 +876,30 @@ function buildTicketsView(options = {}) {
         .setCustomId('panel_tkt_cat_pick_edit')
         .setPlaceholder('Selecionar categoria para editar')
         .addOptions(
-          categories.slice(0, 25).map((c) =>
-            new StringSelectMenuOptionBuilder()
+          categories.slice(0, 25).map((c) => {
+            const opt = new StringSelectMenuOptionBuilder()
               .setLabel(theme.truncate(c.label, 95))
               .setDescription(theme.truncate(c.description || 'Editar nome e descrição', 95))
-              .setValue(c.key)
-          )
+              .setValue(c.key);
+            const em = safeEmoji(emojis.tickets);
+            if (em) opt.setEmoji(em);
+            return opt;
+          })
         );
 
       const delSelect = new StringSelectMenuBuilder()
         .setCustomId('panel_tkt_cat_pick_delete')
         .setPlaceholder('Selecionar categoria para remover')
         .addOptions(
-          categories.slice(0, 25).map((c) =>
-            new StringSelectMenuOptionBuilder()
+          categories.slice(0, 25).map((c) => {
+            const opt = new StringSelectMenuOptionBuilder()
               .setLabel(theme.truncate(`Remover: ${c.label}`, 95))
               .setDescription(theme.truncate(c.description || 'Excluir esta categoria', 95))
-              .setValue(c.key)
-          )
+              .setValue(c.key);
+            const em = safeEmoji(emojis.error);
+            if (em) opt.setEmoji(em);
+            return opt;
+          })
         );
 
       outsideRows.push(
@@ -880,7 +910,7 @@ function buildTicketsView(options = {}) {
 
     outsideRows.push(
       ...pairRows([
-        makeButton({ customId: 'panel_tkt_add_cat', label: '+ Nova Categoria', style: ButtonStyle.Success }),
+        makeButton({ customId: 'panel_tkt_add_cat', label: '+ Nova Categoria', emoji: emojis.plus, style: ButtonStyle.Success }),
         makeBackButton('panel_nav:tickets'),
       ])
     );
@@ -891,9 +921,9 @@ function buildTicketsView(options = {}) {
   outsideRows.push(
     ...pairRows([
       makeButton({ customId: 'panel_tkt_publish', label: 'Publicar', emoji: emojis.tickets, style: ButtonStyle.Success }),
-      makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_tkt_edit_open', label: 'Editar Ticket Aberto', style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_tkt_manage_cats', label: 'Editar Categoria', style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', emoji: emojis.idea, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_edit_open', label: 'Editar Ticket Aberto', emoji: UI_EMOJI.config, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_manage_cats', label: 'Editar Categoria', emoji: emojis.products, style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_tkt_hours_menu', label: 'Horários', emoji: UI_EMOJI.clock, style: ButtonStyle.Secondary }),
       makeButton({
         customId: 'panel_tkt_sync',
@@ -983,11 +1013,12 @@ function buildConfigView() {
       makeButton({
         customId: 'panel_rule_toggle_email',
         label: `E-mail: ${requireEmail ? 'ON' : 'OFF'}`,
+        emoji: requireEmail ? emojis.check : emojis.error,
         style: requireEmail ? ButtonStyle.Success : ButtonStyle.Secondary,
       }),
-      makeButton({ customId: 'panel_rule_edit', label: 'Editar Tempos', style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_ch_cats', label: 'Logs (1/2)', style: ButtonStyle.Secondary }),
-      makeButton({ customId: 'panel_ch_logs2', label: 'Logs (2/2)', style: ButtonStyle.Secondary }),
+      makeButton({ customId: 'panel_rule_edit', label: 'Editar Tempos', emoji: UI_EMOJI.clock, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_ch_cats', label: 'Logs (1/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
+      makeButton({ customId: 'panel_ch_logs2', label: 'Logs (2/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
       makeButton({ customId: 'panel_ch_roles', label: 'Cargos', emoji: emojis.roles, style: ButtonStyle.Secondary }),
       makeButton({ customId: 'panel_ch_auto_create', label: 'Criar Canais Auto', emoji: emojis.check, style: ButtonStyle.Success }),
       makeBackButton('panel_nav:home'),
@@ -1040,7 +1071,7 @@ function buildChannelsMainSelectView() {
     new ActionRowBuilder().addComponents(selLogSales),
     new ActionRowBuilder().addComponents(selLogStock),
     ...pairRows([
-      makeButton({ customId: 'panel_ch_logs2', label: 'Próximo (2/2)', style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_ch_logs2', label: 'Próximo (2/2)', emoji: emojis.arrow, style: ButtonStyle.Primary }),
       makeBackButton('panel_nav:config'),
     ]),
   ]);
@@ -1091,7 +1122,7 @@ function buildChannelsLogs2SelectView() {
     new ActionRowBuilder().addComponents(selLogMed),
     new ActionRowBuilder().addComponents(selLogRatings),
     ...pairRows([
-      makeButton({ customId: 'panel_ch_cats', label: 'Anterior (1/2)', style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_ch_cats', label: 'Anterior (1/2)', emoji: UI_EMOJI.back, style: ButtonStyle.Primary }),
       makeBackButton('panel_nav:config'),
     ]),
   ]);
