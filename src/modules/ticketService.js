@@ -65,25 +65,20 @@ function safeComponentEmoji(raw) {
   return { animated: match[1] === 'a', name: match[2], id: match[3] };
 }
 
-function resolveNamedComponentEmoji(keys, fallbackRaw = undefined) {
-  for (const k of keys) {
-    const val = emojis[k];
-    if (typeof val === 'string' && val.trim()) {
-      const parsed = safeComponentEmoji(val);
-      if (parsed) return parsed;
-    }
-  }
-  return fallbackRaw ? safeComponentEmoji(fallbackRaw) : undefined;
-}
+function resolveMembersComponentEmoji(client = null) {
+  const explicit = safeComponentEmoji(emojis.gratian_membros || emojis.members);
+  if (explicit) return explicit;
 
-function resolveNamedTextEmoji(keys, fallbackStr = '') {
-  for (const k of keys) {
-    const val = emojis[k];
-    if (typeof val === 'string' && val.trim()) {
-      return val.trim();
+  if (client?.emojis?.cache) {
+    const found = client.emojis.cache.find(
+      (e) => String(e.name || '').toLowerCase() === 'gratian_membros'
+    );
+    if (found) {
+      return { id: found.id, name: found.name, animated: Boolean(found.animated) };
     }
   }
-  return fallbackStr;
+
+  return safeComponentEmoji(emojis.roles);
 }
 
 function resolveAccentColor(color, fallback = 0x22c55e) {
@@ -182,8 +177,8 @@ function getTicketHoursConfig() {
 
 function buildTicketHoursBlock() {
   const cfg = getTicketHoursConfig();
-  const clockEmoji = resolveNamedTextEmoji(['n_relogio', 'relogio', 'clock', 'waiting'], '🕒');
-  const arrowEmoji = resolveNamedTextEmoji(['setinha', 'arrow'], '→');
+  const clockEmoji = emojis.clock || '<:n_relogio:1571124790289244231>';
+  const arrowEmoji = emojis.arrow || '<:setinha:1549112833642336286>';
 
   return [
     `**${clockEmoji} Horario de atendimento:**`,
@@ -301,7 +296,7 @@ async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
 
   const storeName = getSetting('store_name', 'WW SENSI');
   const panelChId = getSetting('ticket_panel_channel_id', '');
-  const clockEmoji = resolveNamedTextEmoji(['n_relogio', 'relogio', 'clock', 'waiting'], '🕒');
+  const clockEmoji = emojis.clock || '<:n_relogio:1571124790289244231>';
   const hoursBlock = buildTicketHoursBlock();
 
   const container = new ContainerBuilder().setAccentColor(
@@ -553,7 +548,7 @@ function buildTicketOpenPreviewContainer() {
   return buildTicketControlContainer(sampleTicket, sampleDossier, { preview: true });
 }
 
-function buildTicketControlContainer(ticket, dossierSummary, { preview = false } = {}) {
+function buildTicketControlContainer(ticket, dossierSummary, { preview = false, client = null } = {}) {
   const statusLabels = {
     OPEN: 'Aberto (Aguardando Staff)',
     CLAIMED: 'Em Atendimento',
@@ -649,28 +644,28 @@ function buildTicketControlContainer(ticket, dossierSummary, { preview = false }
     .setLabel(ticket.claimed_by ? 'Assumido' : 'Assumir')
     .setStyle(ButtonStyle.Success)
     .setDisabled(Boolean(ticket.claimed_by));
-  const claimEmoji = resolveNamedComponentEmoji(['welcome', 'Welcome', 'WELCOME'], emojis.check);
+  const claimEmoji = safeComponentEmoji(emojis.welcome || emojis.check);
   if (claimEmoji) claimBtn.setEmoji(claimEmoji);
 
   const notifyBtn = new ButtonBuilder()
     .setCustomId(`ticket_notify:${ticket.ticket_id}`)
     .setLabel('Notificar DM')
     .setStyle(ButtonStyle.Primary);
-  const notifyEmoji = resolveNamedComponentEmoji(['notify'], emojis.notify);
+  const notifyEmoji = safeComponentEmoji(emojis.notify);
   if (notifyEmoji) notifyBtn.setEmoji(notifyEmoji);
 
   const membersBtn = new ButtonBuilder()
     .setCustomId(`ticket_members:${ticket.ticket_id}`)
     .setLabel('Membros')
     .setStyle(ButtonStyle.Secondary);
-  const membersEmoji = resolveNamedComponentEmoji(['gratian_membros', 'membros', 'members', 'roles'], emojis.roles);
+  const membersEmoji = resolveMembersComponentEmoji(client);
   if (membersEmoji) membersBtn.setEmoji(membersEmoji);
 
   const closeBtn = new ButtonBuilder()
     .setCustomId(`ticket_close:${ticket.ticket_id}`)
     .setLabel('Fechar')
     .setStyle(ButtonStyle.Danger);
-  const closeEmoji = resolveNamedComponentEmoji(['error', 'cancel'], emojis.error);
+  const closeEmoji = safeComponentEmoji(emojis.error);
   if (closeEmoji) closeBtn.setEmoji(closeEmoji);
 
   const rowButtons1 = new ActionRowBuilder().addComponents(claimBtn, notifyBtn);
@@ -722,7 +717,7 @@ async function openTicket(interaction, categoryKey) {
 
   const hoursEval = evaluateTicketBusinessHours();
   if (hoursEval.enabled && !hoursEval.isOpen && hoursEval.config.blockOutside) {
-    const clockEmoji = resolveNamedTextEmoji(['n_relogio', 'relogio', 'clock', 'waiting'], '🕒');
+    const clockEmoji = emojis.clock || '<:n_relogio:1571124790289244231>';
     return interaction.editReply(
       buildStatusPayload({
         type: 'warning',
@@ -837,7 +832,9 @@ async function openTicket(interaction, categoryKey) {
     .filter(Boolean)
     .join('\n');
 
-  await thread.send(buildV2Payload(buildTicketControlContainer(ticket, dossierSummary)));
+  await thread.send(
+    buildV2Payload(buildTicketControlContainer(ticket, dossierSummary, { client: interaction.client }))
+  );
 
   logEvent({
     eventType: 'TICKET_OPENED',
@@ -1045,7 +1042,11 @@ async function handleTicketInteraction(interaction) {
 
       await interaction.update(
         buildV2UpdatePayload(
-          buildTicketControlContainer(updated, `Atendimento assumido por <@${interaction.user.id}> em ${theme.formatDateBR(new Date())}.`)
+          buildTicketControlContainer(
+            updated,
+            `Atendimento assumido por <@${interaction.user.id}> em ${theme.formatDateBR(new Date())}.`,
+            { client: interaction.client }
+          )
         )
       );
       return true;
@@ -1194,7 +1195,11 @@ async function handleTicketInteraction(interaction) {
     const updated = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
     await interaction.update(
       buildV2UpdatePayload(
-        buildTicketControlContainer(updated, `Status atualizado para **${newStatus}** por <@${interaction.user.id}>.`)
+        buildTicketControlContainer(
+          updated,
+          `Status atualizado para **${newStatus}** por <@${interaction.user.id}>.`,
+          { client: interaction.client }
+        )
       )
     );
     return true;
