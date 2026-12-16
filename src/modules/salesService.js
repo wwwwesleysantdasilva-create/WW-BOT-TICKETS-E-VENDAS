@@ -17,6 +17,7 @@ const { createContainer, withOutsideRows, buildV2Payload } = require('../ui/cont
 const gatewayManager = require('../gateways/gatewayManager');
 const { logEvent } = require('./auditService');
 const dataCross = require('./dataCross');
+const customizerService = require('./customizerService');
 
 const FENCE = '`'.repeat(3);
 
@@ -92,15 +93,6 @@ function parseCustomEmoji(raw) {
     name: match[2],
     id: match[3],
   };
-}
-
-function resolveAccentColor(color, fallback = 0x22c55e) {
-  if (typeof color === 'number' && Number.isFinite(color)) return color;
-  if (typeof color === 'string') {
-    const hex = color.trim().replace(/^#/, '');
-    if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16);
-  }
-  return fallback;
 }
 
 function extractDeliveryUrl(text) {
@@ -214,6 +206,9 @@ function ensureExtraSchemaColumns() {
   if (!prodCols.includes('cart_description')) {
     db.exec('ALTER TABLE products ADD COLUMN cart_description TEXT');
   }
+  if (!prodCols.includes('accent_color')) {
+    db.exec('ALTER TABLE products ADD COLUMN accent_color TEXT');
+  }
 
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   if (!orderCols.includes('cart_items_json')) {
@@ -231,13 +226,14 @@ function createProduct({
   bannerUrl = null,
   previewUrl = null,
   cartDescription = null,
+  accentColor = null,
   autoDelivery = true,
 }) {
   ensureExtraSchemaColumns();
   const db = getDb();
   const res = db
     .prepare(
-      'INSERT INTO products (name, description, banner_url, preview_url, cart_description, auto_delivery) VALUES (?, ?, ?, ?, ?, ?)'
+      'INSERT INTO products (name, description, banner_url, preview_url, cart_description, accent_color, auto_delivery) VALUES (?, ?, ?, ?, ?, ?, ?)'
     )
     .run(
       name.trim(),
@@ -245,6 +241,7 @@ function createProduct({
       bannerUrl ? bannerUrl.trim() : null,
       previewUrl ? previewUrl.trim() : null,
       cartDescription ? cartDescription.trim() : null,
+      accentColor ? String(accentColor).trim() : null,
       autoDelivery ? 1 : 0
     );
   return db.prepare('SELECT * FROM products WHERE id = ?').get(res.lastInsertRowid);
@@ -258,7 +255,7 @@ function updateProduct(productId, patch = {}) {
 
   db.prepare(
     `UPDATE products
-     SET name = ?, description = ?, banner_url = ?, preview_url = ?, cart_description = ?, auto_delivery = ?, panel_channel_id = ?, panel_message_id = ?, is_active = ?, updated_at = datetime('now')
+     SET name = ?, description = ?, banner_url = ?, preview_url = ?, cart_description = ?, accent_color = ?, auto_delivery = ?, panel_channel_id = ?, panel_message_id = ?, is_active = ?, updated_at = datetime('now')
      WHERE id = ?`
   ).run(
     patch.name ?? current.name,
@@ -266,6 +263,7 @@ function updateProduct(productId, patch = {}) {
     patch.banner_url !== undefined ? patch.banner_url : current.banner_url,
     patch.preview_url !== undefined ? patch.preview_url : current.preview_url,
     patch.cart_description !== undefined ? patch.cart_description : current.cart_description,
+    patch.accent_color !== undefined ? patch.accent_color : (current.accent_color ?? null),
     patch.auto_delivery !== undefined ? (patch.auto_delivery ? 1 : 0) : (current.auto_delivery ?? 1),
     patch.panel_channel_id !== undefined ? patch.panel_channel_id : current.panel_channel_id,
     patch.panel_message_id !== undefined ? patch.panel_message_id : current.panel_message_id,
@@ -1033,8 +1031,13 @@ function createDeliveryApprovedContainer({
     `-# ${dateStr}`,
   ].join('\n');
 
-  const container = new ContainerBuilder()
-    .setAccentColor(resolveAccentColor(theme.colors?.success, 0x22c55e))
+  const container = new ContainerBuilder();
+  const deliveryAccent = customizerService.getAccentColor('delivery', theme.colors?.success || 0x22c55e);
+  if (deliveryAccent !== null) {
+    container.setAccentColor(deliveryAccent);
+  }
+
+  container
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
         `### ${DELIVERY_EMOJI.done} Entrega Realizada\n\nSeu produto foi liberado nesta mensagem\n-# Confira as informações abaixo`
@@ -1153,7 +1156,7 @@ async function sendSalesLog(client, order, deliverySummary) {
     ].join('\n');
 
     const container = createContainer({
-      color: theme.colors.success,
+      color: customizerService.getAccentColor('logs_sales', theme.colors.success),
       title: `${getEmoji('delivered', '<:pedidoentregue:1582187978262843422>')} Venda Aprovada e Entregue`,
       subtitle: 'Pagamento confirmado automaticamente e produto entregue ao comprador.',
       sections: [saleDetails, paymentDetails],
@@ -1193,7 +1196,7 @@ async function sendStockAlertIfNeeded(client, variationId) {
     const isZero = variation.stock.available === 0;
 
     const container = createContainer({
-      color: isZero ? theme.colors.danger : theme.colors.warning,
+      color: customizerService.getAccentColor('logs_sales', isZero ? theme.colors.danger : theme.colors.warning),
       title: isZero
         ? `${getEmoji('error', '<:negative:1539069715413078106>')} Estoque Esgotado`
         : `${getEmoji('warn', '<:warn:1539069654922952774>')} Alerta de Estoque Baixo`,
@@ -1603,6 +1606,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 
   const updatedOrder = getOrderById(order.order_id);
   await sendSalesLog(client, updatedOrder, { dmOk, channelOk, roleStatus });
+  await customizerService.sendPublicPurchaseLog(client, updatedOrder).catch(() => {});
   for (const vId of txResult.touchedVariationIds) {
     await sendStockAlertIfNeeded(client, vId);
   }
