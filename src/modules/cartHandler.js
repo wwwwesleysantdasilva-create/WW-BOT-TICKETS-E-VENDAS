@@ -14,11 +14,12 @@ const {
   TextInputBuilder,
   TextInputStyle,
   ChannelType,
+  MessageType,
   PermissionFlagsBits,
   AttachmentBuilder,
 } = require('discord.js');
 const QRCode = require('qrcode');
-const { getDb, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
+const { getDb, getSetting, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
 const { generateId } = require('../utils/crypto');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
@@ -26,8 +27,11 @@ const brandAssets = require('../ui/brandAssets');
 const {
   createContainer,
   withOutsideRows,
+  makeRedirectRow,
+  stripFlags,
   buildV2Payload,
   buildV2UpdatePayload,
+  buildLoadingPayload,
   buildStatusPayload,
 } = require('../ui/containerHelper');
 const { translateError } = require('../utils/errorTranslator');
@@ -44,25 +48,81 @@ const SUPPORT_CHANNEL_ID = '1458842555071336541';
 const SUPPORT_URL = 'https://discord.com/channels/1457783825353412812/1458842555071336541';
 const COMPANY_NAME = brandAssets.COMPANY_NAME || 'WW SENSI';
 
+function getEmoji(key, fallback = '') {
+  return (typeof emojis.get === 'function' ? emojis.get(key) : emojis[key]) || fallback;
+}
+
+function getStoreName() {
+  return getSetting('store_name', COMPANY_NAME) || COMPANY_NAME;
+}
+
+function getOfficialFooter(extra = '') {
+  const shield = getEmoji('shield', '<:escudo:1473536744954662965>');
+  const storeName = getStoreName();
+  return extra ? `${shield} ${storeName} • ${extra}` : `${shield} Atendimento oficial ${storeName}.`;
+}
+
 const UI_EMOJI = {
-  loading: emojis.loading || '<a:loading:1562856824267472906>',
-  plus: emojis.plus || '<:mais:1582405252563603526>',
-  minus: emojis.minus || '<:menos:1582405310323236905>',
-  verify: emojis.verify || '<:v_:1543470056304807938>',
-  safe: emojis.safe || '<:emoji_86:1582404090015776808>',
-  qrcode: emojis.qrcode || '<:imp_qrcode:1539084258805551194>',
-  copy: emojis.copy || '<:copiar:1582434671739015299>',
-  waiting: emojis.waiting || '<a:greenfallens:1582383559342161940>',
-  pixWhite: emojis.gateways || '<:pixbranco:1582192664453976244>',
-  coupon: emojis.coupons || '<:cupom:1582193252205858989>',
-  delivered: emojis.delivered || '<:pedidoentregue:1582187978262843422>',
-  store: emojis.store || '<:1398472286310367282:1530944535876862165>',
-  pkg: emojis.stock || '<:package1:1571125254733041725>',
-  error: emojis.error || '<:negative:1539069715413078106>',
-  cancel: '<:negative:1539069715413078106>',
-  back: '<:voltar:1582733673378218055>',
-  feedback: '<:like_StorM:1530945533214982214>',
-  support: '<:suporte_emoji:1558760623582478437>',
+  get loading() {
+    return getEmoji('loading', '<a:loading:1562856824267472906>');
+  },
+  get plus() {
+    return getEmoji('plus', '<:mais:1582405252563603526>');
+  },
+  get minus() {
+    return getEmoji('minus', '<:menos:1582405310323236905>');
+  },
+  get verify() {
+    return getEmoji('verified', '<:v_:1543470056304807938>');
+  },
+  get safe() {
+    return getEmoji('safe', getEmoji('shield', '<:emoji_86:1582404090015776808>'));
+  },
+  get qrcode() {
+    return getEmoji('qrcode', '<:imp_qrcode:1539084258805551194>');
+  },
+  get copy() {
+    return getEmoji('copy', '<:copiar:1582434671739015299>');
+  },
+  get waiting() {
+    return getEmoji('awaiting', '<a:greenfallens:1582383559342161940>');
+  },
+  get pixWhite() {
+    return getEmoji('pixWhite', getEmoji('gateways', '<:pixbranco:1582192664453976244>'));
+  },
+  get coupon() {
+    return getEmoji('coupons', '<:cupom:1582193252205858989>');
+  },
+  get delivered() {
+    return getEmoji('delivered', '<:pedidoentregue:1582187978262843422>');
+  },
+  get store() {
+    return getEmoji('store', '<:1398472286310367282:1530944535876862165>');
+  },
+  get pkg() {
+    return getEmoji('stock', '<:package1:1571125254733041725>');
+  },
+  get cart() {
+    return getEmoji('cart', '<:carrinho:1571124624417095740>');
+  },
+  get preview() {
+    return getEmoji('preview', '<:globe:1571125026738937916>');
+  },
+  get error() {
+    return getEmoji('error', '<:negative:1539069715413078106>');
+  },
+  get cancel() {
+    return getEmoji('error', '<:negative:1539069715413078106>');
+  },
+  get back() {
+    return getEmoji('back', '<:voltar:1582733673378218055>');
+  },
+  get feedback() {
+    return getEmoji('likeAlt', '<:like_StorM:1530945533214982214>');
+  },
+  get support() {
+    return getEmoji('tickets', '<:suporte_emoji:1558760623582478437>');
+  },
 };
 
 const scheduledCartClosures = new Map();
@@ -83,14 +143,25 @@ function ensureCartSchemaExtensions() {
 }
 
 function safeEmoji(input) {
+  if (!input) return undefined;
+  if (typeof emojis.toComponent === 'function') {
+    const parsed = emojis.toComponent(input);
+    if (parsed) return parsed;
+  }
   const raw = typeof emojis[input] === 'string' ? emojis[input] : String(input || '');
-  const match = raw.trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
-  if (!match) return undefined;
-  return {
-    animated: match[1] === 'a',
-    name: match[2],
-    id: match[3],
-  };
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (match) {
+    return {
+      animated: match[1] === 'a',
+      name: match[2],
+      id: match[3],
+    };
+  }
+  if (trimmed.length <= 8 && /[^\x00-\x7F]/.test(trimmed)) {
+    return { name: trimmed };
+  }
+  return undefined;
 }
 
 function makeButton({ customId = null, url = null, label = null, style = ButtonStyle.Secondary, emoji = null, disabled = false }) {
@@ -104,18 +175,32 @@ function makeButton({ customId = null, url = null, label = null, style = ButtonS
   return btn;
 }
 
-function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
-  const container = createContainer({
-    color: null,
-    sections: [`${UI_EMOJI.loading} **${text}**`],
-  });
-  return buildV2Payload(container, { ephemeral });
+function resolveEmojiText(text) {
+  if (typeof text !== 'string') return '';
+  return typeof emojis.resolveText === 'function' ? emojis.resolveText(text) : text;
 }
 
-function stripFlags(payload) {
-  if (!payload || typeof payload !== 'object') return payload;
-  const { flags: _ignored, ...rest } = payload;
-  return rest;
+function cleanupThreadSystemMessages(channel, delayMs = 700) {
+  if (!channel || !channel.isTextBased()) return;
+  setTimeout(async () => {
+    try {
+      const msgs = await channel.messages.fetch({ limit: 15 }).catch(() => null);
+      if (!msgs) return;
+      for (const msg of msgs.values()) {
+        if (
+          msg.type === MessageType.ChannelNameChange ||
+          msg.type === MessageType.RecipientAdd ||
+          msg.type === MessageType.RecipientRemove
+        ) {
+          if (msg.deletable) {
+            await msg.delete().catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // silencioso
+    }
+  }, delayMs);
 }
 
 function formatInlineCode(raw) {
@@ -401,9 +486,10 @@ function buildProductPanelContainer(product) {
       ? true
       : Boolean(product.auto_delivery);
 
+  const resolvedDescription = resolveEmojiText(product.description);
   const descContent = autoDeliveryOn
-    ? `${emojis.deliveryStatusGrid}\n\n${product.description}`
-    : product.description;
+    ? `${emojis.deliveryStatusGrid}\n\n${resolvedDescription}`
+    : resolvedDescription;
 
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(descContent, 3500)));
 
@@ -481,10 +567,83 @@ function buildProductPanelContainer(product) {
   container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
 
   container.addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(`-# Leia Nossos **Termos** - ${COMPANY_NAME}`)
+    new TextDisplayBuilder().setContent(`-# Leia Nossos **[Termos](${TERMS_URL})** - ${getStoreName()}`)
   );
 
   return container;
+}
+
+// -------------------- PREVIEW DO PRODUTO & AVISO SEM ESTOQUE (PADRAO V2) --------------------
+
+function buildProductPreviewPayload(product, { guildIconUrl = null, ephemeral = true } = {}) {
+  const preview = String(product?.preview_url || '').trim();
+  const hasRealPreview = Boolean(preview && preview.toUpperCase() !== 'OFF');
+  const isImage = hasRealPreview && /^https?:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$/i.test(preview);
+  const isLink = hasRealPreview && /^https?:\/\/\S+$/i.test(preview);
+  const productThumb =
+    product?.banner_url && /^https?:\/\/\S+$/i.test(String(product.banner_url).trim())
+      ? String(product.banner_url).trim()
+      : guildIconUrl;
+
+  if (!hasRealPreview) {
+    return buildStatusPayload({
+      type: 'neutral',
+      title: `${UI_EMOJI.preview} Preview — ${product?.name || 'Produto'}`,
+      subtitle: 'Nenhuma prévia visual foi cadastrada para este produto ainda.',
+      sections: [
+        `**Informações:**\n-# Produto: **${product?.name || 'Produto'}**\n-# Caso tenha dúvidas antes da compra, chame nossa equipe no suporte.`,
+      ],
+      thumbnailUrl: productThumb,
+      footer: getOfficialFooter(),
+      actionRows: makeRedirectRow(SUPPORT_URL, 'Ir para o suporte', 'tickets'),
+      ephemeral,
+    });
+  }
+
+  const previewContainer = createContainer({
+    color: null,
+    title: `${UI_EMOJI.preview} Preview — ${product.name}`,
+    subtitle: isImage
+      ? 'Confira a prévia oficial do produto abaixo.'
+      : 'Acesse a demonstração do produto clicando no link ou botão abaixo.',
+    sections: isImage
+      ? [`**Detalhes:**\n-# Produto: **${product.name}**`]
+      : [`**Prévia Disponível:**\n${preview}`],
+    thumbnailUrl: isImage ? null : productThumb,
+    imageUrl: isImage ? preview : null,
+    footer: getOfficialFooter(),
+  });
+
+  const actionRows = isLink ? makeRedirectRow(preview, 'Abrir Preview', 'preview') : [];
+  return buildV2Payload(withOutsideRows(previewContainer, actionRows), { ephemeral });
+}
+
+function buildOutOfStockContainer(product = null, variation = null, guildIconUrl = null) {
+  const prodName = product?.name || 'Produto selecionado';
+  const varName =
+    variation?.name && String(variation.name).toLowerCase() !== String(prodName).toLowerCase()
+      ? variation.name
+      : null;
+  const thumb =
+    product?.banner_url && /^https?:\/\/\S+$/i.test(String(product.banner_url).trim())
+      ? String(product.banner_url).trim()
+      : guildIconUrl;
+
+  const details = [
+    '**Status do Estoque:**',
+    `-# Produto: **${prodName}**`,
+    ...(varName ? [`-# Opção: **${varName}**`] : []),
+    '-# Disponível: `0 unidade(s)`',
+  ].join('\n');
+
+  return createContainer({
+    color: theme.colors.warning,
+    title: `${getEmoji('warn')} Produto Sem Estoque`,
+    subtitle: 'Esta opção esgotou no momento. Reabastecemos frequentemente — tente novamente em breve.',
+    sections: [details],
+    thumbnailUrl: thumb,
+    footer: getOfficialFooter('Precisa de previsão? Chame no suporte.'),
+  });
 }
 
 async function publishProductPanel(client, productId, channelId) {
@@ -536,21 +695,16 @@ async function refreshProductPanel(client, productId, { strict = false } = {}) {
 // -------------------- RESPOSTA AO CRIAR CARRINHO --------------------
 
 function buildOrderCreatedComponents({ guildId, channelId, orderId }) {
-  const goToCartRow = new ActionRowBuilder().addComponents(
-    makeButton({
-      url: `https://discord.com/channels/${guildId}/${channelId}`,
-      label: 'Ir para o carrinho',
-      style: ButtonStyle.Link,
-    })
-  );
+  const cartUrl = `https://discord.com/channels/${guildId}/${channelId}`;
+  const createdContainer = createContainer({
+    color: theme.colors.success,
+    title: `${UI_EMOJI.verify} Pedido Criado com Sucesso`,
+    subtitle: `Seu carrinho privado foi aberto em <#${channelId}>.`,
+    sections: [`**Resumo:**\n-# Protocolo: \`#${orderId}\`\n-# Clique no botão abaixo para revisar e finalizar o pagamento.`],
+    footer: getOfficialFooter(),
+  });
 
-  const createdContainer = new ContainerBuilder().addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(
-      `### ${UI_EMOJI.verify} Seu pedido foi criado com sucesso\nCarrinho aberto em <#${channelId}>\n\n-# ID do Pedido \`${orderId}\``
-    )
-  );
-
-  return withOutsideRows(createdContainer, [goToCartRow]);
+  return withOutsideRows(createdContainer, makeRedirectRow(cartUrl, 'Ir para o carrinho', 'cart'));
 }
 
 // -------------------- ETAPA 1: REVISAO DO PEDIDO --------------------
@@ -563,10 +717,11 @@ function buildCartReviewComponents(order) {
   const primaryVariation = salesService.getVariationById(primaryItem.variationId);
   const totalQty = items.reduce((acc, it) => acc + Number(it.quantity || 1), 0);
 
-  const reviewDesc =
+  const reviewDesc = resolveEmojiText(
     (product?.cart_description && product.cart_description.trim()) ||
-    product?.description ||
-    'Revise os detalhes do seu pedido abaixo.';
+      product?.description ||
+      'Revise os detalhes do seu pedido abaixo.'
+  );
 
   const itemsSummaryLines = items.map(
     (it) =>
@@ -617,7 +772,7 @@ function buildCartReviewComponents(order) {
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(infoLines.join('\n'), 1800)))
     .addActionRowComponents(qtyRowInside)
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ID do Pedido \`${order.order_id}\``));
 
   const outsideRows = [];
@@ -638,7 +793,6 @@ function buildCartReviewComponents(order) {
     outsideRows.push(new ActionRowBuilder().addComponents(varSelect));
   }
 
-  // 2 botoes por linha fora do container (Verde -> Azul/Vermelho com emojis)
   outsideRows.push(
     new ActionRowBuilder().addComponents(
       makeButton({
@@ -696,7 +850,6 @@ function buildPaymentMethodsComponents(order) {
       )
     );
 
-  // Cor padrao cinza em todos os botoes (excecao visual: Cartao acima de Binance)
   const outsideRows = [
     new ActionRowBuilder().addComponents(
       makeButton({
@@ -808,10 +961,11 @@ async function buildPixPaymentPayload(order) {
 
 async function openCartChannel(interaction, productId, variationId) {
   ensureCartSchemaExtensions();
-  await interaction.reply(buildLoadingPayload('Criando seu carrinho...', true));
+  await interaction.reply(buildLoadingPayload('Criando seu carrinho...'));
 
   const member = interaction.member;
   const user = interaction.user;
+  const guildIconUrl = interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
   dataCross.upsertDiscordUser(user, member);
 
   const risk = dataCross.evaluateUserRisk({
@@ -830,7 +984,11 @@ async function openCartChannel(interaction, productId, variationId) {
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Compra Não Autorizada`,
-          message: 'Sua conta não está autorizada a realizar compras neste servidor. Caso acredite ser um engano, abra um ticket.',
+          subtitle: 'Sua conta não está autorizada a realizar compras neste servidor.',
+          sections: ['-# Caso acredite ser um engano, entre em contato com a equipe pelo suporte abaixo.'],
+          thumbnailUrl: guildIconUrl,
+          footer: getOfficialFooter(),
+          actionRows: makeRedirectRow(SUPPORT_URL, 'Ir para o suporte', 'tickets'),
           ephemeral: true,
         })
       )
@@ -841,34 +999,34 @@ async function openCartChannel(interaction, productId, variationId) {
   if (existing && existing.cart_channel_id) {
     const ch = await interaction.guild.channels.fetch(existing.cart_channel_id).catch(() => null);
     if (ch && !ch.archived) {
-      const goBtn = new ActionRowBuilder().addComponents(
-        makeButton({
-          url: `https://discord.com/channels/${interaction.guildId}/${ch.id}`,
-          label: 'Ir para o carrinho',
-          style: ButtonStyle.Link,
-        })
+      const cartUrl = `https://discord.com/channels/${interaction.guildId}/${ch.id}`;
+      return interaction.editReply(
+        stripFlags(
+          buildStatusPayload({
+            type: 'warning',
+            title: `${getEmoji('warn')} Carrinho Já Aberto`,
+            subtitle: 'Você já possui um carrinho ativo para este produto.',
+            sections: [`**Carrinho em andamento:**\n-# Canal: <#${ch.id}>\n-# Protocolo: \`#${existing.order_id}\``],
+            footer: getOfficialFooter(),
+            actionRows: makeRedirectRow(cartUrl, 'Ir para o carrinho', 'cart'),
+            ephemeral: true,
+          })
+        )
       );
-      const container = new ContainerBuilder()
-        .addTextDisplayComponents(
-          new TextDisplayBuilder().setContent(
-            `Você já possui um carrinho aberto em <#${ch.id}>.\n\n-# ID do Pedido \`${existing.order_id}\``
-          )
-        );
-      return interaction.editReply(stripFlags(buildV2Payload(withOutsideRows(container, [goBtn]), { ephemeral: true })));
     }
     salesService.cancelOrder(existing.order_id, 'Tópico de carrinho anterior encerrado');
   }
 
+  const product = salesService.getProductWithVariations(productId);
   const variation = salesService.getVariationById(variationId);
   if (!variation || variation.stock.available <= 0) {
+    const outContainer = buildOutOfStockContainer(product, variation, guildIconUrl);
     return interaction.editReply(
       stripFlags(
-        buildStatusPayload({
-          type: 'warning',
-          title: `${emojis.warn} Sem Estoque`,
-          message: 'Esta opção está sem estoque no momento. Tente novamente em breve.',
-          ephemeral: true,
-        })
+        buildV2Payload(
+          withOutsideRows(outContainer, makeRedirectRow(SUPPORT_URL, 'Ir para o suporte', 'tickets')),
+          { ephemeral: true }
+        )
       )
     );
   }
@@ -884,7 +1042,7 @@ async function openCartChannel(interaction, productId, variationId) {
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Canal Inválido`,
-          message: 'Não foi possível identificar o canal da vitrine para abrir o carrinho.',
+          subtitle: 'Não foi possível identificar o canal da vitrine para abrir o carrinho.',
           ephemeral: true,
         })
       )
@@ -899,7 +1057,7 @@ async function openCartChannel(interaction, productId, variationId) {
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Permissão Insuficiente`,
-          message: 'O bot precisa das permissões **Criar Tópicos Privados** e **Enviar Mensagens em Tópicos** neste canal.',
+          subtitle: 'O bot precisa das permissões **Criar Tópicos Privados** e **Enviar Mensagens em Tópicos** neste canal.',
           ephemeral: true,
         })
       )
@@ -936,6 +1094,8 @@ async function openCartChannel(interaction, productId, variationId) {
     }
   }
 
+  cleanupThreadSystemMessages(thread, 600);
+
   const order = salesService.createCartOrder({
     orderId: preOrderId,
     discordId: user.id,
@@ -960,8 +1120,8 @@ async function openCartChannel(interaction, productId, variationId) {
       severity: risk.riskScore >= 70 ? 'danger' : 'warning',
       details: [
         `**Usuário:** <@${user.id}> (${user.id})`,
-        `**Carrinho:** <#${thread.id}> • **Pedido:** ${order.order_id}`,
-        `**Score:** ${risk.riskScore}/100`,
+        `**Carrinho:** <#${thread.id}> • **Pedido:** \`#${order.order_id}\``,
+        `**Score:** \`${risk.riskScore}/100\``,
         `**Flags:** ${risk.flags.join(' | ')}`,
       ].join('\n'),
     });
@@ -1040,7 +1200,7 @@ function scheduleCartAutoClose(client, orderId) {
 
 async function executePixGeneration(interaction, orderId, customerEmail = null) {
   if (!interaction.deferred && !interaction.replied) {
-    await interaction.reply(buildLoadingPayload('Gerando pagamento Pix e QR Code...', true));
+    await interaction.reply(buildLoadingPayload('Gerando pagamento Pix e QR Code...'));
   }
 
   try {
@@ -1066,6 +1226,7 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
       );
       channel
         .setName(paymentThreadName, `Pagamento gerado para ${order.order_id}`)
+        .then(() => cleanupThreadSystemMessages(channel, 600))
         .catch((err) => console.warn(`[CART] Falha ao renomear tópico ${channel.id}:`, err.message));
     }
 
@@ -1085,9 +1246,11 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
     await interaction.editReply(
       stripFlags(
         buildStatusPayload({
-          type: 'neutral',
+          type: 'success',
           title: `${emojis.pix} Pix Gerado`,
-          message: 'QR Code e código Copia e Cola atualizados no carrinho acima.',
+          subtitle: 'QR Code e código Copia e Cola atualizados no carrinho acima.',
+          sections: [`**Detalhes:**\n-# Pedido: \`#${order.order_id}\`\n-# Total: \`${theme.formatCurrency(order.amount_net_cents)}\``],
+          footer: getOfficialFooter('Confirmação automática.'),
           ephemeral: true,
         })
       )
@@ -1098,7 +1261,9 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Erro ao Gerar Pix`,
-          message: `Não foi possível gerar a cobrança Pix: ${translateError(err)}`,
+          subtitle: 'Não foi possível gerar a cobrança Pix no momento.',
+          sections: [`-# ${translateError(err)}`],
+          footer: getOfficialFooter(),
           ephemeral: true,
         })
       )
@@ -1109,6 +1274,7 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
 async function handleCartInteraction(interaction) {
   ensureCartSchemaExtensions();
   const customId = interaction.customId || '';
+  const guildIconUrl = interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
 
   if (interaction.isButton() && customId.startsWith('buy_preview:')) {
     const productId = Number(customId.split(':')[1]);
@@ -1118,42 +1284,14 @@ async function handleCartInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Produto Não Encontrado`,
-          message: 'Este produto não está mais disponível.',
+          subtitle: 'Este produto não está mais disponível.',
           ephemeral: true,
         })
       );
       return true;
     }
 
-    const preview = String(product.preview_url || '').trim();
-    if (!preview || preview.toUpperCase() === 'OFF') {
-      await interaction.reply(
-        buildStatusPayload({
-          type: 'neutral',
-          title: `Preview — ${product.name}`,
-          message: 'Nenhuma preview cadastrada para este produto ainda.',
-          ephemeral: true,
-        })
-      );
-      return true;
-    }
-
-    const isImage = /^https?:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$/i.test(preview);
-    const isLink = /^https?:\/\/\S+$/i.test(preview);
-
-    const previewContainer = createContainer({
-      color: null,
-      title: `Preview — ${product.name}`,
-      sections: isImage ? ['Confira a prévia do produto abaixo:'] : [preview],
-      imageUrl: isImage ? preview : null,
-      footer: COMPANY_NAME,
-    });
-
-    const linkRow = isLink
-      ? [new ActionRowBuilder().addComponents(makeButton({ url: preview, label: 'Abrir Preview', style: ButtonStyle.Link }))]
-      : [];
-
-    await interaction.reply(buildV2Payload(withOutsideRows(previewContainer, linkRow), { ephemeral: true }));
+    await interaction.reply(buildProductPreviewPayload(product, { guildIconUrl, ephemeral: true }));
     return true;
   }
 
@@ -1189,7 +1327,12 @@ async function handleCartInteraction(interaction) {
       await interaction.update(buildV2UpdatePayload(buildCartReviewComponents(updated)));
     } catch (err) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Erro`, message: translateError(err), ephemeral: true })
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Erro`,
+          subtitle: translateError(err),
+          ephemeral: true,
+        })
       );
     }
     return true;
@@ -1201,7 +1344,12 @@ async function handleCartInteraction(interaction) {
     const order = salesService.getOrderById(orderId);
     if (!order || order.status !== 'CART') {
       await interaction.reply(
-        buildStatusPayload({ type: 'warning', title: `${emojis.warn} Carrinho Indisponível`, message: 'Este pedido não pode mais ser editado.', ephemeral: true })
+        buildStatusPayload({
+          type: 'warning',
+          title: `${getEmoji('warn')} Carrinho Indisponível`,
+          subtitle: 'Este pedido não pode mais ser editado.',
+          ephemeral: true,
+        })
       );
       return true;
     }
@@ -1241,15 +1389,23 @@ async function handleCartInteraction(interaction) {
         stripFlags(
           buildStatusPayload({
             type: 'success',
-            title: `${emojis.check} Produto Adicionado`,
-            message: `**${formatItemDisplayName({ productName: p.name, variationName: v.name })}** foi adicionado ao seu carrinho.`,
+            title: `${getEmoji('check')} Produto Adicionado`,
+            subtitle: `**${formatItemDisplayName({ productName: p.name, variationName: v.name })}** foi incluído no seu carrinho.`,
+            sections: [`**Resumo Atualizado:**\n-# Total do pedido: \`${theme.formatCurrency(updated.amount_net_cents)}\``],
+            thumbnailUrl: p.banner_url || guildIconUrl,
+            footer: getOfficialFooter(),
             ephemeral: true,
           })
         )
       );
     } catch (err) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Erro`, message: translateError(err), ephemeral: true })
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Erro`,
+          subtitle: translateError(err),
+          ephemeral: true,
+        })
       );
     }
     return true;
@@ -1260,44 +1416,36 @@ async function handleCartInteraction(interaction) {
     const action = parts[0];
 
     if (action === 'cart_delivery_feedback') {
-      const linkRow = new ActionRowBuilder().addComponents(
-        makeButton({
-          url: FEEDBACK_URL,
-          label: 'Ir para o Feedback',
-          emoji: UI_EMOJI.feedback,
-          style: ButtonStyle.Link,
-        })
-      );
       const container = createContainer({
         color: theme.colors.success,
         title: `${UI_EMOJI.feedback} Deixe seu Feedback`,
-        sections: [
-          `Curtiu o atendimento e a entrega? Compartilhe sua avaliação em <#${FEEDBACK_CHANNEL_ID}> clicando no botão abaixo.`,
-        ],
-        footer: COMPANY_NAME,
+        subtitle: 'Curtiu o atendimento e a entrega automática?',
+        sections: [`**Avalie sua Compra:**\n-# Compartilhe sua experiência em <#${FEEDBACK_CHANNEL_ID}> clicando no botão abaixo.`],
+        thumbnailUrl: guildIconUrl,
+        footer: getOfficialFooter(),
       });
-      await interaction.reply(buildV2Payload(withOutsideRows(container, [linkRow]), { ephemeral: true }));
+      await interaction.reply(
+        buildV2Payload(withOutsideRows(container, makeRedirectRow(FEEDBACK_URL, 'Ir para o Feedback', 'likeAlt')), {
+          ephemeral: true,
+        })
+      );
       return true;
     }
 
     if (action === 'cart_delivery_help') {
-      const linkRow = new ActionRowBuilder().addComponents(
-        makeButton({
-          url: SUPPORT_URL,
-          label: 'Ir para o Suporte',
-          emoji: UI_EMOJI.support,
-          style: ButtonStyle.Link,
-        })
-      );
       const container = createContainer({
         color: null,
         title: `${UI_EMOJI.support} Precisa de Ajuda?`,
-        sections: [
-          `Ficou com alguma dúvida ou precisa de suporte com seu produto? Acesse <#${SUPPORT_CHANNEL_ID}> clicando no botão abaixo.`,
-        ],
-        footer: COMPANY_NAME,
+        subtitle: 'Nossa equipe está pronta para auxiliar com seu produto.',
+        sections: [`**Central de Suporte:**\n-# Acesse <#${SUPPORT_CHANNEL_ID}> clicando no botão abaixo para abrir um atendimento.`],
+        thumbnailUrl: guildIconUrl,
+        footer: getOfficialFooter(),
       });
-      await interaction.reply(buildV2Payload(withOutsideRows(container, [linkRow]), { ephemeral: true }));
+      await interaction.reply(
+        buildV2Payload(withOutsideRows(container, makeRedirectRow(SUPPORT_URL, 'Ir para o Suporte', 'tickets')), {
+          ephemeral: true,
+        })
+      );
       return true;
     }
 
@@ -1307,7 +1455,12 @@ async function handleCartInteraction(interaction) {
       const order = salesService.getOrderById(orderId);
       if (!order) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Pedido Não Encontrado`, message: 'Este carrinho já foi encerrado.', ephemeral: true })
+          buildStatusPayload({
+            type: 'danger',
+            title: `${UI_EMOJI.error} Pedido Não Encontrado`,
+            subtitle: 'Este carrinho já foi encerrado.',
+            ephemeral: true,
+          })
         );
         return true;
       }
@@ -1333,17 +1486,24 @@ async function handleCartInteraction(interaction) {
         return true;
       }
 
-      const methodLabels = {
-        paypal: 'PayPal',
-        binance: 'Binance (Cripto)',
-        card: 'Débito e Crédito',
+      const methodMeta = {
+        paypal: { label: 'PayPal', emoji: emojis.paypal },
+        binance: { label: 'Binance (Cripto)', emoji: emojis.binance },
+        card: { label: 'Débito e Crédito', emoji: emojis.card },
       };
+      const chosen = methodMeta[method] || { label: 'Pagamento', emoji: emojis.price };
 
       await interaction.reply(
         buildStatusPayload({
           type: 'neutral',
-          title: `${methodLabels[method] || 'Pagamento'}`,
-          message: `O pagamento automático via **${methodLabels[method] || method}** está sendo finalizado pela loja.\nPara entrega imediata agora, selecione **Pix** ou abra um ticket com a equipe.`,
+          title: `${chosen.emoji || ''} ${chosen.label}`.trim(),
+          subtitle: `O checkout automático via **${chosen.label}** está em finalização pela loja.`,
+          sections: [
+            '**Opções Disponíveis Agora:**\n-# Para entrega imediata, selecione **Pix** no menu anterior.\n-# Se preferir pagar por este método manualmente, fale com nossa equipe no suporte.',
+          ],
+          thumbnailUrl: guildIconUrl,
+          footer: getOfficialFooter(),
+          actionRows: makeRedirectRow(SUPPORT_URL, 'Ir para o suporte', 'tickets'),
           ephemeral: true,
         })
       );
@@ -1358,7 +1518,7 @@ async function handleCartInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Pedido Não Encontrado`,
-          message: 'Este carrinho já foi encerrado.',
+          subtitle: 'Este carrinho já foi encerrado.',
           ephemeral: true,
         })
       );
@@ -1374,7 +1534,12 @@ async function handleCartInteraction(interaction) {
         await interaction.update(buildV2UpdatePayload(buildCartReviewComponents(updated)));
       } catch (err) {
         await interaction.reply(
-          buildStatusPayload({ type: 'warning', title: `${emojis.warn} Limite de Quantidade`, message: translateError(err), ephemeral: true })
+          buildStatusPayload({
+            type: 'warning',
+            title: `${getEmoji('warn')} Limite de Quantidade`,
+            subtitle: translateError(err),
+            ephemeral: true,
+          })
         );
       }
       return true;
@@ -1383,7 +1548,12 @@ async function handleCartInteraction(interaction) {
     if (action === 'cart_goto_payment') {
       if (order.status !== 'CART') {
         await interaction.reply(
-          buildStatusPayload({ type: 'warning', title: `${emojis.warn} Pagamento Já Iniciado`, message: 'Este pedido já avançou para a etapa de pagamento.', ephemeral: true })
+          buildStatusPayload({
+            type: 'warning',
+            title: `${getEmoji('warn')} Pagamento Já Iniciado`,
+            subtitle: 'Este pedido já avançou para a etapa de pagamento.',
+            ephemeral: true,
+          })
         );
         return true;
       }
@@ -1400,23 +1570,29 @@ async function handleCartInteraction(interaction) {
     if (action === 'cart_add_product') {
       if (order.status !== 'CART') {
         await interaction.reply(
-          buildStatusPayload({ type: 'warning', title: `${emojis.warn} Pedido Bloqueado`, message: 'Não é possível adicionar produtos após gerar o pagamento.', ephemeral: true })
+          buildStatusPayload({
+            type: 'warning',
+            title: `${getEmoji('warn')} Pedido Bloqueado`,
+            subtitle: 'Não é possível adicionar produtos após gerar o pagamento.',
+            ephemeral: true,
+          })
         );
         return true;
       }
 
       const allProducts = salesService.listProducts(true);
+      const pkgEmoji = safeEmoji(UI_EMOJI.pkg);
       const options = [];
       for (const p of allProducts) {
         const full = salesService.getProductWithVariations(p.id);
         for (const v of full?.variations || []) {
           if (v.stock.available <= 0) continue;
-          options.push(
-            new StringSelectMenuOptionBuilder()
-              .setLabel(theme.truncate(`${p.name} — ${v.name} (${theme.formatCurrency(v.price_cents)})`, 95))
-              .setDescription(theme.truncate(`Restam: ${formatShortStock(v)}`, 95))
-              .setValue(String(v.id))
-          );
+          const opt = new StringSelectMenuOptionBuilder()
+            .setLabel(theme.truncate(`${p.name} — ${v.name} (${theme.formatCurrency(v.price_cents)})`, 95))
+            .setDescription(theme.truncate(`Restam: ${formatShortStock(v)}`, 95))
+            .setValue(String(v.id));
+          if (pkgEmoji) opt.setEmoji(pkgEmoji);
+          options.push(opt);
           if (options.length >= 25) break;
         }
         if (options.length >= 25) break;
@@ -1426,8 +1602,8 @@ async function handleCartInteraction(interaction) {
         await interaction.reply(
           buildStatusPayload({
             type: 'warning',
-            title: `${emojis.warn} Sem Produtos Disponíveis`,
-            message: 'Nenhum outro produto com estoque disponível no momento.',
+            title: `${getEmoji('warn')} Sem Produtos Disponíveis`,
+            subtitle: 'Nenhum outro produto com estoque disponível no momento.',
             ephemeral: true,
           })
         );
@@ -1442,7 +1618,9 @@ async function handleCartInteraction(interaction) {
       const container = createContainer({
         color: null,
         title: `${UI_EMOJI.pkg} Adicionar Produtos`,
-        sections: ['Escolha abaixo o produto que deseja incluir neste pedido:'],
+        subtitle: 'Escolha abaixo outro item para incluir neste mesmo pedido.',
+        sections: [`**Pedido Atual:**\n-# Protocolo: \`#${order.order_id}\`\n-# Total atual: \`${theme.formatCurrency(order.amount_net_cents)}\``],
+        footer: getOfficialFooter(),
       });
 
       await interaction.reply(
@@ -1472,8 +1650,9 @@ async function handleCartInteraction(interaction) {
         buildStatusPayload({
           type: 'neutral',
           title: `${UI_EMOJI.copy} Pix Copia e Cola`,
-          message: formatInlineCode(order.pix_copy_paste),
-          footer: 'Toque no código acima para copiar.',
+          subtitle: 'Toque no código abaixo para copiar no seu aplicativo do banco.',
+          sections: [formatInlineCode(order.pix_copy_paste)],
+          footer: getOfficialFooter(`Valor: ${theme.formatCurrency(order.amount_net_cents)}`),
           ephemeral: true,
         })
       );
@@ -1485,15 +1664,15 @@ async function handleCartInteraction(interaction) {
         await interaction.reply(
           buildStatusPayload({
             type: 'warning',
-            title: `${emojis.warn} Pedido Já Pago`,
-            message: 'Este pedido já foi pago e não pode ser cancelado.',
+            title: `${getEmoji('warn')} Pedido Já Pago`,
+            subtitle: 'Este pedido já foi pago e não pode ser cancelado.',
             ephemeral: true,
           })
         );
         return true;
       }
       salesService.cancelOrder(orderId, 'Cancelado pelo cliente', interaction.user.id);
-      await interaction.reply(buildLoadingPayload('Cancelando pedido e fechando o carrinho...', true));
+      await interaction.reply(buildLoadingPayload('Cancelando pedido e fechando o carrinho...'));
       setTimeout(() => {
         finalizeAndCloseCartChannel(interaction.client, orderId, 'Cancelado pelo cliente').catch(() => {});
       }, 2500);
@@ -1501,7 +1680,7 @@ async function handleCartInteraction(interaction) {
     }
 
     if (action === 'cart_close_delivered') {
-      await interaction.reply(buildLoadingPayload('Salvando comprovante e encerrando carrinho...', true));
+      await interaction.reply(buildLoadingPayload('Salvando comprovante e encerrando carrinho...'));
       setTimeout(() => {
         finalizeAndCloseCartChannel(interaction.client, orderId, 'Fechado pelo cliente após entrega').catch(() => {});
       }, 2500);
@@ -1525,16 +1704,27 @@ async function handleCartInteraction(interaction) {
         await interaction.reply(
           buildStatusPayload({
             type: 'success',
-            title: code ? `${emojis.coupons} Cupom Aplicado` : `${emojis.coupons} Cupom Removido`,
-            message: code
-              ? `Cupom **${updated.coupon_code}** aplicado! Desconto: \`${theme.formatCurrency(updated.amount_discount_cents)}\`.`
-              : 'Cupom removido do carrinho.',
+            title: code ? `${UI_EMOJI.coupon} Cupom Aplicado` : `${UI_EMOJI.coupon} Cupom Removido`,
+            subtitle: code
+              ? `Cupom **${updated.coupon_code}** aplicado com sucesso.`
+              : 'O cupom foi removido do seu carrinho.',
+            sections: code
+              ? [
+                  `**Resumo do Desconto:**\n-# Desconto: -\`${theme.formatCurrency(updated.amount_discount_cents)}\`\n-# Novo total: \`${theme.formatCurrency(updated.amount_net_cents)}\``,
+                ]
+              : [`**Resumo:**\n-# Novo total: \`${theme.formatCurrency(updated.amount_net_cents)}\``],
+            footer: getOfficialFooter(),
             ephemeral: true,
           })
         );
       } catch (err) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Cupom Inválido`, message: translateError(err), ephemeral: true })
+          buildStatusPayload({
+            type: 'danger',
+            title: `${UI_EMOJI.error} Cupom Inválido`,
+            subtitle: translateError(err),
+            ephemeral: true,
+          })
         );
       }
       return true;
@@ -1544,7 +1734,12 @@ async function handleCartInteraction(interaction) {
       const email = interaction.fields.getTextInputValue('email').trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} E-mail Inválido`, message: 'Digite um endereço de e-mail válido.', ephemeral: true })
+          buildStatusPayload({
+            type: 'danger',
+            title: `${UI_EMOJI.error} E-mail Inválido`,
+            subtitle: 'Digite um endereço de e-mail válido.',
+            ephemeral: true,
+          })
         );
         return true;
       }
@@ -1557,7 +1752,10 @@ async function handleCartInteraction(interaction) {
 }
 
 module.exports = {
+  getOrderItems,
   buildProductPanelContainer,
+  buildProductPreviewPayload,
+  buildOutOfStockContainer,
   buildOrderCreatedComponents,
   buildCartReviewComponents,
   buildPaymentMethodsComponents,
