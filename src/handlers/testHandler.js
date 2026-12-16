@@ -31,6 +31,7 @@ const cartHandler = require('../modules/cartHandler');
 const ticketService = require('../modules/ticketService');
 
 const FENCE = '`'.repeat(3);
+const RATING_STAR_FALLBACK = '<:75645star:1530945292667715666>';
 const SAMPLE_PIX_CODE =
   '00020126580014BR.GOV.BCB.PIX0114+5548999999999520400005303986540510.005802BR5908WW SENSI6008CRICIUMA62150511PEDTESTE0016304E9D0';
 
@@ -571,43 +572,49 @@ async function buildPreviewPayloadByKey(key, interaction) {
   }
 
   if (key === 'ticket_rating_dm') {
-    const rateOptions = [
-      { star: 5, label: '5 ★ Excelente', style: ButtonStyle.Success },
-      { star: 4, label: '4 ★ Muito Bom', style: ButtonStyle.Success },
-      { star: 3, label: '3 ★ Bom', style: ButtonStyle.Primary },
-      { star: 2, label: '2 ★ Regular', style: ButtonStyle.Secondary },
-      { star: 1, label: '1 ★ Ruim', style: ButtonStyle.Danger },
-    ];
+    if (typeof ticketService.buildTicketRatingDmContainer === 'function') {
+      return buildV2Payload(
+        ticketService.buildTicketRatingDmContainer({
+          ticket: mockTicket,
+          serverName,
+          preview: true,
+        })
+      );
+    }
 
-    const rateRows = pairRows(
-      rateOptions.map((item) =>
+    const starEmojiRaw = getEmoji('75645star', RATING_STAR_FALLBACK);
+    const rateRow = new ActionRowBuilder().addComponents(
+      [1, 2, 3, 4, 5].map((star) =>
         makeButton({
-          customId: `ticket_rate_preview:${mockTicket.ticket_id}:${item.star}`,
-          label: item.label,
-          style: item.style,
+          customId: `ticket_rate_preview:${mockTicket.ticket_id}:${star}`,
+          label: String(star),
+          emoji: starEmojiRaw,
+          style: ButtonStyle.Secondary,
           disabled: true,
         })
       )
     );
 
-    const dmContainer = createContainer({
-      color: null,
-      title: `${getEmoji('like', '⭐')} Avalie seu Atendimento`,
-      subtitle: 'Seu chamado foi encerrado. Conte como foi sua experiência com nossa equipe.',
-      sections: [
-        [
-          '**Resumo do Atendimento:**',
-          `-# Protocolo: \`#${mockTicket.ticket_id}\``,
-          `-# Categoria: ${mockTicket.category_label}`,
-          `-# Atendente: <@${user.id}>`,
-          '-# Motivo: Problema resolvido',
-          `-# Encerrado em ${nowDot}`,
-        ].join('\n'),
-      ],
-      thumbnailUrl: guildIconUrl,
-      footer: getOfficialFooter('Selecione uma nota abaixo (1 a 5 estrelas).'),
-    });
-    return buildV2Payload(withOutsideRows(dmContainer, rateRows));
+    const dmContainer = new ContainerBuilder()
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          [
+            '### ⭐ Avalie seu atendimento',
+            '',
+            `Seu ticket de **${mockTicket.category_label}** em **${serverName}** foi encerrado.`,
+            'Como foi o atendimento? Escolha uma nota de **1 a 5 estrelas.**',
+          ].join('\n')
+        )
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addActionRowComponents(rateRow)
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          '-# Depois de escolher a nota você pode deixar um comentário (opcional).'
+        )
+      );
+
+    return buildV2Payload(dmContainer);
   }
 
   if (key === 'ticket_closed_log') {
