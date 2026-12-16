@@ -34,6 +34,7 @@ const emojis = {
   chats: '<:chats:1582772657420771370>',
   image: '<:image:1582772819555524688>',
   shield: '<:escudo:1473536744954662965>',
+  scan: '<:lupa_Ghost:1457210126573244579>',
   config: '<:configuracao:1571125536418299965>',
   back: '<:voltar:1582733673378218055>',
 
