@@ -232,6 +232,7 @@ async function buildPreviewPayloadByKey(key, interaction) {
   const proofHash = sha256({ order_id: mockOrder.order_id, discord_id: user.id, test: true });
   const nowIso = new Date().toISOString();
   const serverName = interaction.guild?.name || getSetting('store_name', 'WW SENSI');
+  const guildIconUrl = interaction.guild?.iconURL?.({ extension: 'png', size: 512 }) || null;
 
   // ---- VENDAS E CARRINHO ----
   if (key === 'vitrine') {
@@ -310,6 +311,7 @@ async function buildPreviewPayloadByKey(key, interaction) {
         deliveredAt: nowIso,
         serverName,
         bannerUrl: prod.banner_url || null,
+        fallbackThumbnailUrl: guildIconUrl,
         dmOk: true,
       })
     );
@@ -323,6 +325,7 @@ async function buildPreviewPayloadByKey(key, interaction) {
         deliveredAt: nowIso,
         serverName,
         bannerUrl: prod.banner_url || null,
+        fallbackThumbnailUrl: guildIconUrl,
         isCartThread: false,
       })
     );
