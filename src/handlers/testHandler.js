@@ -332,6 +332,10 @@ async function buildPreviewPayloadByKey(key, interaction) {
   const serverName = interaction.guild?.name || getStoreName();
   const guildIconUrl = interaction.guild?.iconURL?.({ extension: 'png', size: 512 }) || null;
   const userAvatarUrl = user.displayAvatarURL?.({ extension: 'png', size: 256 }) || guildIconUrl;
+  const productThumb =
+    prod.banner_url && /^https?:\/\/\S+$/i.test(String(prod.banner_url).trim())
+      ? String(prod.banner_url).trim()
+      : guildIconUrl;
 
   // ---- VENDAS E CARRINHO (VISUAL ORIGINAL PRESERVADO) ----
   if (key === 'vitrine') {
@@ -628,38 +632,63 @@ async function buildPreviewPayloadByKey(key, interaction) {
     return buildV2Payload(container);
   }
 
-  // ---- LOGS DE VENDAS E ESTOQUE (ORIGINAL PRESERVADO) ----
+  // ---- LOGS DE VENDAS E ESTOQUE (VISUAL PADRÃO) ----
   if (key === 'sales_log') {
-    const lines = [
-      `${getEmoji('order')} **Pedido:** ${mockOrder.order_id}`,
-      `${getEmoji('arrow')} **Cliente:** <@${user.id}> (${user.id})`,
-      `${getEmoji('products')} **Produtos:** 1x ${mockOrder.product_name} (${mockOrder.variation_name})`,
-      `${getEmoji('price')} **Valor Pago:** \`${theme.formatCurrency(mockOrder.amount_net_cents)}\``,
-      `${getEmoji('pix')} **Gateway:** ${gatewayManager.getGatewayLabel(mockOrder.gateway)} • **TxID:** ${mockOrder.txid}`,
-      `${getEmoji('audit')} **EndToEndId:** ${mockOrder.end_to_end_id}`,
-      `${getEmoji('arrow')} **Pagador:** ${mockOrder.payer_name} • **Doc:** ${mockOrder.payer_document} • **Banco:** ${mockOrder.payer_bank}`,
-      `${UI_EMOJI.delivered} **Entrega:** DM: Enviada • Tópico: Enviada • Cargo: Não configurado`,
-      `${getEmoji('audit')} **Hash Prova (SHA-256):** ${proofHash}`,
-    ];
+    const productDisplay =
+      mockOrder.variation_name &&
+      mockOrder.variation_name.toLowerCase() !== String(mockOrder.product_name || '').toLowerCase()
+        ? `**1x ${mockOrder.product_name}** (${mockOrder.variation_name})`
+        : `**1x ${mockOrder.product_name}**`;
+
+    const saleDetails = [
+      '**Detalhes da Venda:**',
+      `-# Pedido: \`#${mockOrder.order_id}\``,
+      `-# Cliente: <@${user.id}> (\`${user.id}\`)`,
+      `-# Produto: ${productDisplay}`,
+      `-# Valor pago: \`${theme.formatCurrency(mockOrder.amount_net_cents)}\``,
+    ].join('\n');
+
+    const paymentDetails = [
+      '**Pagamento e Entrega:**',
+      `-# Gateway: ${gatewayManager.getGatewayLabel(mockOrder.gateway)} • TxID: \`${mockOrder.txid}\``,
+      `-# EndToEnd: \`${mockOrder.end_to_end_id}\``,
+      `-# Pagador: ${mockOrder.payer_name} • Doc: \`${mockOrder.payer_document}\` • Banco: ${mockOrder.payer_bank}`,
+      `-# Entrega: DM Enviada • Tópico Enviado • Cargo: Não configurado`,
+      `-# Hash SHA-256: \`${proofHash.slice(0, 24)}...\``,
+    ].join('\n');
+
     return buildV2Payload(
       createContainer({
         color: theme.colors.success,
         title: `${UI_EMOJI.delivered} Venda Aprovada e Entregue`,
-        sections: [lines.join('\n')],
-        footer: `Confirmado em ${theme.formatDateBR(nowIso)}`,
+        subtitle: 'Pagamento confirmado automaticamente e produto entregue ao comprador.',
+        sections: [saleDetails, paymentDetails],
+        thumbnailUrl: productThumb,
+        footer: getOfficialFooter(`Confirmado em ${nowDot}`),
       })
     );
   }
 
   if (key === 'stock_alert') {
+    const showVar =
+      mockOrder.variation_name &&
+      mockOrder.variation_name.toLowerCase() !== String(mockOrder.product_name || '').toLowerCase();
+
     return buildV2Payload(
       createContainer({
         color: theme.colors.warning,
         title: `${getEmoji('warn')} Alerta de Estoque Baixo`,
+        subtitle: 'Um item da loja atingiu o limite mínimo configurado.',
         sections: [
-          `${getEmoji('products')} **Produto:** ${mockOrder.product_name}\n${getEmoji('arrow')} **Variação:** ${mockOrder.variation_name}\n${UI_EMOJI.pkg} **Restante:** 2 (Limite de alerta: 3)`,
+          [
+            '**Detalhes do Estoque:**',
+            `-# Produto: **${mockOrder.product_name}**`,
+            ...(showVar ? [`-# Variação: **${mockOrder.variation_name}**`] : []),
+            '-# Restante: `2 unidade(s)` • Limite de alerta: `3`',
+          ].join('\n'),
         ],
-        footer: `Reponha pelo comando /painel | ${theme.formatDateBR(nowIso)}`,
+        thumbnailUrl: productThumb,
+        footer: getOfficialFooter(`Reponha pelo /painel • ${nowDot}`),
       })
     );
   }
