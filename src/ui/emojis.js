@@ -30,7 +30,10 @@ const emojis = {
   coupons: '<:cupom:1582193252205858989>',
   tickets: '<:suporte_emoji:1558760623582478437>',
   roles: '<:coroa_StorM:1530945478185980044>',
-  members: '',
+  members: '<:gratian_membros:1582748448258523167>',
+  chats: '<:chats:1582772657420771370>',
+  image: '<:image:1582772819555524688>',
+  shield: '<:escudo:1473536744954662965>',
   config: '<:configuracao:1571125536418299965>',
   back: '<:voltar:1582733673378218055>',
 
