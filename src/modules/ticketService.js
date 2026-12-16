@@ -1,5 +1,11 @@
 const path = require('path');
 const {
+  ContainerBuilder,
+  TextDisplayBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -14,7 +20,7 @@ const {
   AttachmentBuilder,
   MessageFlags,
 } = require('discord.js');
-const { getDb, getSetting, getSettingJson, setSetting } = require('../database/db');
+const { getDb, getSetting, getSettingBool, getSettingJson, setSetting } = require('../database/db');
 const { generateId } = require('../utils/crypto');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
@@ -30,18 +36,115 @@ const dataCross = require('./dataCross');
 const { logEvent } = require('./auditService');
 const { generateChannelTranscript } = require('../utils/transcriptGenerator');
 
+const DEFAULT_TICKET_CATEGORIES = [
+  { key: 'suporte', label: 'Suporte Tecnico', description: 'Ajuda com produtos adquiridos e configuracao.' },
+  { key: 'pre_venda', label: 'Duvidas Pre-Venda', description: 'Informacoes antes de realizar sua compra.' },
+  { key: 'financeiro', label: 'Financeiro / MED', description: 'Pagamentos, comprovantes e questoes financeiras.' },
+  { key: 'parcerias', label: 'Parcerias', description: 'Propostas comerciais e divulgacao.' },
+];
+
+const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
+
 function getCustomerSlug(user) {
   const raw = user?.username || user?.tag || 'cliente';
   return raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 22) || 'cliente';
 }
 
 function getTicketCategories() {
-  return getSettingJson('ticket_categories', [
-    { key: 'suporte', label: 'Suporte Tecnico', description: 'Ajuda com produtos adquiridos e configuracao.' },
-    { key: 'pre_venda', label: 'Duvidas Pre-Venda', description: 'Informacoes antes de realizar sua compra.' },
-    { key: 'financeiro', label: 'Financeiro / MED', description: 'Pagamentos, comprovantes e questoes financeiras.' },
-    { key: 'parcerias', label: 'Parcerias', description: 'Propostas comerciais e divulgacao.' },
-  ]);
+  const raw = getSettingJson('ticket_categories', DEFAULT_TICKET_CATEGORIES);
+  if (!Array.isArray(raw)) return [...DEFAULT_TICKET_CATEGORIES];
+  return raw
+    .filter((c) => c && typeof c === 'object' && c.key && c.label)
+    .map((c) => ({
+      key: String(c.key).trim().toLowerCase(),
+      label: String(c.label).trim(),
+      description: String(c.description || '').trim(),
+    }));
+}
+
+function buildCategoryKeyFromLabel(label, existingCategories = []) {
+  const base = String(label || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24) || 'categoria';
+
+  const existingKeys = new Set(existingCategories.map((c) => c.key));
+  if (!existingKeys.has(base)) return base;
+
+  let suffix = 2;
+  while (existingKeys.has(`${base}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}_${suffix}`;
+}
+
+function upsertTicketCategory({ key = null, label, description = '' }) {
+  const cleanLabel = String(label || '').trim();
+  if (!cleanLabel) throw new Error('Informe o nome da categoria.');
+  const cleanDesc = String(description || '').trim() || 'Atendimento especializado.';
+
+  const current = getTicketCategories();
+  const normalizedKey = key
+    ? String(key).trim().toLowerCase().replace(/[^a-z0-9_]/g, '')
+    : buildCategoryKeyFromLabel(cleanLabel, current);
+
+  if (!normalizedKey) throw new Error('Chave da categoria inválida.');
+
+  const idx = current.findIndex((c) => c.key === normalizedKey);
+  const entry = {
+    key: normalizedKey,
+    label: cleanLabel,
+    description: cleanDesc,
+  };
+
+  if (idx >= 0) {
+    current[idx] = entry;
+  } else {
+    current.push(entry);
+  }
+
+  setSetting('ticket_categories', current);
+  return entry;
+}
+
+function removeTicketCategoryByKey(key) {
+  const cleanKey = String(key || '').trim().toLowerCase();
+  const current = getTicketCategories();
+  const next = current.filter((c) => c.key !== cleanKey);
+  setSetting('ticket_categories', next);
+  return next.length !== current.length;
+}
+
+function getTicketPanelShowCategories() {
+  return getSettingBool('ticket_panel_show_categories', true);
+}
+
+function getTicketPanelBannerPosition() {
+  const raw = String(getSetting('ticket_panel_banner_position', 'middle') || 'middle')
+    .trim()
+    .toLowerCase();
+  if (raw === 'topo') return 'top';
+  if (raw === 'meio') return 'middle';
+  if (raw === 'base' || raw === 'baixo' || raw === 'fim') return 'bottom';
+  return BANNER_POSITIONS.includes(raw) ? raw : 'middle';
+}
+
+function resolveAccentColor(color, fallback = 0x5865f2) {
+  if (typeof color === 'number' && Number.isFinite(color)) return color;
+  if (typeof color === 'string') {
+    const hex = color.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16);
+  }
+  return fallback;
+}
+
+function buildBannerGalleryBlock(bannerUrl) {
+  return new MediaGalleryBuilder().addItems(
+    new MediaGalleryItemBuilder().setURL(bannerUrl)
+  );
 }
 
 // -------------------- PAINEL PUBLICO DE TICKETS (MENU DENTRO DO CONTAINER) --------------------
@@ -55,38 +158,79 @@ function buildTicketPanelContainer() {
   );
   const bannerRaw = getSetting('ticket_panel_banner_url', '').trim();
   const bannerUrl = /^https?:\/\//i.test(bannerRaw) ? bannerRaw : null;
+  const bannerPos = getTicketPanelBannerPosition();
+  const showCategories = getTicketPanelShowCategories();
   const footer = getSetting(
     'ticket_panel_footer',
     'Todos os atendimentos sao registrados e possuem transcript automatico.'
   );
 
   const categories = getTicketCategories();
+  const container = new ContainerBuilder();
 
-  const catLines = categories
-    .map((c) => `${emojis.arrow} **${c.label}** — ${c.description || 'Atendimento especializado.'}`)
-    .join('\n');
+  const accent = resolveAccentColor(theme.colors?.primary, null);
+  if (accent !== null) {
+    container.setAccentColor(accent);
+  }
 
-  const select = new StringSelectMenuBuilder()
-    .setCustomId('ticket_open_select')
-    .setPlaceholder('Selecione a categoria do seu atendimento')
-    .addOptions(
-      categories.slice(0, 25).map((c) =>
-        new StringSelectMenuOptionBuilder()
-          .setLabel(theme.truncate(c.label, 95))
-          .setDescription(theme.truncate(c.description || 'Abrir atendimento', 95))
-          .setEmoji(emojis.toComponent(emojis.tickets))
-          .setValue(c.key)
-      )
+  if (bannerUrl && bannerPos === 'top') {
+    container.addMediaGalleryComponents(buildBannerGalleryBlock(bannerUrl));
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+  }
+
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(`### ${emojis.tickets} ${title}\n\n${theme.truncate(description, 2200)}`)
+  );
+
+  if (showCategories) {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    const catLines = categories.length
+      ? categories
+          .map((c) => `${emojis.arrow} **${c.label}** — ${c.description || 'Atendimento especializado.'}`)
+          .join('\n')
+      : 'Nenhuma categoria disponivel no momento.';
+
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(theme.truncate(`**Categorias Disponiveis**\n${catLines}`, 2200))
     );
+  }
 
-  return createContainer({
-    color: null,
-    title: `${emojis.tickets} ${title}`,
-    sections: [description, `**Categorias Disponiveis**\n${catLines}`],
-    imageUrl: bannerUrl,
-    actionRows: [new ActionRowBuilder().addComponents(select)],
-    footer,
-  });
+  if (bannerUrl && bannerPos === 'middle') {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    container.addMediaGalleryComponents(buildBannerGalleryBlock(bannerUrl));
+  }
+
+  if (categories.length > 0) {
+    const select = new StringSelectMenuBuilder()
+      .setCustomId('ticket_open_select')
+      .setPlaceholder('Selecione a categoria do seu atendimento')
+      .addOptions(
+        categories.slice(0, 25).map((c) =>
+          new StringSelectMenuOptionBuilder()
+            .setLabel(theme.truncate(c.label, 95))
+            .setDescription(theme.truncate(c.description || 'Abrir atendimento', 95))
+            .setEmoji(emojis.toComponent(emojis.tickets))
+            .setValue(c.key)
+        )
+      );
+
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    container.addActionRowComponents(new ActionRowBuilder().addComponents(select));
+  }
+
+  if (bannerUrl && bannerPos === 'bottom') {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    container.addMediaGalleryComponents(buildBannerGalleryBlock(bannerUrl));
+  }
+
+  if (footer) {
+    container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`-# ${theme.truncate(footer, 500)}`)
+    );
+  }
+
+  return container;
 }
 
 async function publishTicketPanel(client, channelId) {
@@ -784,6 +928,10 @@ async function handleTicketInteraction(interaction) {
 
 module.exports = {
   getTicketCategories,
+  upsertTicketCategory,
+  removeTicketCategoryByKey,
+  getTicketPanelShowCategories,
+  getTicketPanelBannerPosition,
   buildTicketPanelContainer,
   publishTicketPanel,
   refreshTicketPanel,
