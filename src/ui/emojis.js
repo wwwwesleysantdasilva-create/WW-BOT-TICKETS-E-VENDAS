@@ -10,6 +10,8 @@ const BASE_EMOJIS = {
   plus: '<:mais:1582405252563603526>',
   minus: '<:menos:1582405310323236905>',
   verified: '<:v_:1543470056304807938>',
+  verify: '<:v_:1543470056304807938>',
+  publish: '<:v_:1543470056304807938>',
   qrcode: '<:imp_qrcode:1539084258805551194>',
   copy: '<:copiar:1582434671739015299>',
   loading: '<a:loading:1562856824267472906>',
@@ -39,8 +41,8 @@ const BASE_EMOJIS = {
   back: '<:voltar:1582733673378218055>',
 
   // Gerais / status / auditoria / navegação
-  check: '<:Correto:1571738159694225459>',
-  checkAlt: '<:1263789855834505261:1539040297772912782>',
+  check: '<:v_:1543470056304807938>',
+  checkAlt: '<:Correto:1571738159694225459>',
   error: '<:negative:1539069715413078106>',
   warn: '<:warn:1539069654922952774>',
   gatewayRules: '<:Regras_de_gateways:1562230450683117568>',
