@@ -59,6 +59,8 @@ const UI_EMOJI = {
   store: emojis.store || '<:1398472286310367282:1530944535876862165>',
   pkg: emojis.stock || '<:package1:1571125254733041725>',
   error: emojis.error || '<:negative:1539069715413078106>',
+  cancel: '<:negative:1539069715413078106>',
+  back: '<:voltar:1582733673378218055>',
   feedback: '<:like_StorM:1530945533214982214>',
   support: '<:suporte_emoji:1558760623582478437>',
 };
@@ -342,7 +344,8 @@ function saveCartItemsAndRecalculate(orderId, items, couponOverride = undefined)
   let finalCoupon = null;
 
   if (targetCoupon) {
-    const check = salesService.validateCoupon(targetCoupon, order.discord_id, normalized[0].productId, grossCents);
+    const productIds = normalized.map((i) => i.productId);
+    const check = salesService.validateCoupon(targetCoupon, order.discord_id, productIds, grossCents);
     if (!check.valid) {
       if (couponOverride !== undefined) {
         throw new Error(check.reason);
@@ -661,7 +664,7 @@ function buildCartReviewComponents(order) {
       makeButton({
         customId: `cart_cancel:${order.order_id}`,
         label: 'Cancelar',
-        emoji: UI_EMOJI.error,
+        emoji: UI_EMOJI.cancel,
         style: ButtonStyle.Danger,
       })
     )
@@ -729,11 +732,13 @@ function buildPaymentMethodsComponents(order) {
       makeButton({
         customId: `cart_back_review:${order.order_id}`,
         label: 'Voltar',
+        emoji: UI_EMOJI.back,
         style: ButtonStyle.Secondary,
       }),
       makeButton({
         customId: `cart_cancel:${order.order_id}`,
         label: 'Cancelar',
+        emoji: UI_EMOJI.cancel,
         style: ButtonStyle.Secondary,
       })
     ),
@@ -791,7 +796,7 @@ async function buildPixPaymentPayload(order) {
     makeButton({
       customId: `cart_cancel:${order.order_id}`,
       label: 'Cancelar',
-      emoji: UI_EMOJI.error,
+      emoji: UI_EMOJI.cancel,
       style: ButtonStyle.Danger,
     })
   );
