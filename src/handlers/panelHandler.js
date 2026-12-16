@@ -42,8 +42,11 @@ const testHandler = require('./testHandler');
 const { runBackupNow } = require('../jobs/autoBackup');
 
 const UI_EMOJI = {
-  loading: emojis.loading || '<a:loading:1562856824267472906>',
+  loading: '<a:loading:1562856824267472906>',
   config: emojis.config || '<:configuracao:1571125536418299965>',
+  back: '<:voltar:1582733673378218055>',
+  cancel: '<:negative:1539069715413078106>',
+  sync: '<a:loading:1562856824267472906>',
 };
 
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
@@ -83,6 +86,24 @@ function makeButton({ customId, label, style = ButtonStyle.Secondary, emoji = nu
   return btn;
 }
 
+function makeBackButton(customId, label = 'Voltar') {
+  return makeButton({
+    customId,
+    label,
+    style: ButtonStyle.Secondary,
+    emoji: UI_EMOJI.back,
+  });
+}
+
+function makeCancelButton(customId, label = 'Cancelar', style = ButtonStyle.Danger) {
+  return makeButton({
+    customId,
+    label,
+    style,
+    emoji: UI_EMOJI.cancel,
+  });
+}
+
 function pairRows(buttons) {
   const list = buttons.filter(Boolean);
   const rows = [];
@@ -93,7 +114,7 @@ function pairRows(buttons) {
 }
 
 function backRow(customId, label = 'Voltar') {
-  return [new ActionRowBuilder().addComponents(makeButton({ customId, label, style: ButtonStyle.Secondary }))];
+  return [new ActionRowBuilder().addComponents(makeBackButton(customId, label))];
 }
 
 function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
@@ -347,7 +368,7 @@ function buildBankView() {
     ...pairRows([
       makeButton({ customId: 'panel_gw_test', label: 'Testar Conexão', emoji: emojis.check, style: ButtonStyle.Success }),
       makeButton({ customId: 'panel_gw_webhooks', label: 'Webhooks', emoji: emojis.link, style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_nav:home', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:home'),
     ]),
   ]);
 }
@@ -392,7 +413,7 @@ function buildEcommerceView() {
     ...pairRows([
       makeButton({ customId: 'panel_prod_create', label: 'Novo Produto', emoji: emojis.order, style: ButtonStyle.Success }),
       makeButton({ customId: 'panel_nav:coupons', label: 'Cupons', emoji: emojis.coupons, style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_nav:home', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:home'),
     ])
   );
 
@@ -463,7 +484,7 @@ function buildProductDetailView(productId) {
       makeButton({
         customId: `panel_prod_sync:${product.id}`,
         label: 'Sincronizar',
-        emoji: emojis.arrow,
+        emoji: UI_EMOJI.sync,
         style: ButtonStyle.Secondary,
         disabled: !isPublished,
       }),
@@ -473,8 +494,8 @@ function buildProductDetailView(productId) {
         label: `Entrega Auto: ${autoDeliveryOn ? 'ON' : 'OFF'}`,
         style: autoDeliveryOn ? ButtonStyle.Success : ButtonStyle.Secondary,
       }),
-      makeButton({ customId: `panel_prod_delete:${product.id}`, label: 'Excluir Produto', emoji: emojis.error, style: ButtonStyle.Danger }),
-      makeButton({ customId: 'panel_nav:ecommerce', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeCancelButton(`panel_prod_delete:${product.id}`, 'Excluir Produto'),
+      makeBackButton('panel_nav:ecommerce'),
     ])
   );
 
@@ -508,7 +529,7 @@ function buildProductPublishSelectView(productId, currentChannelId) {
     new ActionRowBuilder().addComponents(channelSelect),
     ...pairRows([
       makeButton({ customId: `panel_prod_publish_here:${product.id}`, label: 'Publicar Aqui', emoji: emojis.globe, style: ButtonStyle.Success }),
-      makeButton({ customId: `panel_prod_back:${product.id}`, label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton(`panel_prod_back:${product.id}`),
     ]),
   ]);
 }
@@ -545,17 +566,17 @@ function buildVariationDetailView(variationId) {
           makeButton({ customId: `panel_stock_add:${v.id}`, label: 'Abastecer', emoji: emojis.stock, style: ButtonStyle.Success }),
           makeButton({ customId: `panel_stock_peek:${v.id}`, label: 'Ver Estoque', emoji: emojis.audit, style: ButtonStyle.Secondary }),
           makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: emojis.price, style: ButtonStyle.Primary }),
-          makeButton({ customId: `panel_stock_clear:${v.id}`, label: 'Limpar Estoque', emoji: emojis.error, style: ButtonStyle.Danger }),
+          makeCancelButton(`panel_stock_clear:${v.id}`, 'Limpar Estoque'),
           makeButton({ customId: `panel_var_role_clear:${v.id}`, label: 'Remover Cargo', style: ButtonStyle.Secondary, disabled: !v.role_id }),
-          makeButton({ customId: `panel_var_delete:${v.product_id}:${v.id}`, label: 'Excluir Variação', emoji: emojis.error, style: ButtonStyle.Danger }),
-          makeButton({ customId: `panel_prod_back:${v.product_id}`, label: 'Voltar', style: ButtonStyle.Secondary }),
+          makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
+          makeBackButton(`panel_prod_back:${v.product_id}`),
         ]
       : [
           makeButton({ customId: `panel_stock_fixed:${v.id}`, label: 'Editar Entrega Fixa', emoji: emojis.stock, style: ButtonStyle.Success }),
           makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: emojis.price, style: ButtonStyle.Primary }),
           makeButton({ customId: `panel_var_role_clear:${v.id}`, label: 'Remover Cargo', style: ButtonStyle.Secondary, disabled: !v.role_id }),
-          makeButton({ customId: `panel_var_delete:${v.product_id}:${v.id}`, label: 'Excluir Variação', emoji: emojis.error, style: ButtonStyle.Danger }),
-          makeButton({ customId: `panel_prod_back:${v.product_id}`, label: 'Voltar', style: ButtonStyle.Secondary }),
+          makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
+          makeBackButton(`panel_prod_back:${v.product_id}`),
         ];
 
   const container = createContainer({
@@ -617,7 +638,7 @@ function buildCouponsView() {
   outsideRows.push(
     ...pairRows([
       makeButton({ customId: 'panel_coupon_create', label: 'Novo Cupom', emoji: emojis.coupons, style: ButtonStyle.Success }),
-      makeButton({ customId: 'panel_nav:ecommerce', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:ecommerce'),
     ])
   );
 
@@ -674,42 +695,60 @@ function buildCouponCreateView(selectedProductId = null) {
     ...pairRows([
       makeButton({ customId: `panel_coupon_open_modal:PERCENT:${targetKey}`, label: 'Desconto em %', emoji: emojis.coupons, style: ButtonStyle.Success }),
       makeButton({ customId: `panel_coupon_open_modal:FIXED:${targetKey}`, label: 'Desconto em R$', emoji: emojis.price, style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_nav:coupons', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:coupons'),
     ]),
   ]);
 }
 
-function buildTicketsView(catMode = null) {
+function buildTicketsView(options = {}) {
+  const mode = typeof options === 'string' ? options : options?.mode || null;
   const categories = ticketService.getTicketCategories();
   const panelCh = getSetting('ticket_panel_channel_id', '');
   const panelMsg = getSetting('ticket_panel_message_id', '');
-  const idleHours = getSettingNumber('ticket_inactivity_hours', 24);
-  const graceHours = getSettingNumber('ticket_inactivity_grace_hours', 6);
-  const embedTitle = getSetting('ticket_panel_title', 'Central de Atendimento');
-  const embedBanner = getSetting('ticket_panel_banner_url', '');
+  const embedBanner = getSetting('ticket_panel_banner_url', '').trim();
   const bannerPos = ticketService.getTicketPanelBannerPosition();
   const showCategories = ticketService.getTicketPanelShowCategories();
-  const embedFooter = getSetting('ticket_panel_footer', '');
 
-  const configText = [
-    `**Título:** ${theme.truncate(embedTitle, 50)}`,
-    `**Banner:** ${embedBanner ? `Configurado (${BANNER_POS_LABELS[bannerPos] || 'Meio'})` : 'Nenhum'}`,
-    `**Lista de Categorias:** ${showCategories ? 'Ativada' : 'Desativada'}`,
-    `**Rodapé:** ${embedFooter ? theme.truncate(embedFooter, 50) : 'Padrão'}`,
-    `**Inatividade:** Aviso ${idleHours}h • Fecha +${graceHours}h`,
-    `**Painel Publicado:** ${panelCh ? `<#${panelCh}>` : 'Não publicado'}`,
-  ].join('\n');
-
-  const catsText = categories.length
-    ? categories.map((c) => `${emojis.arrow} **${c.label}** — ${c.description || 'Sem descrição'}`).join('\n')
-    : 'Nenhuma categoria cadastrada.';
-
+  const sampleContainer = ticketService.buildTicketPanelContainer();
   const outsideRows = [];
 
-  if (catMode === 'edit' && categories.length > 0) {
+  if (mode === 'embed_options') {
+    const posSelect = new StringSelectMenuBuilder()
+      .setCustomId('panel_tkt_set_banner_pos')
+      .setPlaceholder(`Posição da imagem atual: ${BANNER_POS_LABELS[bannerPos] || 'Meio'}`)
+      .addOptions(
+        BANNER_POSITIONS.map((pos) =>
+          new StringSelectMenuOptionBuilder()
+            .setLabel(`Imagem no ${BANNER_POS_LABELS[pos]}`)
+            .setDescription(`Posiciona o banner na ${BANNER_POS_LABELS[pos].toLowerCase()} do container`)
+            .setValue(pos)
+            .setDefault(pos === bannerPos)
+        )
+      );
+
+    if (embedBanner) {
+      outsideRows.push(new ActionRowBuilder().addComponents(posSelect));
+    }
+
+    outsideRows.push(
+      ...pairRows([
+        makeButton({ customId: 'panel_tkt_edit_embed_modal', label: 'Textos e Banner', style: ButtonStyle.Primary }),
+        makeButton({
+          customId: 'panel_tkt_toggle_cats',
+          label: `Categorias: ${showCategories ? 'ON' : 'OFF'}`,
+          style: showCategories ? ButtonStyle.Success : ButtonStyle.Secondary,
+        }),
+        makeBackButton('panel_nav:tickets'),
+      ])
+    );
+
+    return withOutsideRows(sampleContainer, outsideRows);
+  }
+
+  if (mode === 'edit_cat' && categories.length > 0) {
     const editSelect = new StringSelectMenuBuilder()
       .setCustomId('panel_tkt_cat_pick_edit')
-      .setPlaceholder('Escolha a categoria que deseja editar')
+      .setPlaceholder('Escolha uma categoria para editar')
       .addOptions(
         categories.slice(0, 25).map((c) =>
           new StringSelectMenuOptionBuilder()
@@ -719,10 +758,12 @@ function buildTicketsView(catMode = null) {
         )
       );
     outsideRows.push(new ActionRowBuilder().addComponents(editSelect));
-  } else if (catMode === 'delete' && categories.length > 0) {
+  }
+
+  if (mode === 'delete_cat' && categories.length > 0) {
     const delSelect = new StringSelectMenuBuilder()
       .setCustomId('panel_tkt_cat_pick_delete')
-      .setPlaceholder('Escolha a categoria que deseja remover')
+      .setPlaceholder('Escolha uma categoria para remover')
       .addOptions(
         categories.slice(0, 25).map((c) =>
           new StringSelectMenuOptionBuilder()
@@ -739,20 +780,9 @@ function buildTicketsView(catMode = null) {
       makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_tkt_publish', label: 'Publicar', emoji: emojis.tickets, style: ButtonStyle.Success }),
       makeButton({
-        customId: 'panel_tkt_toggle_cats',
-        label: `Categorias: ${showCategories ? 'ON' : 'OFF'}`,
-        style: showCategories ? ButtonStyle.Success : ButtonStyle.Secondary,
-      }),
-      makeButton({
-        customId: 'panel_tkt_cycle_banner_pos',
-        label: `Imagem: ${BANNER_POS_LABELS[bannerPos] || 'Meio'}`,
-        style: ButtonStyle.Secondary,
-        disabled: !embedBanner,
-      }),
-      makeButton({
         customId: 'panel_tkt_sync',
         label: 'Sincronizar',
-        emoji: emojis.arrow,
+        emoji: UI_EMOJI.sync,
         style: ButtonStyle.Secondary,
         disabled: !panelCh || !panelMsg,
       }),
@@ -769,17 +799,11 @@ function buildTicketsView(catMode = null) {
         style: ButtonStyle.Danger,
         disabled: categories.length === 0,
       }),
-      makeButton({ customId: 'panel_nav:home', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:home'),
     ])
   );
 
-  const container = createContainer({
-    color: null,
-    title: `${emojis.tickets} Tickets e Embed`,
-    sections: [configText, `**Categorias (${categories.length})**\n${catsText}`],
-  });
-
-  return withOutsideRows(container, outsideRows);
+  return withOutsideRows(sampleContainer, outsideRows);
 }
 
 function buildTicketPublishSelectView(currentChannelId) {
@@ -800,7 +824,7 @@ function buildTicketPublishSelectView(currentChannelId) {
     new ActionRowBuilder().addComponents(channelSelect),
     ...pairRows([
       makeButton({ customId: 'panel_tkt_publish_here', label: 'Publicar Aqui', emoji: emojis.tickets, style: ButtonStyle.Success }),
-      makeButton({ customId: 'panel_nav:tickets', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:tickets'),
     ]),
   ]);
 }
@@ -863,7 +887,7 @@ function buildConfigView() {
       makeButton({ customId: 'panel_ch_logs2', label: 'Logs (2/2)', style: ButtonStyle.Secondary }),
       makeButton({ customId: 'panel_ch_roles', label: 'Cargos', emoji: emojis.roles, style: ButtonStyle.Secondary }),
       makeButton({ customId: 'panel_ch_auto_create', label: 'Criar Canais Auto', emoji: emojis.check, style: ButtonStyle.Success }),
-      makeButton({ customId: 'panel_nav:home', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:home'),
     ])
   );
 }
@@ -914,7 +938,7 @@ function buildChannelsMainSelectView() {
     new ActionRowBuilder().addComponents(selLogStock),
     ...pairRows([
       makeButton({ customId: 'panel_ch_logs2', label: 'Próximo (2/2)', style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_nav:config', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:config'),
     ]),
   ]);
 }
@@ -965,7 +989,7 @@ function buildChannelsLogs2SelectView() {
     new ActionRowBuilder().addComponents(selLogRatings),
     ...pairRows([
       makeButton({ customId: 'panel_ch_cats', label: 'Anterior (1/2)', style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_nav:config', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:config'),
     ]),
   ]);
 }
@@ -1001,9 +1025,9 @@ function buildRolesSelectView() {
     new ActionRowBuilder().addComponents(staffSelect),
     new ActionRowBuilder().addComponents(adminSelect),
     ...pairRows([
-      makeButton({ customId: 'panel_clear_roles:staff', label: 'Limpar Staff', style: ButtonStyle.Danger, disabled: staffRoles.length === 0 }),
-      makeButton({ customId: 'panel_clear_roles:admin', label: 'Limpar Admin', style: ButtonStyle.Danger, disabled: adminRoles.length === 0 }),
-      makeButton({ customId: 'panel_nav:config', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeCancelButton('panel_clear_roles:staff', 'Limpar Staff', ButtonStyle.Danger),
+      makeCancelButton('panel_clear_roles:admin', 'Limpar Admin', ButtonStyle.Danger),
+      makeBackButton('panel_nav:config'),
     ]),
   ]);
 }
@@ -1054,7 +1078,7 @@ function buildStatusView() {
     container,
     pairRows([
       makeButton({ customId: 'panel_backup_now', label: 'Backup Agora', emoji: emojis.audit, style: ButtonStyle.Success }),
-      makeButton({ customId: 'panel_nav:home', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:home'),
     ])
   );
 }
@@ -1067,7 +1091,7 @@ function buildCustomizarView() {
     footer: 'Em breve adicionaremos as opções aqui.',
   });
 
-  return withOutsideRows(container, backRow('panel_nav:home', 'Voltar'));
+  return withOutsideRows(container, backRow('panel_nav:home'));
 }
 
 // -------------------- ROTEADOR DE INTERACOES DO PAINEL --------------------
@@ -1145,7 +1169,7 @@ async function handlePanelInteraction(interaction) {
         type: 'neutral',
         title: `${emojis.link} URLs de Webhook`,
         message: webhookText,
-        actionRows: backRow('panel_nav:bank', 'Voltar'),
+        actionRows: backRow('panel_nav:bank'),
         ephemeral: true,
       })
     );
@@ -1162,7 +1186,7 @@ async function handlePanelInteraction(interaction) {
         type: res.ok ? 'success' : 'danger',
         title: `${res.ok ? emojis.check : emojis.error} Teste — ${gatewayManager.getGatewayLabel(active)}`,
         message: res.message,
-        actionRows: backRow('panel_nav:bank', 'Voltar'),
+        actionRows: backRow('panel_nav:bank'),
         ephemeral: true,
       })
     );
@@ -1246,7 +1270,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Credenciais Salvas`,
         message: `Gateway **${gatewayManager.getGatewayLabel(gw)}** atualizado com sucesso.`,
-        actionRows: backRow('panel_nav:bank', 'Voltar'),
+        actionRows: backRow('panel_nav:bank'),
         ephemeral: true,
       })
     );
@@ -1335,7 +1359,7 @@ async function handlePanelInteraction(interaction) {
           type: 'success',
           title: `${emojis.check} Vitrine Sincronizada`,
           message: `Produto #${prodId} atualizado em <#${synced.channelId}>.`,
-          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          actionRows: backRow(`panel_prod_back:${prodId}`),
           ephemeral: true,
         })
       );
@@ -1346,7 +1370,7 @@ async function handlePanelInteraction(interaction) {
           type: 'warning',
           title: `${emojis.warn} Falha ao Sincronizar`,
           message: translateError(err),
-          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          actionRows: backRow(`panel_prod_back:${prodId}`),
           ephemeral: true,
         })
       );
@@ -1404,7 +1428,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Produto Atualizado`,
         message: 'Alterações salvas e vitrine sincronizada com sucesso.',
-        actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+        actionRows: backRow(`panel_prod_back:${prodId}`),
         ephemeral: true,
       })
     );
@@ -1443,7 +1467,7 @@ async function handlePanelInteraction(interaction) {
           type: 'success',
           title: `${emojis.check} Vitrine Publicada`,
           message: `Produto #${prodId} enviado em <#${chId}>.`,
-          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          actionRows: backRow(`panel_prod_back:${prodId}`),
           ephemeral: true,
         })
       );
@@ -1453,7 +1477,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: `${emojis.error} Erro`,
           message: translateError(err),
-          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          actionRows: backRow(`panel_prod_back:${prodId}`),
           ephemeral: true,
         })
       );
@@ -1472,7 +1496,7 @@ async function handlePanelInteraction(interaction) {
           type: 'success',
           title: `${emojis.check} Vitrine Publicada`,
           message: `Produto #${prodId} enviado em <#${chId}>.`,
-          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          actionRows: backRow(`panel_prod_back:${prodId}`),
           ephemeral: true,
         })
       );
@@ -1482,7 +1506,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: `${emojis.error} Erro`,
           message: translateError(err),
-          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          actionRows: backRow(`panel_prod_back:${prodId}`),
           ephemeral: true,
         })
       );
@@ -1522,7 +1546,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: `${emojis.error} Preço Inválido`,
           message: 'Informe um preço mínimo de `R$ 1,00`.',
-          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          actionRows: backRow(`panel_prod_back:${prodId}`),
           ephemeral: true,
         })
       );
@@ -1534,7 +1558,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: `${emojis.error} Tipo Inválido`,
           message: 'Use exatamente UNITARIO ou FIXO.',
-          actionRows: backRow(`panel_prod_back:${prodId}`, 'Voltar'),
+          actionRows: backRow(`panel_prod_back:${prodId}`),
           ephemeral: true,
         })
       );
@@ -1603,7 +1627,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: `${emojis.error} Preço Inválido`,
           message: 'Informe um preço mínimo de `R$ 1,00`.',
-          actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+          actionRows: backRow(`panel_var_back:${varId}`),
           ephemeral: true,
         })
       );
@@ -1625,7 +1649,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Variação Atualizada`,
         message: `**${updated.name}** atualizado para \`${theme.formatCurrency(updated.price_cents)}\` e sincronizado com a vitrine.`,
-        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        actionRows: backRow(`panel_var_back:${varId}`),
         ephemeral: true,
       })
     );
@@ -1679,7 +1703,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.stock} Estoque Abastecido`,
         message: `**Adicionados:** ${added}\n**Estoque atual:** ${v?.stock.label || added}`,
-        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        actionRows: backRow(`panel_var_back:${varId}`),
         ephemeral: true,
       })
     );
@@ -1695,7 +1719,7 @@ async function handlePanelInteraction(interaction) {
         type: 'neutral',
         title: `${emojis.audit} Amostra do Estoque (até 15)`,
         message: text,
-        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        actionRows: backRow(`panel_var_back:${varId}`),
         ephemeral: true,
       })
     );
@@ -1713,7 +1737,7 @@ async function handlePanelInteraction(interaction) {
         type: 'warning',
         title: `${emojis.warn} Estoque Limpo`,
         message: `${removed} item(ns) removido(s).`,
-        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        actionRows: backRow(`panel_var_back:${varId}`),
         ephemeral: true,
       })
     );
@@ -1751,14 +1775,14 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Entrega Fixa Salva`,
         message: 'Conteúdo fixo e limite de vagas atualizados.',
-        actionRows: backRow(`panel_var_back:${varId}`, 'Voltar'),
+        actionRows: backRow(`panel_var_back:${varId}`),
         ephemeral: true,
       })
     );
     return true;
   }
 
-  // ---- CUPONS (NOVO FLUXO COM SELETOR DE PRODUTO E TIPO CLARO) ----
+  // ---- CUPONS ----
   if (interaction.isButton() && customId === 'panel_coupon_create') {
     await interaction.update(buildV2UpdatePayload(buildCouponCreateView(null)));
     return true;
@@ -1824,7 +1848,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: `${emojis.error} Valor Inválido`,
           message: 'Informe um valor numérico positivo para o desconto.',
-          actionRows: backRow('panel_nav:coupons', 'Voltar'),
+          actionRows: backRow('panel_nav:coupons'),
           ephemeral: true,
         })
       );
@@ -1837,7 +1861,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: `${emojis.error} Porcentagem Inválida`,
           message: 'O desconto em porcentagem deve ficar entre 1% e 99%.',
-          actionRows: backRow('panel_nav:coupons', 'Voltar'),
+          actionRows: backRow('panel_nav:coupons'),
           ephemeral: true,
         })
       );
@@ -1866,7 +1890,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.coupons} Cupom Criado`,
         message: `Cupom **${c.code}** (${formattedDiscount}) ativado com sucesso.`,
-        actionRows: backRow('panel_nav:coupons', 'Voltar'),
+        actionRows: backRow('panel_nav:coupons'),
         ephemeral: true,
       })
     );
@@ -1883,6 +1907,11 @@ async function handlePanelInteraction(interaction) {
 
   // ---- TICKETS ----
   if (interaction.isButton() && customId === 'panel_tkt_edit_embed') {
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'embed_options' })));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_edit_embed_modal') {
     const modal = new ModalBuilder().setCustomId('panel_modal_tkt_edit_embed').setTitle('Editar Embed do Ticket');
     modal.addComponents(
       new ActionRowBuilder().addComponents(
@@ -1941,7 +1970,7 @@ async function handlePanelInteraction(interaction) {
         message: synced
           ? 'Configuração salva e painel publicado sincronizado.'
           : 'Configuração salva. Clique em Publicar ou Sincronizar para atualizar no canal.',
-        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        actionRows: backRow('panel_nav:tickets'),
         ephemeral: true,
       })
     );
@@ -1952,16 +1981,17 @@ async function handlePanelInteraction(interaction) {
     const next = !ticketService.getTicketPanelShowCategories();
     setSetting('ticket_panel_show_categories', next ? 'true' : 'false');
     await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
-    await interaction.update(buildV2UpdatePayload(buildTicketsView()));
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'embed_options' })));
     return true;
   }
 
-  if (interaction.isButton() && customId === 'panel_tkt_cycle_banner_pos') {
-    const currentPos = ticketService.getTicketPanelBannerPosition();
-    const nextPos = BANNER_POSITIONS[(BANNER_POSITIONS.indexOf(currentPos) + 1) % BANNER_POSITIONS.length];
-    setSetting('ticket_panel_banner_position', nextPos);
-    await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
-    await interaction.update(buildV2UpdatePayload(buildTicketsView()));
+  if (interaction.isStringSelectMenu() && customId === 'panel_tkt_set_banner_pos') {
+    const pickedPos = interaction.values[0];
+    if (BANNER_POSITIONS.includes(pickedPos)) {
+      setSetting('ticket_panel_banner_position', pickedPos);
+      await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
+    }
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'embed_options' })));
     return true;
   }
 
@@ -1975,7 +2005,7 @@ async function handlePanelInteraction(interaction) {
           type: 'success',
           title: `${emojis.check} Painel Sincronizado`,
           message: `Embed de tickets atualizada em <#${synced.channelId}>.`,
-          actionRows: backRow('panel_nav:tickets', 'Voltar'),
+          actionRows: backRow('panel_nav:tickets'),
           ephemeral: true,
         })
       );
@@ -1986,7 +2016,7 @@ async function handlePanelInteraction(interaction) {
           type: 'warning',
           title: `${emojis.warn} Falha ao Sincronizar`,
           message: translateError(err),
-          actionRows: backRow('panel_nav:tickets', 'Voltar'),
+          actionRows: backRow('panel_nav:tickets'),
           ephemeral: true,
         })
       );
@@ -2008,7 +2038,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.tickets} Painel Publicado`,
         message: `Painel de tickets enviado em <#${chId}>.`,
-        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        actionRows: backRow('panel_nav:tickets'),
         ephemeral: true,
       })
     );
@@ -2024,7 +2054,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.tickets} Painel Publicado`,
         message: `Painel de tickets enviado em <#${chId}>.`,
-        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        actionRows: backRow('panel_nav:tickets'),
         ephemeral: true,
       })
     );
@@ -2056,7 +2086,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Categoria Salva`,
         message: `Categoria **${created.label}** adicionada.`,
-        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        actionRows: backRow('panel_nav:tickets'),
         ephemeral: true,
       })
     );
@@ -2064,7 +2094,7 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_open_edit_cat') {
-    await interaction.update(buildV2UpdatePayload(buildTicketsView('edit')));
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'edit_cat' })));
     return true;
   }
 
@@ -2077,7 +2107,7 @@ async function handlePanelInteraction(interaction) {
           type: 'warning',
           title: `${emojis.warn} Categoria Não Encontrada`,
           message: 'Essa categoria não existe mais.',
-          actionRows: backRow('panel_nav:tickets', 'Voltar'),
+          actionRows: backRow('panel_nav:tickets'),
           ephemeral: true,
         })
       );
@@ -2122,7 +2152,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Categoria Atualizada`,
         message: `Categoria **${updated.label}** salva e sincronizada.`,
-        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        actionRows: backRow('panel_nav:tickets'),
         ephemeral: true,
       })
     );
@@ -2130,7 +2160,7 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_open_del_cat') {
-    await interaction.update(buildV2UpdatePayload(buildTicketsView('delete')));
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'delete_cat' })));
     return true;
   }
 
@@ -2145,7 +2175,7 @@ async function handlePanelInteraction(interaction) {
         type: 'warning',
         title: `${emojis.warn} Categoria Removida`,
         message: `Categoria **${target?.label || key}** removida.`,
-        actionRows: backRow('panel_nav:tickets', 'Voltar'),
+        actionRows: backRow('panel_nav:tickets'),
         ephemeral: true,
       })
     );
@@ -2182,7 +2212,7 @@ async function handlePanelInteraction(interaction) {
           type: 'success',
           title: `${emojis.check} Canais Criados`,
           message: summary.join('\n'),
-          actionRows: backRow('panel_nav:config', 'Voltar'),
+          actionRows: backRow('panel_nav:config'),
           ephemeral: true,
         })
       );
@@ -2193,7 +2223,7 @@ async function handlePanelInteraction(interaction) {
           type: 'danger',
           title: `${emojis.error} Erro ao Criar Canais`,
           message: translateError(err),
-          actionRows: backRow('panel_nav:config', 'Voltar'),
+          actionRows: backRow('panel_nav:config'),
           ephemeral: true,
         })
       );
@@ -2254,7 +2284,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.check} Configurações Salvas`,
         message: 'Nome da loja e tempos atualizados com sucesso.',
-        actionRows: backRow('panel_nav:config', 'Voltar'),
+        actionRows: backRow('panel_nav:config'),
         ephemeral: true,
       })
     );
@@ -2271,7 +2301,7 @@ async function handlePanelInteraction(interaction) {
         type: 'success',
         title: `${emojis.audit} Backup Concluído`,
         message: `**Arquivo:** ${path.basename(file)}`,
-        actionRows: backRow('panel_nav:status', 'Voltar'),
+        actionRows: backRow('panel_nav:status'),
         ephemeral: true,
       })
     );
