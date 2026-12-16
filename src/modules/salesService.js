@@ -23,9 +23,29 @@ const FENCE = '`'.repeat(3);
 const DELIVERY_EMOJI = {
   done: '<a:scriptescadaverde:1582575818713075842>',
   pkg: '<:package1:1571125254733041725>',
+  verify: emojis.verify || '<:v_:1543470056304807938>',
   productBelowGrid:
     '<:emoji_93:1582567402594504784><:emoji_94:1582567732925440061><:emoji_95:1582567780190920774><:emoji_96:1582567821450280960><:emoji_97:1582567861321474160><:emoji_98:1582567900722765965><:emoji_99:1582567946969161888><:emoji_100:1582567981995663390>',
 };
+
+function parseCustomEmoji(raw) {
+  const match = String(raw || '').trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (!match) return undefined;
+  return {
+    animated: match[1] === 'a',
+    name: match[2],
+    id: match[3],
+  };
+}
+
+function resolveAccentColor(color, fallback = 0x22c55e) {
+  if (typeof color === 'number' && Number.isFinite(color)) return color;
+  if (typeof color === 'string') {
+    const hex = color.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16);
+  }
+  return fallback;
+}
 
 let schemaChecked = false;
 
@@ -142,7 +162,6 @@ function deleteProduct(productId) {
 
     if (varIds.length > 0) {
       const placeholders = varIds.map(() => '?').join(',');
-      db.prepare(`DELETE FROM stock_items WHERE variation_id IN (${placeholders}) AND status = 'AVAILABLE'`).run(...varIds);
       db.prepare(`DELETE FROM stock_items WHERE variation_id IN (${placeholders})`).run(...varIds);
       db.prepare('DELETE FROM product_variations WHERE product_id = ?').run(id);
     }
@@ -799,13 +818,34 @@ function cancelOrder(orderId, reason = 'Cancelado pelo usuário', actorId = null
 // -------------------- BUILDERS VISUAIS DE ENTREGA (DM + CARRINHO) --------------------
 
 function formatDeliveryProductsUpper(order) {
+  const db = getDb();
   const orderItems = getOrderItems(order);
   const productsSummary = orderItems
     .map((i) => {
+      const pId = Number(i.product_id || i.productId || 0);
       const pName = String(i.product_name || i.productName || 'Produto').trim();
       const vName = String(i.variation_name || i.variationName || '').trim();
       const qty = Math.max(1, Number(i.quantity || 1));
-      const fullName = !vName || vName.toLowerCase() === pName.toLowerCase() ? pName : `${pName} (${vName})`;
+
+      let showVariation = Boolean(vName && vName.toLowerCase() !== pName.toLowerCase());
+      if (showVariation) {
+        if (pId <= 0) {
+          showVariation = false;
+        } else {
+          try {
+            const row = db
+              .prepare('SELECT COUNT(*) AS cnt FROM product_variations WHERE product_id = ? AND is_active = 1')
+              .get(pId);
+            if (Number(row?.cnt || 0) <= 1) {
+              showVariation = false;
+            }
+          } catch {
+            // mantem exibicao se consulta falhar
+          }
+        }
+      }
+
+      const fullName = showVariation ? `${pName} (${vName})` : pName;
       return qty > 1 ? `${qty}x ${fullName}` : fullName;
     })
     .join(', ');
@@ -819,23 +859,31 @@ function buildDeliveryApprovedContainer({
   deliveredAt = new Date().toISOString(),
   serverName = null,
   bannerUrl = null,
+  fallbackThumbnailUrl = null,
   isCartThread = false,
   dmOk = true,
 }) {
   const productPriceUpper = formatDeliveryProductsUpper(order);
   const dateStr = theme.formatDateBR(deliveredAt);
   const resolvedServerName = String(serverName || getSetting('store_name', 'WW SENSI')).trim();
-  const resolvedBanner = String(bannerUrl || order.product_banner_url || '').trim();
-  const hasValidBanner = /^https?:\/\//i.test(resolvedBanner);
+
+  const primaryBanner = String(bannerUrl || order.product_banner_url || '').trim();
+  const fallbackThumb = String(fallbackThumbnailUrl || '').trim();
+  const resolvedThumb = /^https?:\/\//i.test(primaryBanner)
+    ? primaryBanner
+    : /^https?:\/\//i.test(fallbackThumb)
+      ? fallbackThumb
+      : '';
 
   const productInfoContent = [
-    ` **${DELIVERY_EMOJI.pkg} Produto adquirido**`,
+    `**${DELIVERY_EMOJI.pkg} Produto adquirido**`,
     `-# ${productPriceUpper}`,
     `-# ${dateStr}`,
     `-# Id do pedido \`${order.order_id}\``,
   ].join('\n');
 
   const container = new ContainerBuilder()
+    .setAccentColor(resolveAccentColor(theme.colors?.success, 0x22c55e))
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
         `### ${DELIVERY_EMOJI.done} entrega realizada \n\nSeu produto foi anexado a essa mensagem\n-# Confira as informações abaixo`
@@ -843,18 +891,18 @@ function buildDeliveryApprovedContainer({
     )
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
 
-  if (hasValidBanner) {
+  if (resolvedThumb) {
     container.addSectionComponents(
       new SectionBuilder()
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(productInfoContent))
-        .setThumbnailAccessory(new ThumbnailBuilder().setURL(resolvedBanner))
+        .setThumbnailAccessory(new ThumbnailBuilder().setURL(resolvedThumb))
     );
   } else {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(productInfoContent));
   }
 
   const footerContent = isCartThread
-    ? `-# ${resolvedServerName}\n-# ${dmOk ? 'Enviado também na sua DM' : 'DM bloqueada — produto entregue aqui'}`
+    ? `-# ${resolvedServerName} • ${dmOk ? 'Enviado também na sua DM' : 'DM bloqueada — produto entregue aqui'}`
     : `-# ${resolvedServerName}`;
 
   container
@@ -876,6 +924,7 @@ function buildDeliveryCartComponents({
   deliveredAt = new Date().toISOString(),
   serverName = null,
   bannerUrl = null,
+  fallbackThumbnailUrl = null,
   dmOk = true,
 }) {
   const container = buildDeliveryApprovedContainer({
@@ -884,17 +933,20 @@ function buildDeliveryCartComponents({
     deliveredAt,
     serverName,
     bannerUrl,
+    fallbackThumbnailUrl,
     isCartThread: true,
     dmOk,
   });
 
-  const closeRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`cart_close_delivered:${order.order_id}`)
-      .setLabel('Já salvei meu produto / Fechar')
-      .setEmoji(emojis.toComponent(emojis.check))
-      .setStyle(ButtonStyle.Secondary)
-  );
+  const closeBtn = new ButtonBuilder()
+    .setCustomId(`cart_close_delivered:${order.order_id}`)
+    .setLabel('Fechar carrinho')
+    .setStyle(ButtonStyle.Secondary);
+
+  const verifyEmoji = parseCustomEmoji(DELIVERY_EMOJI.verify);
+  if (verifyEmoji) closeBtn.setEmoji(verifyEmoji);
+
+  const closeRow = new ActionRowBuilder().addComponents(closeBtn);
 
   return withOutsideRows(container, [closeRow]);
 }
@@ -1171,6 +1223,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
   const firstGuild = client?.guilds?.cache?.first() || null;
   const guild = firstGuild ? await client.guilds.fetch(firstGuild.id).catch(() => firstGuild) : null;
   const serverName = guild?.name || getSetting('store_name', 'WW SENSI');
+  const guildIconUrl = guild?.iconURL?.({ extension: 'png', size: 512 }) || null;
 
   const orderItems = getOrderItems(order);
   const productsSummary = orderItems
@@ -1198,6 +1251,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
         deliveredAt,
         serverName,
         bannerUrl: order.product_banner_url,
+        fallbackThumbnailUrl: guildIconUrl,
         isCartThread: false,
       });
 
@@ -1219,16 +1273,17 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       const cartChannel = await client.channels.fetch(order.cart_channel_id).catch(() => null);
       if (cartChannel && cartChannel.isTextBased()) {
         const cartServerName = cartChannel.guild?.name || serverName;
+        const cartGuildIconUrl = cartChannel.guild?.iconURL?.({ extension: 'png', size: 512 }) || guildIconUrl;
         let cartPayloadComponents;
 
         if (txResult.stockInsufficient) {
-          const closeRow = new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-              .setCustomId(`cart_close_delivered:${order.order_id}`)
-              .setLabel('Já salvei meu produto / Fechar')
-              .setEmoji(emojis.toComponent(emojis.check))
-              .setStyle(ButtonStyle.Secondary)
-          );
+          const closeBtn = new ButtonBuilder()
+            .setCustomId(`cart_close_delivered:${order.order_id}`)
+            .setLabel('Fechar carrinho')
+            .setStyle(ButtonStyle.Secondary);
+          const verifyEmoji = parseCustomEmoji(DELIVERY_EMOJI.verify);
+          if (verifyEmoji) closeBtn.setEmoji(verifyEmoji);
+          const closeRow = new ActionRowBuilder().addComponents(closeBtn);
 
           const pendingCartContainer = createContainer({
             color: theme.colors.warning,
@@ -1253,6 +1308,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
             deliveredAt,
             serverName: cartServerName,
             bannerUrl: order.product_banner_url,
+            fallbackThumbnailUrl: cartGuildIconUrl,
             dmOk,
           });
         }
