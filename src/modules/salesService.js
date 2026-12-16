@@ -141,7 +141,7 @@ async function clearCartChannelMessages(channel, knownMessageId = null) {
   try {
     const fetched = await channel.messages.fetch({ limit: 50 }).catch(() => null);
     if (fetched && fetched.size > 0) {
-      const deletable = fetched.filter((m) => m.deletable);
+      const deletable = fetched.filter((m) => m.deletable && !m.system);
       if (deletable.size > 0) {
         if (typeof channel.bulkDelete === 'function' && deletable.size > 1) {
           await channel.bulkDelete(deletable, true).catch(async () => {
@@ -158,7 +158,7 @@ async function clearCartChannelMessages(channel, knownMessageId = null) {
     }
     if (knownMessageId) {
       const qrMsg = await channel.messages.fetch(knownMessageId).catch(() => null);
-      if (qrMsg && qrMsg.deletable) {
+      if (qrMsg && qrMsg.deletable && !qrMsg.system) {
         await qrMsg.delete().catch(() => {});
       }
     }
@@ -282,7 +282,7 @@ function deleteProduct(productId) {
 
     if (varIds.length > 0) {
       const placeholders = varIds.map(() => '?').join(',');
-      db.prepare(`DELETE FROM stock_items WHERE variation_id IN (${placeholders})`).run(...varIds);
+      db.prepare(`DELETE FROM stock_items WHERE variation_id IN (${placeholders}) AND status = 'AVAILABLE'`).run(...varIds);
       db.prepare('DELETE FROM product_variations WHERE product_id = ?').run(id);
     }
 
