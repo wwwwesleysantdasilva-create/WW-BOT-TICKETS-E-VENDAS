@@ -12,6 +12,8 @@ const BASE_EMOJIS = {
   verified: '<:v_:1543470056304807938>',
   verify: '<:v_:1543470056304807938>',
   publish: '<:v_:1543470056304807938>',
+  edit: '<:lapis:1582899627244523620>',
+  star: '<:75645star:1530945292667715666>',
   qrcode: '<:imp_qrcode:1539084258805551194>',
   copy: '<:copiar:1582434671739015299>',
   loading: '<a:loading:1562856824267472906>',
@@ -39,6 +41,7 @@ const BASE_EMOJIS = {
   scan: '<:lupa_Ghost:1457210126573244579>',
   config: '<:configuracao:1571125536418299965>',
   back: '<:voltar:1582733673378218055>',
+  mod: '<:martelo_StorM:1530945837046435850>',
 
   // Gerais / status / auditoria / navegação
   check: '<:v_:1543470056304807938>',
@@ -200,10 +203,8 @@ function get(keyOrName) {
   const cleanKey = raw.replace(/^:+|:+$/g, '');
   const lower = cleanKey.toLowerCase();
 
-  // 1. Prioriza emoji acessível ao vivo com o mesmo nome
   if (liveAccessibleByName[lower]) return liveAccessibleByName[lower];
 
-  // 2. Se for uma chave conhecida do BASE_EMOJIS, tenta curar automaticamente se o ID estiver fora do servidor
   const baseVal = BASE_EMOJIS[cleanKey];
   if (typeof baseVal === 'string') {
     const m = baseVal.trim().match(TAG_REGEX);
@@ -217,7 +218,6 @@ function get(keyOrName) {
     return baseVal;
   }
 
-  // 3. Procura nos emojis memorizados no banco ou pelo nome real nos padrões
   if (dynamicEmojis[lower]) return dynamicEmojis[lower];
   if (baseByEmojiName[lower]) return baseByEmojiName[lower];
 
@@ -253,7 +253,7 @@ function toComponent(input) {
       ? { id: match[3], animated: true }
       : { id: match[3] };
   }
-  if (resolved.length <= 8 && /[^\x00-\x7F]/.test(resolved)) {
+  if (resolved.length <= 14 && /[^\x00-\x7F]/.test(resolved)) {
     return { name: resolved };
   }
   return undefined;
