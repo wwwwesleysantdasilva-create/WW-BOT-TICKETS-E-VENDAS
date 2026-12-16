@@ -1,6 +1,8 @@
 const {
   ContainerBuilder,
   TextDisplayBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -8,15 +10,18 @@ const {
   StringSelectMenuOptionBuilder,
   MessageFlags,
 } = require('discord.js');
-const { getDb, getSetting, getSettingNumber } = require('../database/db');
+const { getDb, getSetting, getSettingJson } = require('../database/db');
 const { sha256 } = require('../utils/crypto');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
 const {
   createContainer,
   withOutsideRows,
+  makeRedirectRow,
+  stripFlags,
   buildV2Payload,
   buildV2UpdatePayload,
+  buildLoadingPayload,
   buildStatusPayload,
 } = require('../ui/containerHelper');
 const { translateError } = require('../utils/errorTranslator');
@@ -29,23 +34,79 @@ const FENCE = '`'.repeat(3);
 const SAMPLE_PIX_CODE =
   '00020126580014BR.GOV.BCB.PIX0114+5548999999999520400005303986540510.005802BR5908WW SENSI6008CRICIUMA62150511PEDTESTE0016304E9D0';
 
+function getEmoji(key, fallback = '') {
+  return (typeof emojis.get === 'function' ? emojis.get(key) : emojis[key]) || fallback;
+}
+
+function getStoreName() {
+  return getSetting('store_name', 'WW SENSI') || 'WW SENSI';
+}
+
+function getOfficialFooter(extra = '') {
+  const shield = getEmoji('shield', '<:escudo:1473536744954662965>');
+  const storeName = getStoreName();
+  return extra ? `${shield} ${storeName} • ${extra}` : `${shield} Atendimento oficial ${storeName}.`;
+}
+
 const UI_EMOJI = {
-  loading: emojis.loading || '<a:loading:1562856824267472906>',
-  verify: emojis.verify || '<:v_:1543470056304807938>',
-  delivered: emojis.delivered || '<:pedidoentregue:1582187978262843422>',
-  store: emojis.store || '<:1398472286310367282:1530944535876862165>',
-  pkg: emojis.stock || '<:package1:1571125254733041725>',
-  error: emojis.error || '<:negative:1539069715413078106>',
-  pixWhite: emojis.gateways || '<:pixbranco:1582192664453976244>',
-  coupon: emojis.coupons || '<:cupom:1582193252205858989>',
-  plus: emojis.plus || '<:mais:1582405252563603526>',
+  get loading() {
+    return getEmoji('loading', '<a:loading:1562856824267472906>');
+  },
+  get verify() {
+    return getEmoji('verified', '<:v_:1543470056304807938>');
+  },
+  get delivered() {
+    return getEmoji('delivered', '<:pedidoentregue:1582187978262843422>');
+  },
+  get store() {
+    return getEmoji('store', '<:1398472286310367282:1530944535876862165>');
+  },
+  get pkg() {
+    return getEmoji('stock', '<:package1:1571125254733041725>');
+  },
+  get error() {
+    return getEmoji('error', '<:negative:1539069715413078106>');
+  },
+  get back() {
+    return getEmoji('back', '<:voltar:1582733673378218055>');
+  },
+  get pixWhite() {
+    return getEmoji('pixWhite', getEmoji('gateways', '<:pixbranco:1582192664453976244>'));
+  },
+  get coupon() {
+    return getEmoji('coupons', '<:cupom:1582193252205858989>');
+  },
+  get plus() {
+    return getEmoji('plus', '<:mais:1582405252563603526>');
+  },
+  get tickets() {
+    return getEmoji('tickets', '<:suporte_emoji:1558760623582478437>');
+  },
+  get members() {
+    return getEmoji('members', '<:gratian_membros:1582748448258523167>');
+  },
+  get chats() {
+    return getEmoji('chats', '<:chats:1582772657420771370>');
+  },
+  get image() {
+    return getEmoji('image', '<:image:1582772819555524688>');
+  },
+  get scan() {
+    return getEmoji('scan', '<:lupa_Ghost:1457210126573244579>');
+  },
+  get welcome() {
+    return getEmoji('welcome', '<:welcome:1539037082356424775>');
+  },
+  get clock() {
+    return getEmoji('clock', '<:n_relogio:1571124790289244231>');
+  },
 };
 
 const SEND_MODES = ['CHANNEL', 'EPHEMERAL', 'DM'];
 const SEND_MODE_META = {
-  CHANNEL: { label: 'Envio: Neste Canal', desc: 'Envia direto neste canal (ideal para #rascunhos)', emoji: emojis.globe },
-  EPHEMERAL: { label: 'Envio: Só para Mim', desc: 'Envia em mensagem privada (efêmera)', emoji: emojis.audit },
-  DM: { label: 'Envio: Minha DM', desc: 'Envia na sua mensagem direta (DM)', emoji: emojis.notify },
+  CHANNEL: { label: 'Envio: Neste Canal', desc: 'Envia direto neste canal (ideal para #rascunhos)', emojiKey: 'globe' },
+  EPHEMERAL: { label: 'Envio: Só para Mim', desc: 'Envia em mensagem privada (efêmera)', emojiKey: 'audit' },
+  DM: { label: 'Envio: Minha DM', desc: 'Envia na sua mensagem direta (DM)', emojiKey: 'notify' },
 };
 
 const userSendModes = new Map();
@@ -69,14 +130,25 @@ function getSafeActiveGatewayName() {
 }
 
 function safeEmoji(input) {
+  if (!input) return undefined;
+  if (typeof emojis.toComponent === 'function') {
+    const parsed = emojis.toComponent(input);
+    if (parsed) return parsed;
+  }
   const raw = typeof emojis[input] === 'string' ? emojis[input] : String(input || '');
-  const match = raw.trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
-  if (!match) return undefined;
-  return {
-    animated: match[1] === 'a',
-    name: match[2],
-    id: match[3],
-  };
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (match) {
+    return {
+      animated: match[1] === 'a',
+      name: match[2],
+      id: match[3],
+    };
+  }
+  if (trimmed.length <= 8 && /[^\x00-\x7F]/.test(trimmed)) {
+    return { name: trimmed };
+  }
+  return undefined;
 }
 
 function makeButton({ customId = null, url = null, label = null, style = ButtonStyle.Secondary, emoji = null, disabled = false }) {
@@ -88,6 +160,28 @@ function makeButton({ customId = null, url = null, label = null, style = ButtonS
   if (parsed) btn.setEmoji(parsed);
   if (disabled) btn.setDisabled(true);
   return btn;
+}
+
+function makeBackButton(customId = 'panel_nav:test', label = 'Voltar') {
+  return makeButton({
+    customId,
+    label,
+    emoji: UI_EMOJI.back,
+    style: ButtonStyle.Secondary,
+  });
+}
+
+function backRow(customId = 'panel_nav:test', label = 'Voltar') {
+  return [new ActionRowBuilder().addComponents(makeBackButton(customId, label))];
+}
+
+function backWithRedirectRow(backCustomId, url, redirectLabel = 'Ir para o canal', emojiKey = 'globe') {
+  const btns = [];
+  if (url) {
+    btns.push(makeButton({ url, label: redirectLabel, emoji: emojiKey, style: ButtonStyle.Link }));
+  }
+  btns.push(makeBackButton(backCustomId));
+  return [new ActionRowBuilder().addComponents(btns)];
 }
 
 function makeOption({ label, description, value, emoji = null }) {
@@ -109,18 +203,21 @@ function pairRows(buttons) {
   return rows;
 }
 
-function buildLoadingPayload(text = 'Gerando visualização de teste...') {
-  const container = createContainer({
-    color: null,
-    sections: [`${UI_EMOJI.loading} **${text}**`],
-  });
-  return buildV2Payload(container, { ephemeral: true });
-}
-
-function stripFlags(payload) {
-  if (!payload || typeof payload !== 'object') return payload;
-  const { flags: _ignored, ...rest } = payload;
-  return rest;
+function formatDotDateBR(input = new Date()) {
+  const d = input instanceof Date ? input : new Date(input);
+  const safeDate = Number.isNaN(d.getTime()) ? new Date() : d;
+  const parts = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(safeDate);
+  const map = {};
+  for (const p of parts) map[p.type] = p.value;
+  return `${map.day}/${map.month}/${map.year} · ${map.hour}:${map.minute}.`;
 }
 
 // -------------------- DADOS FICTICIOS (SANDBOX — ZERO EFEITO NO BANCO) --------------------
@@ -212,7 +309,7 @@ function buildMockTicket(user) {
   const cats = ticketService.getTicketCategories();
   const cat = cats[0] || { key: 'suporte', label: 'Suporte Técnico' };
   return {
-    ticket_id: 'TKT-TESTE-0001',
+    ticket_id: 'TKT-0001',
     discord_id: user.id,
     category_key: cat.key,
     category_label: cat.label,
@@ -231,8 +328,14 @@ async function buildPreviewPayloadByKey(key, interaction) {
   const mockTicket = buildMockTicket(user);
   const proofHash = sha256({ order_id: mockOrder.order_id, discord_id: user.id, test: true });
   const nowIso = new Date().toISOString();
-  const serverName = interaction.guild?.name || getSetting('store_name', 'WW SENSI');
-  const guildIconUrl = interaction.guild?.iconURL?.({ extension: 'png', size: 512 }) || null;
+  const nowDot = formatDotDateBR(nowIso);
+  const serverName = interaction.guild?.name || getStoreName();
+  const guildIconUrl = interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+  const userAvatarUrl = user.displayAvatarURL?.({ extension: 'png', size: 256 }) || guildIconUrl;
+  const productThumb =
+    prod.banner_url && /^https?:\/\/\S+$/i.test(String(prod.banner_url).trim())
+      ? String(prod.banner_url).trim()
+      : guildIconUrl;
 
   // ---- VENDAS E CARRINHO ----
   if (key === 'vitrine') {
@@ -240,55 +343,26 @@ async function buildPreviewPayloadByKey(key, interaction) {
   }
 
   if (key === 'preview') {
-    const preview = String(prod.preview_url || '').trim();
-    const hasRealPreview = preview && preview.toUpperCase() !== 'OFF';
-    const isImage = hasRealPreview && /^https?:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$/i.test(preview);
-    const isLink = hasRealPreview && /^https?:\/\/\S+$/i.test(preview);
-
-    const previewContainer = createContainer({
-      color: null,
-      title: `Preview — ${prod.name}`,
-      sections: [
-        hasRealPreview
-          ? isImage
-            ? 'Confira a prévia do produto abaixo:'
-            : preview
-          : 'Nenhuma preview cadastrada para este produto ainda.',
-      ],
-      imageUrl: isImage ? preview : null,
-      footer: getSetting('store_name', 'WW SENSI'),
+    if (typeof cartHandler.buildProductPreviewPayload === 'function') {
+      return cartHandler.buildProductPreviewPayload(prod, { guildIconUrl, ephemeral: false });
+    }
+    return buildStatusPayload({
+      type: 'neutral',
+      title: `${getEmoji('preview')} Preview — ${prod.name}`,
+      subtitle: 'Nenhuma prévia visual cadastrada para este produto ainda.',
+      footer: getOfficialFooter(),
+      ephemeral: false,
     });
-
-    const linkRow = isLink
-      ? [new ActionRowBuilder().addComponents(makeButton({ url: preview, label: 'Abrir Preview', style: ButtonStyle.Link }))]
-      : [];
-
-    return buildV2Payload(withOutsideRows(previewContainer, linkRow));
   }
 
   if (key === 'order_created') {
-    if (typeof cartHandler.buildOrderCreatedComponents === 'function') {
-      return buildV2Payload(
-        cartHandler.buildOrderCreatedComponents({
-          guildId: interaction.guildId,
-          channelId: interaction.channelId,
-          orderId: mockOrder.order_id,
-        })
-      );
-    }
-    const goToCartRow = new ActionRowBuilder().addComponents(
-      makeButton({
-        url: `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`,
-        label: 'Ir para o carrinho',
-        style: ButtonStyle.Link,
+    return buildV2Payload(
+      cartHandler.buildOrderCreatedComponents({
+        guildId: interaction.guildId,
+        channelId: interaction.channelId,
+        orderId: mockOrder.order_id,
       })
     );
-    const createdContainer = new ContainerBuilder().addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `### ${UI_EMOJI.verify} Seu pedido foi criado com sucesso\nCarrinho aberto em <#${interaction.channelId}>\n\n-# ID do Pedido \`${mockOrder.order_id}\``
-      )
-    );
-    return buildV2Payload(withOutsideRows(createdContainer, [goToCartRow]));
   }
 
   if (key === 'cart_review') {
@@ -334,30 +408,37 @@ async function buildPreviewPayloadByKey(key, interaction) {
   if (key === 'delivery_pending_stock') {
     const pendingContainer = createContainer({
       color: theme.colors.warning,
-      title: `${emojis.warn} Pagamento Confirmado — Entrega Pendente`,
+      title: `${getEmoji('warn')} Pagamento Confirmado — Entrega Pendente`,
+      subtitle: 'Seu pagamento foi aprovado, mas o estoque esgotou no instante exato da confirmação.',
       sections: [
         [
-          `${emojis.arrow} **Comprador:** <@${user.id}>`,
-          `${emojis.order} **Pedido:** ${mockOrder.order_id}`,
-          `${emojis.notify} **Status DM:** Também enviado na sua DM`,
+          '**Informações do Pedido:**',
+          `-# Comprador: <@${user.id}>`,
+          `-# Pedido: \`#${mockOrder.order_id}\``,
+          `-# Produto: **${mockOrder.product_name}**`,
+          `-# Status DM: Também enviado no privado`,
         ].join('\n'),
-        `${UI_EMOJI.pkg} **Conteúdo Entregue:**\n${FENCE}\nPagamento confirmado, mas o estoque de um ou mais itens esgotou no instante exato da aprovação. A equipe foi notificada para realizar sua entrega manualmente.\n${FENCE}`,
-        `${emojis.audit} **Protocolo SHA-256:** ${proofHash}`,
+        `${UI_EMOJI.pkg} **Aviso da Equipe:**\n${FENCE}\nNossa equipe já foi notificada automaticamente para realizar sua entrega manualmente o mais rápido possível.\n${FENCE}`,
+        `-# ${getEmoji('audit')} Protocolo SHA-256: \`${proofHash.slice(0, 24)}...\``,
       ],
-      footer: `Aguarde o atendimento da equipe | ${theme.formatDateBR(nowIso)}`,
+      thumbnailUrl: productThumb,
+      footer: getOfficialFooter(`Confirmado em ${nowDot}`),
     });
 
     return buildV2Payload(pendingContainer);
   }
 
   if (key === 'order_cancelled') {
-    return buildV2Payload(
-      createContainer({
-        color: theme.colors.warning,
-        title: `${emojis.warn} Sem Estoque`,
-        sections: ['Esta opção está sem estoque no momento. Tente novamente em breve.'],
-      })
-    );
+    if (typeof cartHandler.buildOutOfStockContainer === 'function') {
+      return buildV2Payload(cartHandler.buildOutOfStockContainer(prod, prod.variations[0], guildIconUrl));
+    }
+    return buildStatusPayload({
+      type: 'warning',
+      title: `${getEmoji('warn')} Produto Sem Estoque`,
+      subtitle: 'Esta opção está sem estoque no momento. Tente novamente em breve.',
+      footer: getOfficialFooter(),
+      ephemeral: false,
+    });
   }
 
   // ---- TICKETS E LOGS ----
@@ -366,133 +447,210 @@ async function buildPreviewPayloadByKey(key, interaction) {
   }
 
   if (key === 'ticket_created') {
+    const ticketUrl = `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`;
+    const createdContainer = createContainer({
+      color: theme.colors.success,
+      title: `${UI_EMOJI.verify} Ticket Criado com Sucesso`,
+      subtitle: `Seu atendimento privado foi aberto em <#${interaction.channelId}>.`,
+      sections: [
+        `**Resumo:**\n-# Protocolo: \`#${mockTicket.ticket_id}\`\n-# Categoria: ${mockTicket.category_label}`,
+      ],
+      footer: getOfficialFooter(),
+    });
     return buildV2Payload(
-      createContainer({
-        color: null,
-        title: `${emojis.tickets} Ticket Criado`,
-        sections: [`Seu ticket privado foi aberto em <#${interaction.channelId}> (${mockTicket.ticket_id}).`],
-      })
+      withOutsideRows(createdContainer, makeRedirectRow(ticketUrl, 'Ir para o ticket', 'tickets'))
     );
   }
 
   if (key === 'ticket_opened') {
-    const infoLines = [
-      `**Ticket:** ${mockTicket.ticket_id}`,
-      `**Categoria:** ${mockTicket.category_label}`,
-      `**Cliente:** <@${user.id}> (${user.id})`,
-      `**Status:** Aberto (Aguardando Staff)`,
-      `**Atendente:** Aguardando Claim`,
-    ];
+    const storeName = getStoreName();
+    const staffRoles = getSettingJson('staff_role_ids', []);
+    const adminRoles = getSettingJson('admin_role_ids', []);
+    const teamRoles = [...new Set([...staffRoles, ...adminRoles].filter(Boolean))];
 
-    const dossierSummary = [
-      '**Resumo Rápido do Cliente**',
-      `**Compras:** 3 • **Total Gasto:** \`${theme.formatCurrency(5970)}\``,
-      '**Score de Risco:** 0/100 • **MEDs:** 0 • **Blacklist:** NÃO',
-      '**Alertas:** Nenhum alerta ativo',
-    ].join('\n');
-
-    const row1 = new ActionRowBuilder().addComponents(
-      makeButton({ customId: `ticket_claim:${mockTicket.ticket_id}`, label: 'Assumir', emoji: emojis.check, style: ButtonStyle.Success }),
-      makeButton({ customId: `ticket_notify:${mockTicket.ticket_id}`, label: 'Notificar DM', emoji: emojis.notify, style: ButtonStyle.Primary }),
-      makeButton({ customId: `ticket_members:${mockTicket.ticket_id}`, label: 'Membros', emoji: emojis.roles, style: ButtonStyle.Secondary }),
-      makeButton({ customId: `ticket_close:${mockTicket.ticket_id}`, label: 'Fechar', emoji: UI_EMOJI.error, style: ButtonStyle.Danger })
-    );
-
-    const statusSelect = new StringSelectMenuBuilder()
-      .setCustomId(`ticket_status:${mockTicket.ticket_id}`)
-      .setPlaceholder('Alterar status / renomear tópico (Staff)')
-      .addOptions(
-        new StringSelectMenuOptionBuilder().setLabel('Aguardando Staff').setValue('WAITING_STAFF'),
-        new StringSelectMenuOptionBuilder().setLabel('Em Atendimento').setValue('CLAIMED'),
-        new StringSelectMenuOptionBuilder().setLabel('Aguardando Cliente').setValue('WAITING_CUSTOMER')
+    const container = new ContainerBuilder()
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `### ${UI_EMOJI.tickets} Central de Atendimento\nSeu atendimento foi iniciado com sucesso.`
+        )
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          [
+            '**Informações do Ticket:**',
+            `-# Protocolo: #${mockTicket.ticket_id}`,
+            `-# Categoria: ${mockTicket.category_label}`,
+            `-# Cliente: <@${user.id}>`,
+            '-# Atendente: Aguardando atendimento',
+            `-# Aberto em ${nowDot}`,
+          ].join('\n')
+        )
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          [
+            '**Como funciona:**',
+            `${UI_EMOJI.chats} 1. Descreva seu problema`,
+            '-# Explique detalhadamente o que aconteceu.',
+            `${UI_EMOJI.image} 2. Envie evidências`,
+            '-# Se necessário, envie prints ou vídeos aqui mesmo.',
+            `${UI_EMOJI.members} 3. Aguarde o atendimento`,
+            '-# Nossa equipe analisará sua solicitação.',
+          ].join('\n')
+        )
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `-# ${getEmoji('shield', '<:escudo:1473536744954662965>')} Atendimento oficial ${storeName}. Não compartilhe senhas ou códigos.`
+        )
       );
 
-    const container = createContainer({
-      color: null,
-      title: `${emojis.tickets} Atendimento #${mockTicket.ticket_id}`,
-      sections: [infoLines.join('\n'), dossierSummary],
-      footer: `Aberto em ${theme.formatDateBR(nowIso)}`,
-    });
+    const moreSelect = new StringSelectMenuBuilder()
+      .setCustomId(`ticket_more_options_preview:${mockTicket.ticket_id}`)
+      .setPlaceholder('Ver mais opções')
+      .setDisabled(true)
+      .addOptions(
+        makeOption({ label: 'Scan do Cliente (Staff)', description: 'Consultar compras, cargos, score e MEDs', value: 'SCAN_USER', emoji: UI_EMOJI.scan }),
+        makeOption({ label: 'Vincular Compra / Produto', description: 'Abrir painel com produtos comprados', value: 'LINK_ORDER', emoji: UI_EMOJI.pkg }),
+        makeOption({ label: 'Status: Aguardando Staff', description: 'Alterar status do atendimento', value: 'STATUS:WAITING_STAFF', emoji: UI_EMOJI.clock }),
+        makeOption({ label: 'Renomear Tópico (Staff)', description: 'Definir um nome personalizado', value: 'RENAME_THREAD', emoji: getEmoji('config') })
+      );
 
-    return buildV2Payload(withOutsideRows(container, [row1, new ActionRowBuilder().addComponents(statusSelect)]));
+    const row1 = new ActionRowBuilder().addComponents(
+      makeButton({ customId: 'test_btn_claim', label: 'Assumir', emoji: UI_EMOJI.welcome, style: ButtonStyle.Success, disabled: true }),
+      makeButton({ customId: 'test_btn_notify', label: 'Notificar DM', emoji: getEmoji('notify'), style: ButtonStyle.Primary, disabled: true })
+    );
+    const row2 = new ActionRowBuilder().addComponents(
+      makeButton({ customId: 'test_btn_members', label: 'Membros', emoji: UI_EMOJI.members, style: ButtonStyle.Secondary, disabled: true }),
+      makeButton({ customId: 'test_btn_close', label: 'Fechar', emoji: UI_EMOJI.error, style: ButtonStyle.Danger, disabled: true })
+    );
+
+    const topMention = new TextDisplayBuilder().setContent(
+      teamRoles.length > 0
+        ? teamRoles.map((id) => `<@&${id}>`).join(' ')
+        : '-# *(Cargos de Staff/Admin configurados aparecerão mencionados aqui)*'
+    );
+
+    return buildV2Payload(
+      [topMention, container, new ActionRowBuilder().addComponents(moreSelect), row1, row2],
+      { allowedMentions: { parse: [] } }
+    );
   }
 
   if (key === 'ticket_notify_dm') {
-    const linkBtn = new ActionRowBuilder().addComponents(
-      makeButton({
-        url: `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`,
-        label: 'Ir para o Ticket',
-        style: ButtonStyle.Link,
-      })
-    );
-    const container = createContainer({
+    const ticketUrl = `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`;
+    const dmContainer = createContainer({
       color: theme.colors.warning,
-      title: 'Sua Resposta é Aguardada no Ticket',
+      title: `${getEmoji('notify')} Sua Resposta é Aguardada`,
+      subtitle: 'A equipe respondeu no seu atendimento e aguarda seu retorno.',
       sections: [
-        `A equipe respondeu o seu ticket ${mockTicket.ticket_id} (**${mockTicket.category_label}**). Clique abaixo para acessar.`,
+        [
+          '**Informações do Ticket:**',
+          `-# Protocolo: \`#${mockTicket.ticket_id}\``,
+          `-# Categoria: ${mockTicket.category_label}`,
+          `-# Atendente: <@${user.id}>`,
+          `-# Notificado em ${nowDot}`,
+        ].join('\n'),
       ],
+      thumbnailUrl: guildIconUrl,
+      footer: getOfficialFooter('Clique abaixo para acessar.'),
     });
-    return buildV2Payload(withOutsideRows(container, [linkBtn]));
+    return buildV2Payload(
+      withOutsideRows(dmContainer, makeRedirectRow(ticketUrl, 'Ir para o ticket', 'tickets'))
+    );
   }
 
   if (key === 'ticket_rating_dm') {
-    const rateRow = new ActionRowBuilder().addComponents(
-      [1, 2, 3, 4, 5].map((star) =>
+    const rateOptions = [
+      { star: 5, label: '5 ★ Excelente', style: ButtonStyle.Success },
+      { star: 4, label: '4 ★ Muito Bom', style: ButtonStyle.Success },
+      { star: 3, label: '3 ★ Bom', style: ButtonStyle.Primary },
+      { star: 2, label: '2 ★ Regular', style: ButtonStyle.Secondary },
+      { star: 1, label: '1 ★ Ruim', style: ButtonStyle.Danger },
+    ];
+
+    const rateRows = pairRows(
+      rateOptions.map((item) =>
         makeButton({
-          customId: `ticket_rate:${mockTicket.ticket_id}:${star}`,
-          label: `${star} Estrela${star > 1 ? 's' : ''}`,
-          style: star >= 4 ? ButtonStyle.Success : star === 3 ? ButtonStyle.Primary : ButtonStyle.Secondary,
+          customId: `ticket_rate_preview:${mockTicket.ticket_id}:${item.star}`,
+          label: item.label,
+          style: item.style,
+          disabled: true,
         })
       )
     );
+
     const dmContainer = createContainer({
       color: null,
-      title: `Avalie seu Atendimento — ${mockTicket.ticket_id}`,
+      title: `${getEmoji('like', '⭐')} Avalie seu Atendimento`,
+      subtitle: 'Seu chamado foi encerrado. Conte como foi sua experiência com nossa equipe.',
       sections: [
-        `Seu ticket na categoria **${mockTicket.category_label}** foi encerrado.\n**Motivo:** Problema resolvido`,
-        'Como você avalia o atendimento recebido? Clique em uma nota abaixo (1 a 5 estrelas).',
+        [
+          '**Resumo do Atendimento:**',
+          `-# Protocolo: \`#${mockTicket.ticket_id}\``,
+          `-# Categoria: ${mockTicket.category_label}`,
+          `-# Atendente: <@${user.id}>`,
+          '-# Motivo: Problema resolvido',
+          `-# Encerrado em ${nowDot}`,
+        ].join('\n'),
       ],
-      footer: 'Sua avaliação ajuda a melhorar nosso suporte.',
+      thumbnailUrl: guildIconUrl,
+      footer: getOfficialFooter('Selecione uma nota abaixo (1 a 5 estrelas).'),
     });
-    return buildV2Payload(withOutsideRows(dmContainer, [rateRow]));
+    return buildV2Payload(withOutsideRows(dmContainer, rateRows));
   }
 
   if (key === 'ticket_closed_log') {
     const container = createContainer({
       color: null,
-      title: `${emojis.tickets} Ticket Encerrado — ${mockTicket.ticket_id}`,
+      title: `${UI_EMOJI.tickets} Ticket Encerrado`,
+      subtitle: 'Registro completo e transcript visual anexado em HTML.',
       sections: [
         [
-          `**Cliente:** <@${user.id}> (${user.id})`,
-          `**Categoria:** ${mockTicket.category_label}`,
-          `**Atendente:** <@${user.id}>`,
-          `**Fechado por:** <@${user.id}>`,
-          '**Motivo:** Atendimento concluído',
+          '**Detalhes do Chamado:**',
+          `-# Protocolo: \`#${mockTicket.ticket_id}\``,
+          `-# Cliente: <@${user.id}> (\`${user.id}\`)`,
+          `-# Categoria: ${mockTicket.category_label}`,
+          `-# Atendente: <@${user.id}>`,
+          `-# Fechado por: <@${user.id}>`,
+          '-# Motivo: Atendimento concluído',
         ].join('\n'),
       ],
-      footer: `Transcript visual anexado em HTML | ${theme.formatDateBR(nowIso)}`,
+      thumbnailUrl: userAvatarUrl,
+      footer: `${getEmoji('audit')} Transcript salvo no volume • ${nowDot}`,
     });
     return buildV2Payload(container);
   }
 
   if (key === 'sales_log') {
-    const lines = [
-      `${emojis.order} **Pedido:** ${mockOrder.order_id}`,
-      `${emojis.arrow} **Cliente:** <@${user.id}> (${user.id})`,
-      `${emojis.products} **Produtos:** 1x ${mockOrder.product_name} (${mockOrder.variation_name})`,
-      `${emojis.price} **Valor Pago:** \`${theme.formatCurrency(mockOrder.amount_net_cents)}\``,
-      `${emojis.pix} **Gateway:** ${gatewayManager.getGatewayLabel(mockOrder.gateway)} • **TxID:** ${mockOrder.txid}`,
-      `${emojis.audit} **EndToEndId:** ${mockOrder.end_to_end_id}`,
-      `${emojis.arrow} **Pagador:** ${mockOrder.payer_name} • **Doc:** ${mockOrder.payer_document} • **Banco:** ${mockOrder.payer_bank}`,
-      `${UI_EMOJI.delivered} **Entrega:** DM: Enviada • Tópico: Enviada • Cargo: Não configurado`,
-      `${emojis.audit} **Hash Prova (SHA-256):** ${proofHash}`,
-    ];
+    const summarySection = [
+      '**Detalhes da Venda:**',
+      `-# Pedido: \`#${mockOrder.order_id}\``,
+      `-# Cliente: <@${user.id}> (\`${user.id}\`)`,
+      `-# Produto: **1x ${mockOrder.product_name}** (${mockOrder.variation_name})`,
+      `-# Valor pago: \`${theme.formatCurrency(mockOrder.amount_net_cents)}\``,
+    ].join('\n');
+
+    const securitySection = [
+      '**Pagamento e Entrega:**',
+      `-# Gateway: ${gatewayManager.getGatewayLabel(mockOrder.gateway)} • TxID: \`${mockOrder.txid}\``,
+      `-# EndToEnd: \`${mockOrder.end_to_end_id}\``,
+      `-# Pagador: ${mockOrder.payer_name} • Banco: ${mockOrder.payer_bank}`,
+      `-# Entrega: DM Enviada • Tópico Enviado`,
+      `-# Hash SHA-256: \`${proofHash.slice(0, 24)}...\``,
+    ].join('\n');
+
     return buildV2Payload(
       createContainer({
         color: theme.colors.success,
         title: `${UI_EMOJI.delivered} Venda Aprovada e Entregue`,
-        sections: [lines.join('\n')],
-        footer: `Confirmado em ${theme.formatDateBR(nowIso)}`,
+        subtitle: 'Pagamento confirmado automaticamente e produto entregue ao comprador.',
+        sections: [summarySection, securitySection],
+        thumbnailUrl: productThumb,
+        footer: getOfficialFooter(`Confirmado em ${nowDot}`),
       })
     );
   }
@@ -501,11 +659,18 @@ async function buildPreviewPayloadByKey(key, interaction) {
     return buildV2Payload(
       createContainer({
         color: theme.colors.warning,
-        title: `${emojis.warn} Alerta de Estoque Baixo`,
+        title: `${getEmoji('warn')} Alerta de Estoque Baixo`,
+        subtitle: 'Um item da loja atingiu o limite mínimo configurado.',
         sections: [
-          `${emojis.products} **Produto:** ${mockOrder.product_name}\n${emojis.arrow} **Variação:** ${mockOrder.variation_name}\n${UI_EMOJI.pkg} **Restante:** 2 (Limite de alerta: 3)`,
+          [
+            '**Detalhes do Estoque:**',
+            `-# Produto: **${mockOrder.product_name}**`,
+            `-# Variação: **${mockOrder.variation_name}**`,
+            '-# Restante: `2 unidade(s)` • Limite de alerta: `3`',
+          ].join('\n'),
         ],
-        footer: `Reponha pelo comando /painel | ${theme.formatDateBR(nowIso)}`,
+        thumbnailUrl: productThumb,
+        footer: getOfficialFooter(`Reponha pelo /painel • ${nowDot}`),
       })
     );
   }
@@ -520,16 +685,22 @@ async function dispatchPreviewPayloads(interaction, payloads, mode, label) {
     if (!interaction.channel || !interaction.channel.isTextBased()) {
       throw new Error('Não foi possível enviar neste canal.');
     }
+    let lastMsg = null;
     for (const payload of payloads) {
-      await interaction.channel.send(payload);
+      lastMsg = await interaction.channel.send(payload);
     }
+    const url = lastMsg
+      ? `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}/${lastMsg.id}`
+      : `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`;
+
     await interaction.editReply(
       stripFlags(
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Teste Enviado`,
-          message: `**${label}** enviado em <#${interaction.channelId}> (modo Sandbox — nada foi alterado no banco).`,
-          actionRows: [new ActionRowBuilder().addComponents(makeButton({ customId: 'panel_nav:test', label: 'Voltar', style: ButtonStyle.Secondary }))],
+          title: `${getEmoji('check')} Teste Enviado`,
+          subtitle: `**${label}** enviado em <#${interaction.channelId}>.`,
+          sections: ['-# Modo Sandbox: nenhuma venda, estoque ou ticket real foi alterado.'],
+          actionRows: backWithRedirectRow('panel_nav:test', url, 'Ir para o teste', 'globe'),
           ephemeral: true,
         })
       )
@@ -546,9 +717,10 @@ async function dispatchPreviewPayloads(interaction, payloads, mode, label) {
         stripFlags(
           buildStatusPayload({
             type: 'success',
-            title: `${emojis.check} Teste Enviado na DM`,
-            message: `**${label}** enviado na sua mensagem direta (modo Sandbox — nada foi alterado no banco).`,
-            actionRows: [new ActionRowBuilder().addComponents(makeButton({ customId: 'panel_nav:test', label: 'Voltar', style: ButtonStyle.Secondary }))],
+            title: `${getEmoji('check')} Teste Enviado na DM`,
+            subtitle: `**${label}** enviado na sua mensagem direta.`,
+            sections: ['-# Modo Sandbox: nenhuma venda, estoque ou ticket real foi alterado.'],
+            actionRows: backRow('panel_nav:test'),
             ephemeral: true,
           })
         )
@@ -558,9 +730,10 @@ async function dispatchPreviewPayloads(interaction, payloads, mode, label) {
         stripFlags(
           buildStatusPayload({
             type: 'warning',
-            title: `${emojis.warn} DM Fechada`,
-            message: 'Não foi possível enviar na sua DM. Habilite mensagens diretas do servidor ou alterne o envio para **Neste Canal**.',
-            actionRows: [new ActionRowBuilder().addComponents(makeButton({ customId: 'panel_nav:test', label: 'Voltar', style: ButtonStyle.Secondary }))],
+            title: `${getEmoji('warn')} DM Fechada`,
+            subtitle: 'Não foi possível enviar na sua mensagem direta.',
+            sections: ['-# Habilite DMs deste servidor ou alterne o modo de envio para **Neste Canal**.'],
+            actionRows: backRow('panel_nav:test'),
             ephemeral: true,
           })
         )
@@ -584,8 +757,8 @@ function buildTestView(userId = null) {
   const modeMeta = SEND_MODE_META[mode] || SEND_MODE_META.CHANNEL;
 
   const infoText = [
-    'Selecione abaixo qualquer tela que o cliente vê para visualizar em tempo real.',
-    `**Modo Atual:** ${modeMeta.desc}`,
+    '**Modo de Envio:**',
+    `-# ${modeMeta.desc}`,
     '-# Os testes visuais rodam em Sandbox (não somam em vendas e não descontam estoque).',
   ].join('\n');
 
@@ -594,14 +767,14 @@ function buildTestView(userId = null) {
     .setPlaceholder('Telas de Vendas e Carrinho (Cliente)')
     .addOptions([
       makeOption({ label: 'Vitrine do Produto', description: 'Card público com preço, estoque e botões', value: 'vitrine', emoji: UI_EMOJI.store }),
-      makeOption({ label: 'Preview do Produto', description: 'Resposta ao clicar em Preview na vitrine', value: 'preview', emoji: emojis.idea }),
+      makeOption({ label: 'Preview do Produto', description: 'Resposta ao clicar em Preview na vitrine', value: 'preview', emoji: getEmoji('preview') }),
       makeOption({ label: 'Pedido Criado com Sucesso', description: 'Resposta ao clicar em Comprar + link', value: 'order_created', emoji: UI_EMOJI.verify }),
       makeOption({ label: 'Carrinho — Revisão do Pedido', description: 'Etapa 1 com descrição, + / - e botões', value: 'cart_review', emoji: UI_EMOJI.delivered }),
-      makeOption({ label: 'Carrinho — Forma de Pagamento', description: 'Etapa 2 com Pix, PayPal, Cartão e Binance', value: 'cart_payment', emoji: emojis.price }),
-      makeOption({ label: 'Carrinho — Tela Pix + QR Code', description: 'Etapa 3 com Ambiente Seguro e QR com logo', value: 'cart_pix', emoji: emojis.pix }),
+      makeOption({ label: 'Carrinho — Forma de Pagamento', description: 'Etapa 2 com Pix, PayPal, Cartão e Binance', value: 'cart_payment', emoji: getEmoji('price') }),
+      makeOption({ label: 'Carrinho — Tela Pix + QR Code', description: 'Etapa 3 com Ambiente Seguro e QR com logo', value: 'cart_pix', emoji: getEmoji('pix') }),
       makeOption({ label: 'Entrega no Carrinho (Aprovado)', description: 'Card enviado no tópico após aprovação', value: 'delivery_cart', emoji: UI_EMOJI.delivered }),
       makeOption({ label: 'Entrega na DM (Aprovado)', description: 'Card enviado no privado do cliente', value: 'delivery_dm', emoji: UI_EMOJI.pkg }),
-      makeOption({ label: 'Pago — Estoque Esgotado', description: 'Aviso quando estoque zera no ato do pagamento', value: 'delivery_pending_stock', emoji: emojis.warn }),
+      makeOption({ label: 'Pago — Estoque Esgotado', description: 'Aviso quando estoque zera no ato do pagamento', value: 'delivery_pending_stock', emoji: getEmoji('warn') }),
       makeOption({ label: 'Aviso — Sem Estoque', description: 'Mensagem exibida quando produto está zerado', value: 'order_cancelled', emoji: UI_EMOJI.error }),
     ]);
 
@@ -609,31 +782,32 @@ function buildTestView(userId = null) {
     .setCustomId('panel_test_preview:tickets')
     .setPlaceholder('Telas de Tickets, Avaliações e Logs')
     .addOptions([
-      makeOption({ label: 'Painel Público de Tickets', description: 'Embed principal de abertura de atendimento', value: 'ticket_panel', emoji: emojis.tickets }),
-      makeOption({ label: 'Resposta — Ticket Criado', description: 'Mensagem ao abrir um ticket privado', value: 'ticket_created', emoji: emojis.check }),
-      makeOption({ label: 'Card do Ticket Aberto', description: 'Resumo do cliente, status e botões internos', value: 'ticket_opened', emoji: emojis.audit }),
-      makeOption({ label: 'DM — Equipe Aguarda Resposta', description: 'Notificação enviada ao clicar em Notificar DM', value: 'ticket_notify_dm', emoji: emojis.notify }),
-      makeOption({ label: 'DM — Avaliação (1 a 5 Estrelas)', description: 'Pesquisa enviada no privado ao fechar ticket', value: 'ticket_rating_dm', emoji: emojis.ranking }),
-      makeOption({ label: 'Log — Ticket Encerrado', description: 'Card salvo no canal de logs com transcript', value: 'ticket_closed_log', emoji: emojis.tickets }),
-      makeOption({ label: 'Log — Venda Aprovada', description: 'Registro completo enviado no log de vendas', value: 'sales_log', emoji: emojis.order }),
-      makeOption({ label: 'Alerta — Estoque Baixo', description: 'Aviso automático no log de estoque', value: 'stock_alert', emoji: emojis.warn }),
+      makeOption({ label: 'Painel Público de Tickets', description: 'Embed principal de abertura de atendimento', value: 'ticket_panel', emoji: UI_EMOJI.tickets }),
+      makeOption({ label: 'Resposta — Ticket Criado', description: 'Mensagem ao abrir um ticket + botão link', value: 'ticket_created', emoji: getEmoji('check') }),
+      makeOption({ label: 'Card do Ticket Aberto', description: 'Layout novo + menu Ver mais opções e botões', value: 'ticket_opened', emoji: getEmoji('audit') }),
+      makeOption({ label: 'DM — Equipe Aguarda Resposta', description: 'Notificação enviada ao clicar em Notificar DM', value: 'ticket_notify_dm', emoji: getEmoji('notify') }),
+      makeOption({ label: 'DM — Avaliação (1 a 5 Estrelas)', description: 'Pesquisa enviada no privado ao fechar ticket', value: 'ticket_rating_dm', emoji: getEmoji('ranking') }),
+      makeOption({ label: 'Log — Ticket Encerrado', description: 'Card salvo no canal de logs com transcript', value: 'ticket_closed_log', emoji: UI_EMOJI.tickets }),
+      makeOption({ label: 'Log — Venda Aprovada', description: 'Registro completo enviado no log de vendas', value: 'sales_log', emoji: getEmoji('order') }),
+      makeOption({ label: 'Alerta — Estoque Baixo', description: 'Aviso automático no log de estoque', value: 'stock_alert', emoji: getEmoji('warn') }),
     ]);
 
   const container = createContainer({
     color: null,
-    title: `${emojis.idea} Central de Testes`,
+    title: `${getEmoji('idea')} Central de Testes`,
+    subtitle: 'Selecione abaixo qualquer tela que o cliente vê para visualizar em tempo real.',
     sections: [infoText],
-    footer: 'Altere o modo de envio no botão azul abaixo.',
+    footer: getOfficialFooter('Altere o modo de envio no botão azul abaixo.'),
   });
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(salesSelect),
     new ActionRowBuilder().addComponents(ticketsSelect),
     ...pairRows([
-      makeButton({ customId: 'panel_test_sim_view', label: 'Simular Aprovação', emoji: emojis.check, style: ButtonStyle.Success }),
-      makeButton({ customId: 'panel_test_cycle_mode', label: modeMeta.label, emoji: modeMeta.emoji, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_test_sim_view', label: 'Simular Aprovação', emoji: getEmoji('check'), style: ButtonStyle.Success }),
+      makeButton({ customId: 'panel_test_cycle_mode', label: modeMeta.label, emoji: getEmoji(modeMeta.emojiKey), style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_test_flow_cart', label: 'Fluxo do Carrinho', emoji: UI_EMOJI.store, style: ButtonStyle.Secondary }),
-      makeButton({ customId: 'panel_nav:home', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:home'),
     ]),
   ]);
 }
@@ -652,15 +826,18 @@ function buildSimulateApproveView() {
     )
     .all();
 
+  const arrowEmoji = getEmoji('arrow', '<:setinha:1549112833642336286>');
   const listText = openOrders.length
-    ? openOrders
-        .slice(0, 10)
-        .map(
-          (o) =>
-            `${emojis.arrow} **${o.order_id}** — <@${o.discord_id}> • ${o.product_name || 'Produto'} • \`${theme.formatCurrency(o.amount_net_cents)}\` (${o.status})`
-        )
-        .join('\n')
-    : 'Nenhum carrinho aberto (`CART` ou `PENDING`) encontrado no momento.\nAbra um carrinho pela vitrine e volte aqui para simular a aprovação.';
+    ? [
+        '**Carrinhos Abertos:**',
+        ...openOrders
+          .slice(0, 10)
+          .map(
+            (o) =>
+              `-# ${arrowEmoji} \`#${o.order_id}\` — <@${o.discord_id}> • **${o.product_name || 'Produto'}** • \`${theme.formatCurrency(o.amount_net_cents)}\` (${o.status})`
+          ),
+      ].join('\n')
+    : '**Carrinhos Abertos:**\n-# Nenhum carrinho aberto (`CART` ou `PENDING`) encontrado no momento.';
 
   const outsideRows = [];
   if (openOrders.length > 0) {
@@ -670,10 +847,10 @@ function buildSimulateApproveView() {
       .addOptions(
         openOrders.slice(0, 25).map((o) =>
           makeOption({
-            label: `${o.order_id} — ${theme.formatCurrency(o.amount_net_cents)}`,
+            label: `#${o.order_id} — ${theme.formatCurrency(o.amount_net_cents)}`,
             description: `${o.product_name || 'Produto'} (${o.status})`,
             value: o.order_id,
-            emoji: emojis.check,
+            emoji: getEmoji('check'),
           })
         )
       );
@@ -682,18 +859,20 @@ function buildSimulateApproveView() {
 
   outsideRows.push(
     ...pairRows([
-      makeButton({ customId: 'panel_test_sim_view', label: 'Atualizar Lista', emoji: emojis.arrow, style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_nav:test', label: 'Voltar', style: ButtonStyle.Secondary }),
+      makeButton({ customId: 'panel_test_sim_view', label: 'Atualizar Lista', emoji: UI_EMOJI.loading, style: ButtonStyle.Primary }),
+      makeBackButton('panel_nav:test'),
     ])
   );
 
   const container = createContainer({
     color: null,
-    title: `${emojis.check} Simular Pagamento Aprovado`,
+    title: `${getEmoji('check')} Simular Pagamento Aprovado`,
+    subtitle: 'Aprova um carrinho aberto sem pagar Pix para testar entrega, DM, cargo e log de vendas.',
     sections: [
-      'Aprova um carrinho aberto sem pagar Pix para testar entrega no tópico, DM, cargo automático e log de vendas.\n-# Atenção: esta ação executa a entrega real no carrinho selecionado (consome estoque e registra o pedido).',
+      '-# Atenção: esta ação executa a entrega real no carrinho selecionado (consome estoque e registra o pedido).',
       listText,
     ],
+    footer: getOfficialFooter(),
   });
 
   return withOutsideRows(container, outsideRows);
@@ -732,8 +911,8 @@ async function handleTestInteraction(interaction) {
           buildStatusPayload({
             type: 'danger',
             title: `${UI_EMOJI.error} Erro no Teste`,
-            message: translateError(err),
-            actionRows: [new ActionRowBuilder().addComponents(makeButton({ customId: 'panel_nav:test', label: 'Voltar', style: ButtonStyle.Secondary }))],
+            subtitle: translateError(err),
+            actionRows: backRow('panel_nav:test'),
             ephemeral: true,
           })
         )
@@ -756,8 +935,8 @@ async function handleTestInteraction(interaction) {
           buildStatusPayload({
             type: 'danger',
             title: `${UI_EMOJI.error} Erro ao Gerar Prévia`,
-            message: translateError(err),
-            actionRows: [new ActionRowBuilder().addComponents(makeButton({ customId: 'panel_nav:test', label: 'Voltar', style: ButtonStyle.Secondary }))],
+            subtitle: translateError(err),
+            actionRows: backRow('panel_nav:test'),
             ephemeral: true,
           })
         )
@@ -768,7 +947,7 @@ async function handleTestInteraction(interaction) {
 
   if (interaction.isStringSelectMenu() && customId === 'panel_test_sim_run') {
     const orderId = interaction.values[0];
-    await interaction.reply(buildLoadingPayload(`Aprovando pedido ${orderId} e executando entrega...`));
+    await interaction.reply(buildLoadingPayload(`Aprovando pedido #${orderId} e executando entrega...`));
 
     try {
       const order = salesService.getOrderById(orderId);
@@ -818,18 +997,26 @@ async function handleTestInteraction(interaction) {
       }
 
       const delivered = res.order;
+      const cartUrl = delivered.cart_channel_id
+        ? `https://discord.com/channels/${interaction.guildId}/${delivered.cart_channel_id}`
+        : null;
+
       await interaction.editReply(
         stripFlags(
           buildStatusPayload({
             type: 'success',
-            title: `${emojis.check} Aprovação Simulada`,
-            message: [
-              `**Pedido:** ${delivered.order_id}`,
-              `**DM:** ${delivered.delivery_dm_ok ? 'Enviada' : 'Falhou (DM fechada)'}`,
-              `**Tópico:** ${delivered.delivery_channel_ok ? 'Enviada' : 'Falhou'}`,
-              `**Cargo:** ${delivered.delivery_role_ok ? 'Atribuído' : 'Não configurado / Sem alteração'}`,
-            ].join('\n'),
-            actionRows: [new ActionRowBuilder().addComponents(makeButton({ customId: 'panel_nav:test', label: 'Voltar', style: ButtonStyle.Secondary }))],
+            title: `${getEmoji('check')} Aprovação Simulada`,
+            subtitle: `Entrega executada com sucesso para o pedido \`#${delivered.order_id}\`.`,
+            sections: [
+              [
+                '**Resultado da Entrega:**',
+                `-# DM: ${delivered.delivery_dm_ok ? 'Enviada' : 'Falhou (DM fechada)'}`,
+                `-# Tópico: ${delivered.delivery_channel_ok ? 'Enviada' : 'Falhou'}`,
+                `-# Cargo: ${delivered.delivery_role_ok ? 'Atribuído' : 'Não configurado / Sem alteração'}`,
+              ].join('\n'),
+            ],
+            footer: getOfficialFooter(),
+            actionRows: backWithRedirectRow('panel_nav:test', cartUrl, 'Ir para o carrinho', 'cart'),
             ephemeral: true,
           })
         )
@@ -840,8 +1027,8 @@ async function handleTestInteraction(interaction) {
           buildStatusPayload({
             type: 'danger',
             title: `${UI_EMOJI.error} Erro na Simulação`,
-            message: translateError(err),
-            actionRows: [new ActionRowBuilder().addComponents(makeButton({ customId: 'panel_nav:test', label: 'Voltar', style: ButtonStyle.Secondary }))],
+            subtitle: translateError(err),
+            actionRows: backRow('panel_nav:test'),
             ephemeral: true,
           })
         )
