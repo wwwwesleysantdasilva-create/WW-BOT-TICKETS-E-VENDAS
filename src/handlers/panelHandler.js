@@ -801,27 +801,36 @@ function buildTicketsView(options = {}) {
   }
 
   if (mode === 'open_ticket') {
-    const showSummary = ticketService.getTicketOpenShowSummary();
-    const openPreviewContainer = ticketService.buildTicketOpenPreviewContainer();
+    const showHowItWorks = ticketService.getTicketOpenShowHowItWorks();
+    const detectPurchase = ticketService.getTicketOpenDetectPurchase();
+    const openPreviewComponents = ticketService.buildTicketOpenPreviewComponents();
+    const previewList = Array.isArray(openPreviewComponents)
+      ? openPreviewComponents
+      : [openPreviewComponents];
 
-    return withOutsideRows(
-      openPreviewContainer,
-      pairRows([
-        makeButton({
-          customId: 'panel_tkt_open_edit_modal',
-          label: 'Textos e Banner',
-          emoji: emojis.idea,
-          style: ButtonStyle.Primary,
-        }),
-        makeButton({
-          customId: 'panel_tkt_open_toggle_summary',
-          label: `Resumo Cliente: ${showSummary ? 'ON' : 'OFF'}`,
-          emoji: emojis.audit,
-          style: showSummary ? ButtonStyle.Success : ButtonStyle.Secondary,
-        }),
-        makeBackButton('panel_nav:tickets'),
-      ])
-    );
+    const rows = pairRows([
+      makeButton({
+        customId: 'panel_tkt_open_edit_modal',
+        label: 'Textos e Banner',
+        emoji: emojis.idea,
+        style: ButtonStyle.Primary,
+      }),
+      makeButton({
+        customId: 'panel_tkt_open_toggle_how',
+        label: `Como Funciona: ${showHowItWorks ? 'ON' : 'OFF'}`,
+        emoji: emojis.chats,
+        style: showHowItWorks ? ButtonStyle.Success : ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: 'panel_tkt_open_toggle_purchase',
+        label: `Detectar Compra: ${detectPurchase ? 'ON' : 'OFF'}`,
+        emoji: emojis.stock,
+        style: detectPurchase ? ButtonStyle.Success : ButtonStyle.Secondary,
+      }),
+      makeBackButton('panel_nav:tickets'),
+    ]);
+
+    return withOutsideRows(previewList[0], [...previewList.slice(1), ...rows]);
   }
 
   const sampleContainer = ticketService.buildTicketPanelContainer({ preview: true });
@@ -2145,14 +2154,22 @@ async function handlePanelInteraction(interaction) {
     return true;
   }
 
-  if (interaction.isButton() && customId === 'panel_tkt_open_toggle_summary') {
-    const next = !ticketService.getTicketOpenShowSummary();
-    setSetting('ticket_open_show_summary', next ? 'true' : 'false');
+  if (interaction.isButton() && customId === 'panel_tkt_open_toggle_how') {
+    const next = !ticketService.getTicketOpenShowHowItWorks();
+    setSetting('ticket_open_show_how_it_works', next ? 'true' : 'false');
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'open_ticket' })));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_open_toggle_purchase') {
+    const next = !ticketService.getTicketOpenDetectPurchase();
+    setSetting('ticket_open_detect_purchase', next ? 'true' : 'false');
     await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'open_ticket' })));
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_open_edit_modal') {
+    const defaultShield = emojis.shield || '<:escudo:1473536744954662965>';
     const modal = new ModalBuilder()
       .setCustomId('panel_modal_tkt_edit_open')
       .setTitle('Editar Embed do Ticket Aberto');
@@ -2162,16 +2179,16 @@ async function handlePanelInteraction(interaction) {
         new TextInputBuilder()
           .setCustomId('title')
           .setLabel('Título (use {ticket_id}, {category}, {store})')
-          .setValue(getSetting('ticket_open_title', 'Atendimento #{ticket_id}'))
+          .setValue(getSetting('ticket_open_title', 'Central de Atendimento'))
           .setStyle(TextInputStyle.Short)
           .setRequired(true)
       ),
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
           .setCustomId('description')
-          .setLabel('Mensagem inicial / instruções (opcional)')
-          .setPlaceholder('Ex: Olá {user}, envie os detalhes e aguarde um atendente.')
-          .setValue(getSetting('ticket_open_description', ''))
+          .setLabel('Subtítulo / mensagem inicial')
+          .setPlaceholder('Ex: Seu atendimento foi iniciado com sucesso.')
+          .setValue(getSetting('ticket_open_description', 'Seu atendimento foi iniciado com sucesso.'))
           .setStyle(TextInputStyle.Paragraph)
           .setRequired(false)
       ),
@@ -2186,8 +2203,8 @@ async function handlePanelInteraction(interaction) {
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
           .setCustomId('footer')
-          .setLabel('Rodapé (use {date} ou {store})')
-          .setValue(getSetting('ticket_open_footer', 'Aberto em {date}'))
+          .setLabel('Rodapé (use {store}, {date})')
+          .setValue(getSetting('ticket_open_footer', `${defaultShield} Atendimento oficial {store}. Não compartilhe senhas ou códigos.`))
           .setStyle(TextInputStyle.Short)
           .setRequired(false)
       )
