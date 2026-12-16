@@ -128,8 +128,15 @@ function stripFlags(payload) {
 function getSampleProduct() {
   const active = salesService.listProducts(true);
   if (active.length > 0) {
-    const full = salesService.getProductWithVariations(active[0].id);
+    const withBanner = active.find((p) => p.banner_url && /^https?:\/\//i.test(String(p.banner_url).trim()));
+    const target = withBanner || active[0];
+    const full = salesService.getProductWithVariations(target.id);
     if (full && full.variations.length > 0) return full;
+
+    if (withBanner && active[0].id !== withBanner.id) {
+      const fallback = salesService.getProductWithVariations(active[0].id);
+      if (fallback && fallback.variations.length > 0) return fallback;
+    }
   }
 
   return {
@@ -180,6 +187,7 @@ function buildMockOrder(user) {
     product_id: prod.id,
     variation_id: v?.id || 0,
     product_name: prod.name,
+    product_banner_url: prod.banner_url || null,
     variation_name: v?.name || 'Padrão',
     quantity: 1,
     coupon_code: null,
@@ -223,6 +231,7 @@ async function buildPreviewPayloadByKey(key, interaction) {
   const mockTicket = buildMockTicket(user);
   const proofHash = sha256({ order_id: mockOrder.order_id, discord_id: user.id, test: true });
   const nowIso = new Date().toISOString();
+  const serverName = interaction.guild?.name || getSetting('store_name', 'WW SENSI');
 
   // ---- VENDAS E CARRINHO ----
   if (key === 'vitrine') {
@@ -294,53 +303,29 @@ async function buildPreviewPayloadByKey(key, interaction) {
   }
 
   if (key === 'delivery_cart') {
-    const closeRow = new ActionRowBuilder().addComponents(
-      makeButton({
-        customId: `cart_close_delivered:${mockOrder.order_id}`,
-        label: 'Já salvei meu produto / Fechar',
-        emoji: emojis.check,
-        style: ButtonStyle.Secondary,
+    return buildV2Payload(
+      salesService.buildDeliveryCartComponents({
+        order: mockOrder,
+        deliveryText: 'https://t.me/exemplo_acesso_produto',
+        deliveredAt: nowIso,
+        serverName,
+        bannerUrl: prod.banner_url || null,
+        dmOk: true,
       })
     );
-
-    const cartDeliveryContainer = createContainer({
-      color: theme.colors.success,
-      title: `${UI_EMOJI.delivered} Entrega Automática Concluída`,
-      sections: [
-        [
-          `${emojis.arrow} **Comprador:** <@${user.id}>`,
-          `${emojis.order} **Pedido:** ${mockOrder.order_id}`,
-          `${emojis.notify} **Status DM:** Também enviado na sua DM`,
-          `\n${emojis.deliveryStatusGrid}`,
-        ].join('\n'),
-        `${UI_EMOJI.pkg} **Conteúdo Entregue:**\n${FENCE}\nhttps://t.me/exemplo_acesso_produto\nCHAVE-EXEMPLO-24K-XXXX\n${FENCE}`,
-        `${emojis.audit} **Protocolo SHA-256:** ${proofHash}`,
-      ],
-      footer: `Este tópico será encerrado automaticamente em ${getSettingNumber('cart_close_after_delivery_minutes', 10)} minuto(s).`,
-    });
-
-    return buildV2Payload(withOutsideRows(cartDeliveryContainer, [closeRow]));
   }
 
   if (key === 'delivery_dm') {
-    const productsSummary = `1x ${mockOrder.product_name} (${mockOrder.variation_name})`;
-    const deliveryContainer = createContainer({
-      color: theme.colors.success,
-      title: `${UI_EMOJI.delivered} Pagamento Aprovado — Produto Entregue`,
-      sections: [
-        [
-          `${emojis.order} **Pedido:** ${mockOrder.order_id}`,
-          `${emojis.products} **Produtos:** ${productsSummary}`,
-          `${emojis.price} **Valor:** \`${theme.formatCurrency(mockOrder.amount_net_cents)}\``,
-          `\n${emojis.deliveryStatusGrid}`,
-        ].join('\n'),
-        `${UI_EMOJI.pkg} **Conteúdo Entregue:**\n${FENCE}\nhttps://t.me/exemplo_acesso_produto\nCHAVE-EXEMPLO-24K-XXXX\n${FENCE}`,
-        `${emojis.audit} **Recibo Criptográfico (SHA-256):** ${proofHash}`,
-      ],
-      footer: `Guarde seu produto com segurança | ${theme.formatDateBR(nowIso)}`,
-    });
-
-    return buildV2Payload(deliveryContainer);
+    return buildV2Payload(
+      salesService.buildDeliveryApprovedContainer({
+        order: mockOrder,
+        deliveryText: 'https://t.me/exemplo_acesso_produto',
+        deliveredAt: nowIso,
+        serverName,
+        bannerUrl: prod.banner_url || null,
+        isCartThread: false,
+      })
+    );
   }
 
   if (key === 'delivery_pending_stock') {
