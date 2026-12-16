@@ -42,6 +42,9 @@ const testHandler = require('./testHandler');
 const { runBackupNow } = require('../jobs/autoBackup');
 
 const UI_EMOJI = {
+  get ok() {
+    return emojis.publish || emojis.check || '<:v_:1543470056304807938>';
+  },
   get loading() {
     return emojis.loading || '<a:loading:1562856824267472906>';
   },
@@ -433,7 +436,7 @@ function buildBankView() {
     new ActionRowBuilder().addComponents(activeSelect),
     new ActionRowBuilder().addComponents(fallbackSelect),
     ...pairRows([
-      makeButton({ customId: 'panel_gw_test', label: 'Testar Conexão', emoji: emojis.check, style: ButtonStyle.Success }),
+      makeButton({ customId: 'panel_gw_test', label: 'Testar Conexão', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
       makeButton({ customId: 'panel_gw_webhooks', label: 'Webhooks', emoji: emojis.link, style: ButtonStyle.Primary }),
       makeBackButton('panel_nav:home'),
     ]),
@@ -547,7 +550,7 @@ function buildProductDetailView(productId) {
   outsideRows.push(
     ...pairRows([
       makeButton({ customId: `panel_var_create:${product.id}`, label: 'Nova Variação', emoji: emojis.order, style: ButtonStyle.Success }),
-      makeButton({ customId: `panel_prod_publish:${product.id}`, label: 'Publicar Vitrine', emoji: emojis.globe, style: ButtonStyle.Primary }),
+      makeButton({ customId: `panel_prod_publish:${product.id}`, label: 'Publicar Vitrine', emoji: UI_EMOJI.ok, style: ButtonStyle.Primary }),
       makeButton({
         customId: `panel_prod_sync:${product.id}`,
         label: 'Sincronizar',
@@ -589,14 +592,14 @@ function buildProductPublishSelectView(productId, currentChannelId) {
 
   const container = createContainer({
     color: null,
-    title: `${emojis.globe} Publicar — ${product.name}`,
+    title: `${UI_EMOJI.ok} Publicar — ${product.name}`,
     sections: [desc],
   });
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(channelSelect),
     ...pairRows([
-      makeButton({ customId: `panel_prod_publish_here:${product.id}`, label: 'Publicar Aqui', emoji: emojis.globe, style: ButtonStyle.Success }),
+      makeButton({ customId: `panel_prod_publish_here:${product.id}`, label: 'Publicar Aqui', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
       makeBackButton(`panel_prod_back:${product.id}`),
     ]),
   ]);
@@ -811,7 +814,7 @@ function buildTicketHoursView() {
       makeButton({
         customId: 'panel_tkt_hours_toggle_block',
         label: `Fora Horário: ${cfg.blockOutside ? 'Bloquear' : 'Permitir'}`,
-        emoji: cfg.blockOutside ? emojis.error : emojis.check,
+        emoji: cfg.blockOutside ? emojis.error : UI_EMOJI.ok,
         style: cfg.blockOutside ? ButtonStyle.Danger : ButtonStyle.Secondary,
       }),
       makeButton({
@@ -823,7 +826,7 @@ function buildTicketHoursView() {
       makeButton({
         customId: 'panel_tkt_hours_post_now',
         label: 'Postar Aviso Agora',
-        emoji: emojis.notify,
+        emoji: UI_EMOJI.ok,
         style: ButtonStyle.Primary,
         disabled: !cfg.announceChannelId,
       }),
@@ -974,7 +977,7 @@ function buildTicketsView(options = {}) {
 
   outsideRows.push(
     ...pairRows([
-      makeButton({ customId: 'panel_tkt_publish', label: 'Publicar', emoji: emojis.tickets, style: ButtonStyle.Success }),
+      makeButton({ customId: 'panel_tkt_publish', label: 'Publicar', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
       makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', emoji: emojis.idea, style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_tkt_edit_open', label: 'Editar Ticket Aberto', emoji: UI_EMOJI.config, style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_tkt_manage_cats', label: 'Editar Categoria', emoji: emojis.products, style: ButtonStyle.Primary }),
@@ -1003,14 +1006,14 @@ function buildTicketPublishSelectView(currentChannelId) {
 
   const container = createContainer({
     color: null,
-    title: `${emojis.tickets} Publicar Painel de Tickets`,
+    title: `${UI_EMOJI.ok} Publicar Painel de Tickets`,
     sections: [desc],
   });
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(channelSelect),
     ...pairRows([
-      makeButton({ customId: 'panel_tkt_publish_here', label: 'Publicar Aqui', emoji: emojis.tickets, style: ButtonStyle.Success }),
+      makeButton({ customId: 'panel_tkt_publish_here', label: 'Publicar Aqui', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
       makeBackButton('panel_nav:tickets'),
     ]),
   ]);
@@ -1067,14 +1070,14 @@ function buildConfigView() {
       makeButton({
         customId: 'panel_rule_toggle_email',
         label: `E-mail: ${requireEmail ? 'ON' : 'OFF'}`,
-        emoji: requireEmail ? emojis.check : emojis.error,
+        emoji: requireEmail ? UI_EMOJI.ok : emojis.error,
         style: requireEmail ? ButtonStyle.Success : ButtonStyle.Secondary,
       }),
       makeButton({ customId: 'panel_rule_edit', label: 'Editar Tempos', emoji: UI_EMOJI.clock, style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_ch_cats', label: 'Logs (1/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
       makeButton({ customId: 'panel_ch_logs2', label: 'Logs (2/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
       makeButton({ customId: 'panel_ch_roles', label: 'Cargos', emoji: emojis.roles, style: ButtonStyle.Secondary }),
-      makeButton({ customId: 'panel_ch_auto_create', label: 'Criar Canais Auto', emoji: emojis.check, style: ButtonStyle.Success }),
+      makeButton({ customId: 'panel_ch_auto_create', label: 'Criar Canais Auto', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
       makeBackButton('panel_nav:home'),
     ])
   );
@@ -1377,7 +1380,7 @@ async function handlePanelInteraction(interaction) {
       interaction,
       buildStatusPayload({
         type: res.ok ? 'success' : 'danger',
-        title: `${res.ok ? emojis.check : emojis.error} Teste — ${gatewayManager.getGatewayLabel(active)}`,
+        title: `${res.ok ? UI_EMOJI.ok : emojis.error} Teste — ${gatewayManager.getGatewayLabel(active)}`,
         message: res.message,
         actionRows: backRow('panel_nav:bank'),
         ephemeral: true,
@@ -1461,7 +1464,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Credenciais Salvas`,
+        title: `${UI_EMOJI.ok} Credenciais Salvas`,
         message: `Gateway **${gatewayManager.getGatewayLabel(gw)}** atualizado com sucesso.`,
         actionRows: backRow('panel_nav:bank'),
         ephemeral: true,
@@ -1555,7 +1558,7 @@ async function handlePanelInteraction(interaction) {
         interaction,
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Vitrine Sincronizada`,
+          title: `${UI_EMOJI.ok} Vitrine Sincronizada`,
           message: `Produto #${prodId} atualizado em <#${synced.channelId}>.`,
           actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
           ephemeral: true,
@@ -1630,7 +1633,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Produto Atualizado`,
+        title: `${UI_EMOJI.ok} Produto Atualizado`,
         message: 'Alterações salvas e vitrine sincronizada com sucesso.',
         actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
         ephemeral: true,
@@ -1670,7 +1673,7 @@ async function handlePanelInteraction(interaction) {
       await interaction.followUp(
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Vitrine Publicada`,
+          title: `${UI_EMOJI.ok} Vitrine Publicada`,
           message: `Produto #${prodId} enviado em <#${chId}>.`,
           actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
           ephemeral: true,
@@ -1700,7 +1703,7 @@ async function handlePanelInteraction(interaction) {
       await interaction.followUp(
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Vitrine Publicada`,
+          title: `${UI_EMOJI.ok} Vitrine Publicada`,
           message: `Produto #${prodId} enviado em <#${chId}>.`,
           actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
           ephemeral: true,
@@ -1862,7 +1865,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Variação Atualizada`,
+        title: `${UI_EMOJI.ok} Variação Atualizada`,
         message: `**${updated.name}** atualizado para \`${theme.formatCurrency(updated.price_cents)}\` e sincronizado com a vitrine.`,
         actionRows: backWithRedirectRow(`panel_var_back:${varId}`, url, 'Ir para a vitrine'),
         ephemeral: true,
@@ -1992,7 +1995,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Entrega Fixa Salva`,
+        title: `${UI_EMOJI.ok} Entrega Fixa Salva`,
         message: 'Conteúdo fixo e limite de vagas atualizados.',
         actionRows: backWithRedirectRow(`panel_var_back:${varId}`, url, 'Ir para a vitrine'),
         ephemeral: true,
@@ -2192,7 +2195,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Embed de Tickets Salva`,
+        title: `${UI_EMOJI.ok} Embed de Tickets Salva`,
         message: syncedRes
           ? 'Configuração salva e painel publicado sincronizado.'
           : 'Configuração salva. Clique em Publicar ou Sincronizar para atualizar no canal.',
@@ -2310,7 +2313,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Ticket Aberto Atualizado`,
+        title: `${UI_EMOJI.ok} Ticket Aberto Atualizado`,
         message: 'Os novos tickets usarão este visual automaticamente.',
         actionRows: backRow('panel_tkt_edit_open'),
         ephemeral: true,
@@ -2367,7 +2370,7 @@ async function handlePanelInteraction(interaction) {
         interaction,
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Aviso Postado`,
+          title: `${UI_EMOJI.ok} Aviso Postado`,
           message: `Aviso **${label}** enviado em <#${res.channelId}> (o aviso anterior foi removido).`,
           actionRows: backWithRedirectRow('panel_tkt_hours_menu', url, 'Ir para o aviso'),
           ephemeral: true,
@@ -2455,7 +2458,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Horários Atualizados`,
+        title: `${UI_EMOJI.ok} Horários Atualizados`,
         message: `Expediente definido para **${startNorm} ~ ${endNorm}** (Finais de semana: **${weekendText}**).`,
         actionRows: backRow('panel_tkt_hours_menu'),
         ephemeral: true,
@@ -2479,7 +2482,7 @@ async function handlePanelInteraction(interaction) {
         interaction,
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Painel Sincronizado`,
+          title: `${UI_EMOJI.ok} Painel Sincronizado`,
           message: `Embed de tickets atualizada em <#${synced.channelId}>.`,
           actionRows: backWithRedirectRow('panel_nav:tickets', url, 'Ir para o painel'),
           ephemeral: true,
@@ -2513,7 +2516,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.tickets} Painel Publicado`,
+        title: `${UI_EMOJI.ok} Painel Publicado`,
         message: `Painel de tickets enviado em <#${chId}>.`,
         actionRows: backWithRedirectRow('panel_nav:tickets', url, 'Ir para o painel'),
         ephemeral: true,
@@ -2530,7 +2533,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.tickets} Painel Publicado`,
+        title: `${UI_EMOJI.ok} Painel Publicado`,
         message: `Painel de tickets enviado em <#${chId}>.`,
         actionRows: backWithRedirectRow('panel_nav:tickets', url, 'Ir para o painel'),
         ephemeral: true,
@@ -2574,7 +2577,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Categoria Salva`,
+        title: `${UI_EMOJI.ok} Categoria Salva`,
         message: `Categoria **${created.label}** adicionada.`,
         actionRows: backWithRedirectRow('panel_tkt_manage_cats', url, 'Ir para o painel'),
         ephemeral: true,
@@ -2647,7 +2650,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Categoria Atualizada`,
+        title: `${UI_EMOJI.ok} Categoria Atualizada`,
         message: `Categoria **${updated.label}** salva e sincronizada.`,
         actionRows: backWithRedirectRow('panel_tkt_manage_cats', url, 'Ir para o painel'),
         ephemeral: true,
@@ -2702,7 +2705,7 @@ async function handlePanelInteraction(interaction) {
         interaction,
         buildStatusPayload({
           type: 'success',
-          title: `${emojis.check} Canais Criados`,
+          title: `${UI_EMOJI.ok} Canais Criados`,
           message: summary.join('\n'),
           actionRows: backRow('panel_nav:config'),
           ephemeral: true,
@@ -2774,7 +2777,7 @@ async function handlePanelInteraction(interaction) {
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
-        title: `${emojis.check} Configurações Salvas`,
+        title: `${UI_EMOJI.ok} Configurações Salvas`,
         message: 'Nome da loja e tempos atualizados com sucesso.',
         actionRows: backRow('panel_nav:config'),
         ephemeral: true,
