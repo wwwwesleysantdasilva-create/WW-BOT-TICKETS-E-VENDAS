@@ -37,6 +37,37 @@ const DELIVERY_EMOJI = {
     '<:emoji_93:1582567402594504784><:emoji_94:1582567732925440061><:emoji_95:1582567780190920774><:emoji_96:1582567821450280960><:emoji_97:1582567861321474160><:emoji_98:1582567900722765965><:emoji_99:1582567946969161888><:emoji_100:1582567981995663390>',
 };
 
+function getEmoji(key, fallback = '') {
+  return (typeof emojis.get === 'function' ? emojis.get(key) : emojis[key]) || fallback;
+}
+
+function getOfficialFooter(extra = '') {
+  const shield = getEmoji('shield', '<:escudo:1473536744954662965>');
+  const storeName = getSetting('store_name', 'WW SENSI') || 'WW SENSI';
+  return extra ? `${shield} ${storeName} • ${extra}` : `${shield} Atendimento oficial ${storeName}.`;
+}
+
+function formatDotDateBR(input = new Date()) {
+  const raw =
+    input instanceof Date
+      ? input
+      : new Date(typeof input === 'string' && !input.includes('T') ? `${input.replace(' ', 'T')}Z` : input);
+  const d = Number.isNaN(raw.getTime()) ? new Date() : raw;
+  const parts = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+
+  const map = {};
+  for (const p of parts) map[p.type] = p.value;
+  return `${map.day}/${map.month}/${map.year} · ${map.hour}:${map.minute}.`;
+}
+
 function sanitizeThreadUsername(userOrName) {
   const raw =
     typeof userOrName === 'string'
@@ -1077,7 +1108,7 @@ function buildDeliveryCartComponents({
   return withOutsideRows(container, rows);
 }
 
-// -------------------- APROVAÇÃO IDEMPOTENTE E ENTREGA DUPLA --------------------
+// -------------------- LOGS DE VENDA E ESTOQUE (VISUAL PADRÃO) --------------------
 
 async function sendSalesLog(client, order, deliverySummary) {
   try {
@@ -1088,26 +1119,46 @@ async function sendSalesLog(client, order, deliverySummary) {
 
     const items = getOrderItems(order);
     const itemsDesc = items
-      .map((i) => `${i.quantity}x ${i.product_name}${i.variation_name ? ` (${i.variation_name})` : ''}`)
+      .map((i) => {
+        const pName = String(i.product_name || i.productName || 'Produto').trim();
+        const vName = String(i.variation_name || i.variationName || '').trim();
+        const qty = Math.max(1, Number(i.quantity || 1));
+        const showVar = Boolean(vName && vName.toLowerCase() !== pName.toLowerCase());
+        return showVar ? `**${qty}x ${pName}** (${vName})` : `**${qty}x ${pName}**`;
+      })
       .join(', ');
 
-    const lines = [
-      `${emojis.order} **Pedido:** ${order.order_id}`,
-      `${emojis.arrow} **Cliente:** <@${order.discord_id}> (${order.discord_id})`,
-      `${emojis.products} **Produtos:** ${itemsDesc}`,
-      `${emojis.price} **Valor Pago:** \`${theme.formatCurrency(order.amount_net_cents)}\`${order.coupon_code ? ` (${emojis.coupons} ${order.coupon_code})` : ''}`,
-      `${emojis.pix} **Gateway:** ${gatewayManager.getGatewayLabel(order.gateway)} • **TxID:** ${order.txid || 'N/A'}`,
-      `${emojis.audit} **EndToEndId:** ${order.end_to_end_id || 'N/A'}`,
-      `${emojis.arrow} **Pagador:** ${order.payer_name || 'N/A'} • **Doc:** ${order.payer_document || 'N/A'} • **Banco:** ${order.payer_bank || 'N/A'}`,
-      `${emojis.delivered} **Entrega:** DM: ${deliverySummary.dmOk ? 'Enviada' : 'Falhou (DM fechada)'} • Tópico: ${deliverySummary.channelOk ? 'Enviada' : 'Falhou'} • Cargo: ${deliverySummary.roleStatus}`,
-      `${emojis.audit} **Hash Prova (SHA-256):** ${order.delivery_proof_hash || 'N/A'}`,
-    ];
+    const guildIconUrl = channel.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+    const rawBanner = String(order.product_banner_url || '').trim();
+    const productThumb = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : guildIconUrl;
+    const proofShort = order.delivery_proof_hash
+      ? `${String(order.delivery_proof_hash).slice(0, 24)}...`
+      : 'N/A';
+
+    const saleDetails = [
+      '**Detalhes da Venda:**',
+      `-# Pedido: \`#${order.order_id}\``,
+      `-# Cliente: <@${order.discord_id}> (\`${order.discord_id}\`)`,
+      `-# Produto: ${itemsDesc}`,
+      `-# Valor pago: \`${theme.formatCurrency(order.amount_net_cents)}\`${order.coupon_code ? ` • Cupom: \`${order.coupon_code}\`` : ''}`,
+    ].join('\n');
+
+    const paymentDetails = [
+      '**Pagamento e Entrega:**',
+      `-# Gateway: ${gatewayManager.getGatewayLabel(order.gateway)} • TxID: \`${order.txid || 'N/A'}\``,
+      `-# EndToEnd: \`${order.end_to_end_id || 'N/A'}\``,
+      `-# Pagador: ${order.payer_name || 'N/A'} • Doc: \`${order.payer_document || 'N/A'}\` • Banco: ${order.payer_bank || 'N/A'}`,
+      `-# Entrega: DM ${deliverySummary.dmOk ? 'Enviada' : 'Falhou'} • Tópico ${deliverySummary.channelOk ? 'Enviada' : 'Falhou'} • Cargo: ${deliverySummary.roleStatus}`,
+      `-# Hash SHA-256: \`${proofShort}\``,
+    ].join('\n');
 
     const container = createContainer({
       color: theme.colors.success,
-      title: `${emojis.delivered} Venda Aprovada e Entregue`,
-      sections: [lines.join('\n')],
-      footer: `Confirmado em ${theme.formatDateBR(order.paid_at)}`,
+      title: `${getEmoji('delivered', '<:pedidoentregue:1582187978262843422>')} Venda Aprovada e Entregue`,
+      subtitle: 'Pagamento confirmado automaticamente e produto entregue ao comprador.',
+      sections: [saleDetails, paymentDetails],
+      thumbnailUrl: productThumb,
+      footer: getOfficialFooter(`Confirmado em ${formatDotDateBR(order.paid_at || new Date())}`),
     });
 
     await channel.send(buildV2Payload(container));
@@ -1130,16 +1181,35 @@ async function sendStockAlertIfNeeded(client, variationId) {
     if (!channel || !channel.isTextBased()) return;
 
     const db = getDb();
-    const product = db.prepare('SELECT name FROM products WHERE id = ?').get(variation.product_id);
+    const product = db.prepare('SELECT name, banner_url FROM products WHERE id = ?').get(variation.product_id);
+    const productName = product?.name || `Produto #${variation.product_id}`;
+    const showVar =
+      variation.name &&
+      String(variation.name).trim().toLowerCase() !== String(productName).trim().toLowerCase();
+
+    const guildIconUrl = channel.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+    const rawBanner = String(product?.banner_url || '').trim();
+    const productThumb = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : guildIconUrl;
     const isZero = variation.stock.available === 0;
 
     const container = createContainer({
       color: isZero ? theme.colors.danger : theme.colors.warning,
-      title: isZero ? `${emojis.error} Estoque Esgotado` : `${emojis.warn} Alerta de Estoque Baixo`,
+      title: isZero
+        ? `${getEmoji('error', '<:negative:1539069715413078106>')} Estoque Esgotado`
+        : `${getEmoji('warn', '<:warn:1539069654922952774>')} Alerta de Estoque Baixo`,
+      subtitle: isZero
+        ? 'Um item da loja zerou completamente o estoque.'
+        : 'Um item da loja atingiu o limite mínimo configurado.',
       sections: [
-        `${emojis.products} **Produto:** ${product?.name || variation.product_id}\n${emojis.arrow} **Variação:** ${variation.name}\n${emojis.stock} **Restante:** ${variation.stock.available} (Limite de alerta: ${variation.low_stock_alert})`,
+        [
+          '**Detalhes do Estoque:**',
+          `-# Produto: **${productName}**`,
+          ...(showVar ? [`-# Variação: **${variation.name}**`] : []),
+          `-# Restante: \`${variation.stock.available} unidade(s)\` • Limite de alerta: \`${variation.low_stock_alert}\``,
+        ].join('\n'),
       ],
-      footer: `Reponha pelo comando /painel | ${theme.formatDateBR(new Date())}`,
+      thumbnailUrl: productThumb,
+      footer: getOfficialFooter(`Reponha pelo /painel • ${formatDotDateBR(new Date())}`),
     });
 
     await channel.send(buildV2Payload(container));
@@ -1147,6 +1217,8 @@ async function sendStockAlertIfNeeded(client, variationId) {
     console.error('[STOCK] Erro ao enviar alerta de estoque:', err.message);
   }
 }
+
+// -------------------- APROVAÇÃO IDEMPOTENTE E ENTREGA DUPLA --------------------
 
 async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', onCartDeliveredCallback = null) {
   ensureExtraSchemaColumns();
