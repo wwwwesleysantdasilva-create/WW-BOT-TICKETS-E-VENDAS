@@ -47,6 +47,7 @@ const UI_EMOJI = {
   back: '<:voltar:1582733673378218055>',
   cancel: '<:negative:1539069715413078106>',
   sync: '<a:loading:1562856824267472906>',
+  clock: emojis.n_relogio || emojis.relogio || emojis.waiting || '🕒',
 };
 
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
@@ -138,6 +139,16 @@ async function replyLoading(interaction, text = 'Carregando...') {
 
 async function finishLoading(interaction, payload) {
   await interaction.editReply(stripFlags(payload));
+}
+
+function normalizeClockInput(raw, fallback) {
+  const clean = String(raw || '').trim();
+  const match = clean.match(/^(\d{1,2})[:h]?(\d{2})$/i);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` || fallback;
 }
 
 const CHANNEL_SETTING_LABELS = {
@@ -701,6 +712,66 @@ function buildCouponCreateView(selectedProductId = null) {
   ]);
 }
 
+function buildTicketHoursView() {
+  const cfg = ticketService.getTicketHoursConfig();
+  const hoursPreview = ticketService.buildTicketHoursBlock();
+
+  const statusLines = [
+    `**Exibir na Embed:** ${cfg.enabled ? 'Ativado' : 'Desativado'}`,
+    `**Expediente (Seg a Sex):** \`${cfg.start}\` às \`${cfg.end}\` *(Horário de Brasília)*`,
+    `**Finais de Semana:** \`${cfg.weekend}\``,
+    `**Fora do Horário:** ${cfg.blockOutside ? 'Bloquear abertura de tickets' : 'Permitir abertura normalmente'}`,
+    `**Avisos Automáticos:** ${cfg.announceEnabled ? 'Ativado' : 'Desativado'}`,
+    `**Canal de Avisos:** ${cfg.announceChannelId ? `<#${cfg.announceChannelId}>` : 'Não definido'}`,
+  ].join('\n');
+
+  const channelSelect = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_tkt_hours_channel')
+    .setPlaceholder('Selecionar canal de anúncios (Online / Indisponível)')
+    .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+
+  const container = createContainer({
+    color: null,
+    title: `${UI_EMOJI.clock} Horários e Expediente`,
+    sections: [statusLines, `**Prévia na Embed**\n${hoursPreview}`],
+    footer: 'Quando o expediente vira, o bot apaga o aviso anterior e posta um novo.',
+  });
+
+  return withOutsideRows(container, [
+    new ActionRowBuilder().addComponents(channelSelect),
+    ...pairRows([
+      makeButton({
+        customId: 'panel_tkt_hours_toggle_embed',
+        label: `Na Embed: ${cfg.enabled ? 'ON' : 'OFF'}`,
+        style: cfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: 'panel_tkt_hours_edit_modal',
+        label: 'Editar Horários',
+        emoji: UI_EMOJI.clock,
+        style: ButtonStyle.Primary,
+      }),
+      makeButton({
+        customId: 'panel_tkt_hours_toggle_block',
+        label: `Fora Horário: ${cfg.blockOutside ? 'Bloquear' : 'Permitir'}`,
+        style: cfg.blockOutside ? ButtonStyle.Danger : ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: 'panel_tkt_hours_toggle_announce',
+        label: `Avisos Auto: ${cfg.announceEnabled ? 'ON' : 'OFF'}`,
+        style: cfg.announceEnabled ? ButtonStyle.Success : ButtonStyle.Secondary,
+      }),
+      makeButton({
+        customId: 'panel_tkt_hours_post_now',
+        label: 'Postar Aviso Agora',
+        style: ButtonStyle.Primary,
+        disabled: !cfg.announceChannelId,
+      }),
+      makeBackButton('panel_nav:tickets'),
+    ]),
+  ]);
+}
+
 function buildTicketsView(options = {}) {
   const mode = typeof options === 'string' ? options : options?.mode || null;
   const categories = ticketService.getTicketCategories();
@@ -708,6 +779,33 @@ function buildTicketsView(options = {}) {
   const panelMsg = getSetting('ticket_panel_message_id', '');
   const bannerPos = ticketService.getTicketPanelBannerPosition();
   const showCategories = ticketService.getTicketPanelShowCategories();
+  const hoursCfg = ticketService.getTicketHoursConfig();
+
+  if (mode === 'hours') {
+    return buildTicketHoursView();
+  }
+
+  if (mode === 'open_ticket') {
+    const showSummary = ticketService.getTicketOpenShowSummary();
+    const openPreviewContainer = ticketService.buildTicketOpenPreviewContainer();
+
+    return withOutsideRows(
+      openPreviewContainer,
+      pairRows([
+        makeButton({
+          customId: 'panel_tkt_open_edit_modal',
+          label: 'Textos e Banner',
+          style: ButtonStyle.Primary,
+        }),
+        makeButton({
+          customId: 'panel_tkt_open_toggle_summary',
+          label: `Resumo Cliente: ${showSummary ? 'ON' : 'OFF'}`,
+          style: showSummary ? ButtonStyle.Success : ButtonStyle.Secondary,
+        }),
+        makeBackButton('panel_nav:tickets'),
+      ])
+    );
+  }
 
   const sampleContainer = ticketService.buildTicketPanelContainer({ preview: true });
   const outsideRows = [];
@@ -735,6 +833,11 @@ function buildTicketsView(options = {}) {
           customId: 'panel_tkt_toggle_cats',
           label: `Categorias: ${showCategories ? 'ON' : 'OFF'}`,
           style: showCategories ? ButtonStyle.Success : ButtonStyle.Secondary,
+        }),
+        makeButton({
+          customId: 'panel_tkt_toggle_hours',
+          label: `Horário: ${hoursCfg.enabled ? 'ON' : 'OFF'}`,
+          style: hoursCfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
         }),
         makeBackButton('panel_nav:tickets'),
       ])
@@ -789,7 +892,9 @@ function buildTicketsView(options = {}) {
     ...pairRows([
       makeButton({ customId: 'panel_tkt_publish', label: 'Publicar', emoji: emojis.tickets, style: ButtonStyle.Success }),
       makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_edit_open', label: 'Editar Ticket Aberto', style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_tkt_manage_cats', label: 'Editar Categoria', style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_hours_menu', label: 'Horários', emoji: UI_EMOJI.clock, style: ButtonStyle.Secondary }),
       makeButton({
         customId: 'panel_tkt_sync',
         label: 'Sincronizar',
@@ -1099,6 +1204,8 @@ async function handlePanelInteraction(interaction) {
   if (!customId.startsWith('panel_')) return false;
 
   if (!(await ensureAdmin(interaction))) return true;
+
+  ticketService.startTicketScheduleWatcher(interaction.client);
 
   // Central de Testes
   if (customId.startsWith('panel_test_')) {
@@ -1903,7 +2010,7 @@ async function handlePanelInteraction(interaction) {
     return true;
   }
 
-  // ---- TICKETS ----
+  // ---- TICKETS (EMBED PÚBLICA, TICKET ABERTO, CATEGORIAS E HORÁRIOS) ----
   if (interaction.isButton() && customId === 'panel_tkt_edit_embed') {
     await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'embed_options' })));
     return true;
@@ -1983,6 +2090,14 @@ async function handlePanelInteraction(interaction) {
     return true;
   }
 
+  if (interaction.isButton() && customId === 'panel_tkt_toggle_hours') {
+    const next = !ticketService.getTicketHoursConfig().enabled;
+    setSetting('ticket_hours_enabled', next ? 'true' : 'false');
+    await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'embed_options' })));
+    return true;
+  }
+
   if (interaction.isStringSelectMenu() && customId === 'panel_tkt_set_banner_pos') {
     const pickedPos = interaction.values[0];
     if (BANNER_POSITIONS.includes(pickedPos)) {
@@ -1993,6 +2108,227 @@ async function handlePanelInteraction(interaction) {
     return true;
   }
 
+  // ---- TICKET ABERTO (PRÉVIA REAL + EDIÇÃO) ----
+  if (interaction.isButton() && customId === 'panel_tkt_edit_open') {
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'open_ticket' })));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_open_toggle_summary') {
+    const next = !ticketService.getTicketOpenShowSummary();
+    setSetting('ticket_open_show_summary', next ? 'true' : 'false');
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'open_ticket' })));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_open_edit_modal') {
+    const modal = new ModalBuilder()
+      .setCustomId('panel_modal_tkt_edit_open')
+      .setTitle('Editar Embed do Ticket Aberto');
+
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('title')
+          .setLabel('Título (use {ticket_id}, {category}, {store})')
+          .setValue(getSetting('ticket_open_title', 'Atendimento #{ticket_id}'))
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('description')
+          .setLabel('Mensagem inicial / instruções (opcional)')
+          .setPlaceholder('Ex: Olá {user}, envie os detalhes e aguarde um atendente.')
+          .setValue(getSetting('ticket_open_description', ''))
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(false)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('banner_url')
+          .setLabel('URL do Banner (opcional)')
+          .setValue(getSetting('ticket_open_banner_url', ''))
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('footer')
+          .setLabel('Rodapé (use {date} ou {store})')
+          .setValue(getSetting('ticket_open_footer', 'Aberto em {date}'))
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+      )
+    );
+
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_modal_tkt_edit_open') {
+    setSetting('ticket_open_title', interaction.fields.getTextInputValue('title').trim());
+    setSetting('ticket_open_description', interaction.fields.getTextInputValue('description').trim());
+    setSetting('ticket_open_banner_url', interaction.fields.getTextInputValue('banner_url').trim());
+    setSetting('ticket_open_footer', interaction.fields.getTextInputValue('footer').trim());
+
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: `${emojis.check} Ticket Aberto Atualizado`,
+        message: 'Os novos tickets usarão este visual automaticamente.',
+        actionRows: backRow('panel_tkt_edit_open'),
+        ephemeral: true,
+      })
+    );
+    return true;
+  }
+
+  // ---- HORÁRIOS E EXPEDIENTE ----
+  if (interaction.isButton() && customId === 'panel_tkt_hours_menu') {
+    await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'hours' })));
+    return true;
+  }
+
+  if (interaction.isChannelSelectMenu() && customId === 'panel_tkt_hours_channel') {
+    const chId = interaction.values[0];
+    setSetting('ticket_hours_announce_channel_id', chId);
+    await interaction.update(buildV2UpdatePayload(buildTicketHoursView()));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_hours_toggle_embed') {
+    const next = !ticketService.getTicketHoursConfig().enabled;
+    setSetting('ticket_hours_enabled', next ? 'true' : 'false');
+    await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
+    await interaction.update(buildV2UpdatePayload(buildTicketHoursView()));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_hours_toggle_block') {
+    const next = !ticketService.getTicketHoursConfig().blockOutside;
+    setSetting('ticket_hours_block_outside', next ? 'true' : 'false');
+    await interaction.update(buildV2UpdatePayload(buildTicketHoursView()));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_hours_toggle_announce') {
+    const next = !ticketService.getTicketHoursConfig().announceEnabled;
+    setSetting('ticket_hours_announce_enabled', next ? 'true' : 'false');
+    if (next) {
+      await ticketService.syncTicketScheduleAnnouncement(interaction.client, { force: false }).catch(() => {});
+    }
+    await interaction.update(buildV2UpdatePayload(buildTicketHoursView()));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_hours_post_now') {
+    await replyLoading(interaction, 'Postando aviso de expediente...');
+    try {
+      const res = await ticketService.syncTicketScheduleAnnouncement(interaction.client, { force: true });
+      const label = res?.state === 'ONLINE' ? 'Atendimento Online' : 'Atendimento Indisponível';
+      await finishLoading(
+        interaction,
+        buildStatusPayload({
+          type: 'success',
+          title: `${emojis.check} Aviso Postado`,
+          message: `Aviso **${label}** enviado em <#${res.channelId}> (o aviso anterior foi removido).`,
+          actionRows: backRow('panel_tkt_hours_menu'),
+          ephemeral: true,
+        })
+      );
+    } catch (err) {
+      await finishLoading(
+        interaction,
+        buildStatusPayload({
+          type: 'warning',
+          title: `${emojis.warn} Falha ao Postar Aviso`,
+          message: translateError(err),
+          actionRows: backRow('panel_tkt_hours_menu'),
+          ephemeral: true,
+        })
+      );
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_tkt_hours_edit_modal') {
+    const cfg = ticketService.getTicketHoursConfig();
+    const modal = new ModalBuilder()
+      .setCustomId('panel_modal_tkt_hours_edit')
+      .setTitle('Configurar Horários de Atendimento');
+
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('start')
+          .setLabel('Início do expediente — Seg a Sex (ex: 10:00)')
+          .setValue(cfg.start)
+          .setPlaceholder('10:00')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('end')
+          .setLabel('Fim do expediente — Seg a Sex (ex: 20:00)')
+          .setValue(cfg.end)
+          .setPlaceholder('20:00')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('weekend')
+          .setLabel('Finais de semana (ex: Horario Indefinido)')
+          .setValue(cfg.weekend)
+          .setPlaceholder('Horario Indefinido ou 12:00 ~ 18:00')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      )
+    );
+
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_modal_tkt_hours_edit') {
+    const startNorm = normalizeClockInput(interaction.fields.getTextInputValue('start'), null);
+    const endNorm = normalizeClockInput(interaction.fields.getTextInputValue('end'), null);
+    const weekendText = interaction.fields.getTextInputValue('weekend').trim() || 'Horario Indefinido';
+
+    if (!startNorm || !endNorm) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${emojis.error} Horário Inválido`,
+          message: 'Informe horários válidos no formato `HH:MM` (exemplo: `10:00` e `20:00`).',
+          actionRows: backRow('panel_tkt_hours_menu'),
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    setSetting('ticket_hours_start', startNorm);
+    setSetting('ticket_hours_end', endNorm);
+    setSetting('ticket_hours_weekend', weekendText);
+
+    await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
+
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: `${emojis.check} Horários Atualizados`,
+        message: `Expediente definido para **${startNorm} ~ ${endNorm}** (Finais de semana: **${weekendText}**).`,
+        actionRows: backRow('panel_tkt_hours_menu'),
+        ephemeral: true,
+      })
+    );
+    return true;
+  }
+
+  // ---- CATEGORIAS DE TICKET ----
   if (interaction.isButton() && customId === 'panel_tkt_manage_cats') {
     await interaction.update(buildV2UpdatePayload(buildTicketsView({ mode: 'cats' })));
     return true;
