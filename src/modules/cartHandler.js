@@ -19,6 +19,7 @@ const {
 } = require('discord.js');
 const QRCode = require('qrcode');
 const { getDb, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
+const { generateId } = require('../utils/crypto');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
 const brandAssets = require('../ui/brandAssets');
@@ -113,11 +114,6 @@ function stripFlags(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   const { flags: _ignored, ...rest } = payload;
   return rest;
-}
-
-function getCustomerSlug(user) {
-  const raw = user?.username || user?.tag || 'cliente';
-  return raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 22) || 'cliente';
 }
 
 function formatInlineCode(raw) {
@@ -905,16 +901,21 @@ async function openCartChannel(interaction, productId, variationId) {
     );
   }
 
-  const safeSlug = getCustomerSlug(user);
+  const preOrderId = generateId('PED');
+  const threadName = salesService.buildCartThreadName(
+    salesService.CART_STATUS_EMOJI.CREATED,
+    user,
+    preOrderId
+  );
   const threadType =
     parentChannel.type === ChannelType.GuildText ? ChannelType.PrivateThread : ChannelType.PublicThread;
 
   const thread = await parentChannel.threads.create({
-    name: `🛒・carrinho-${safeSlug}`,
+    name: threadName,
     autoArchiveDuration: 1440,
     type: threadType,
     invitable: false,
-    reason: `Carrinho de compra de ${user.tag} (${user.id})`,
+    reason: `Carrinho de compra de ${user.tag} (${user.id}) — ${preOrderId}`,
   });
 
   await thread.members.add(user.id).catch(() => {});
@@ -931,6 +932,7 @@ async function openCartChannel(interaction, productId, variationId) {
   }
 
   const order = salesService.createCartOrder({
+    orderId: preOrderId,
     discordId: user.id,
     productId: Number(productId),
     variationId: Number(variationId),
@@ -1051,6 +1053,17 @@ async function executePixGeneration(interaction, orderId, customerEmail = null) 
     const pixPayload = await buildPixPaymentPayload(order);
 
     const channel = interaction.channel;
+    if (channel && typeof channel.setName === 'function') {
+      const paymentThreadName = salesService.buildCartThreadName(
+        salesService.CART_STATUS_EMOJI.PAYMENT,
+        interaction.user,
+        order.order_id
+      );
+      channel
+        .setName(paymentThreadName, `Pagamento gerado para ${order.order_id}`)
+        .catch((err) => console.warn(`[CART] Falha ao renomear tópico ${channel.id}:`, err.message));
+    }
+
     if (order.cart_message_id && channel) {
       const oldMsg = await channel.messages.fetch(order.cart_message_id).catch(() => null);
       if (oldMsg) {
