@@ -30,7 +30,7 @@ const emojis = {
   coupons: '<:cupom:1582193252205858989>',
   tickets: '<:suporte_emoji:1558760623582478437>',
   roles: '<:coroa_StorM:1530945478185980044>',
-  members: '', // Opcional: cole aqui <:gratian_membros:ID> (o bot também busca automático no servidor)
+  members: '',
   config: '<:configuracao:1571125536418299965>',
   back: '<:voltar:1582733673378218055>',
 
@@ -44,3 +44,35 @@ const emojis = {
   products: '<:Produtos:1571124465985781771>',
   notify: '<:Eclipse_notify:1558768524443521024>',
   audit: '<:Auditoria:1571124517693300852>',
+  calendar: '<:calendario:1571124687273070622>',
+  dislike: '<:disslike:1571666601688965140>',
+  like: '<:like:1571666542649802772>',
+  globe: '<:globe:1571125026738937916>',
+  clock: '<:n_relogio:1571124790289244231>',
+  clockAlt: '<:relogio_StorM:1531049138291216414>',
+  question: '<:question:1539069811449925744>',
+  welcome: '<:welcome:1539037082356424775>',
+  arrow: '<:setinha:1549112833642336286>',
+  link: '<:link:1571738667444215858>',
+  likeAlt: '<:like_StorM:1530945533214982214>',
+  dislikeAlt: '<:deslike_StorM:1530945578903670804>',
+  ranking: '<:ranking:1571125807747964988>',
+  balance: '<:saldo:1571666881289658438>',
+  hammer: '<:martelo_StorM:1530945837046435850>',
+  ai: '<:ia:1571125124294250596>',
+  idea: '<:lampada_StorM:1530945689922834545>',
+};
+
+function toComponent(input) {
+  const raw = typeof emojis[input] === 'string' ? emojis[input] : String(input || '');
+  const match = raw.trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (!match) return undefined;
+  return match[1] === 'a'
+    ? { id: match[3], animated: true }
+    : { id: match[3] };
+}
+
+module.exports = {
+  ...emojis,
+  toComponent,
+};
