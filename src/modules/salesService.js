@@ -20,6 +20,12 @@ const dataCross = require('./dataCross');
 
 const FENCE = '`'.repeat(3);
 
+const CART_STATUS_EMOJI = {
+  CREATED: '🛒',
+  PAYMENT: '💱',
+  DELIVERED: '✅',
+};
+
 const DELIVERY_EMOJI = {
   done: '<a:scriptescadaverde:1582575818713075842>',
   pkg: '<:package1:1571125254733041725>',
@@ -30,6 +36,22 @@ const DELIVERY_EMOJI = {
   productBelowGrid:
     '<:emoji_93:1582567402594504784><:emoji_94:1582567732925440061><:emoji_95:1582567780190920774><:emoji_96:1582567821450280960><:emoji_97:1582567861321474160><:emoji_98:1582567900722765965><:emoji_99:1582567946969161888><:emoji_100:1582567981995663390>',
 };
+
+function sanitizeThreadUsername(userOrName) {
+  const raw =
+    typeof userOrName === 'string'
+      ? userOrName
+      : userOrName?.username || userOrName?.tag || 'cliente';
+  return raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 22) || 'cliente';
+}
+
+function buildCartThreadName(statusEmoji, userOrName, orderId) {
+  const emoji = String(statusEmoji || CART_STATUS_EMOJI.CREATED).trim();
+  const slug = sanitizeThreadUsername(userOrName);
+  const cleanOrderId = String(orderId || '').trim();
+  const name = cleanOrderId ? `${emoji}・${slug}-${cleanOrderId}` : `${emoji}・${slug}`;
+  return name.slice(0, 100);
+}
 
 function parseCustomEmoji(raw) {
   const match = String(raw || '').trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
@@ -580,7 +602,7 @@ function getActiveCartForUserProduct(discordId, productId) {
     .get(discordId, productId);
 }
 
-function createCartOrder({ discordId, productId, variationId, quantity = 1, cartChannelId }) {
+function createCartOrder({ orderId = null, discordId, productId, variationId, quantity = 1, cartChannelId }) {
   ensureExtraSchemaColumns();
   const db = getDb();
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
@@ -589,7 +611,7 @@ function createCartOrder({ discordId, productId, variationId, quantity = 1, cart
 
   const qty = variation.stock_type === 'FIXO' ? 1 : Math.max(1, Number(quantity || 1));
   const grossCents = variation.price_cents * qty;
-  const orderId = generateId('PED');
+  const finalOrderId = orderId ? String(orderId).trim() : generateId('PED');
 
   const items = [
     {
@@ -607,16 +629,16 @@ function createCartOrder({ discordId, productId, variationId, quantity = 1, cart
     `INSERT INTO orders
      (order_id, discord_id, product_id, variation_id, quantity, amount_gross_cents, amount_discount_cents, amount_net_cents, status, cart_channel_id, cart_items_json)
      VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'CART', ?, ?)`
-  ).run(orderId, discordId, productId, variationId, qty, grossCents, grossCents, cartChannelId, JSON.stringify(items));
+  ).run(finalOrderId, discordId, productId, variationId, qty, grossCents, grossCents, cartChannelId, JSON.stringify(items));
 
   logEvent({
     eventType: 'CART_OPENED',
     discordId,
-    orderId,
+    orderId: finalOrderId,
     details: { productId, variationId, quantity: qty, cartChannelId },
   });
 
-  return getOrderById(orderId);
+  return getOrderById(finalOrderId);
 }
 
 function persistOrderItemsAndTotals(order, items, couponCodeOverride = undefined) {
@@ -1329,23 +1351,30 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
         isCartThread: false,
       });
 
+  const buyerUser = await client.users.fetch(order.discord_id).catch(() => null);
+
   let dmOk = false;
   let dmMsgId = null;
-  try {
-    const userObj = await client.users.fetch(order.discord_id);
-    const dmMsg = await userObj.send(buildV2Payload(dmDeliveryPayload));
-    dmOk = true;
-    dmMsgId = dmMsg.id;
-  } catch (err) {
-    console.warn(`[DELIVERY] DM falhou para ${order.discord_id}:`, err.message);
+  if (buyerUser) {
+    try {
+      const dmMsg = await buyerUser.send(buildV2Payload(dmDeliveryPayload));
+      dmOk = true;
+      dmMsgId = dmMsg.id;
+    } catch (err) {
+      console.warn(`[DELIVERY] DM falhou para ${order.discord_id}:`, err.message);
+    }
+  } else {
+    console.warn(`[DELIVERY] Não foi possível buscar usuário ${order.discord_id} para envio na DM.`);
   }
 
   let channelOk = false;
   let channelMsgId = null;
+  let cartChannelRef = null;
   if (order.cart_channel_id) {
     try {
       const cartChannel = await client.channels.fetch(order.cart_channel_id).catch(() => null);
       if (cartChannel && cartChannel.isTextBased()) {
+        cartChannelRef = cartChannel;
         const cartServerName = cartChannel.guild?.name || serverName;
         const cartGuildIconUrl = cartChannel.guild?.iconURL?.({ extension: 'png', size: 512 }) || guildIconUrl;
         let cartPayloadComponents;
@@ -1442,6 +1471,17 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     order.order_id
   );
 
+  if (cartChannelRef && !txResult.stockInsufficient && typeof cartChannelRef.setName === 'function') {
+    const deliveredThreadName = buildCartThreadName(
+      CART_STATUS_EMOJI.DELIVERED,
+      buyerUser || order.payer_name || order.discord_id,
+      order.order_id
+    );
+    cartChannelRef
+      .setName(deliveredThreadName, `Pedido ${order.order_id} entregue`)
+      .catch((err) => console.warn(`[CART] Falha ao renomear tópico ${order.cart_channel_id}:`, err.message));
+  }
+
   logEvent({
     eventType: 'ORDER_DELIVERED',
     discordId: order.discord_id,
@@ -1471,6 +1511,8 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 }
 
 module.exports = {
+  CART_STATUS_EMOJI,
+  buildCartThreadName,
   createProduct,
   updateProduct,
   deleteProduct,
