@@ -42,12 +42,24 @@ const testHandler = require('./testHandler');
 const { runBackupNow } = require('../jobs/autoBackup');
 
 const UI_EMOJI = {
-  loading: emojis.loading || '<a:loading:1562856824267472906>',
-  config: emojis.config || '<:configuracao:1571125536418299965>',
-  back: emojis.back || '<:voltar:1582733673378218055>',
-  cancel: emojis.error || '<:negative:1539069715413078106>',
-  sync: emojis.loading || '<a:loading:1562856824267472906>',
-  clock: emojis.clock || '<:n_relogio:1571124790289244231>',
+  get loading() {
+    return emojis.loading || '<a:loading:1562856824267472906>';
+  },
+  get config() {
+    return emojis.config || '<:configuracao:1571125536418299965>';
+  },
+  get back() {
+    return emojis.back || '<:voltar:1582733673378218055>';
+  },
+  get cancel() {
+    return emojis.error || '<:negative:1539069715413078106>';
+  },
+  get sync() {
+    return emojis.loading || '<a:loading:1562856824267472906>';
+  },
+  get clock() {
+    return emojis.clock || '<:n_relogio:1571124790289244231>';
+  },
 };
 
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
@@ -68,7 +80,22 @@ function ensureProductCartDescriptionColumn() {
   productCartColChecked = true;
 }
 
+function learnEmojisFromFields(...values) {
+  if (typeof emojis.learnFromText !== 'function') return;
+  for (const val of values) {
+    if (typeof val === 'string' && val.trim()) {
+      emojis.learnFromText(val);
+    }
+  }
+}
+
 function safeEmoji(input) {
+  if (!input) return undefined;
+  if (typeof emojis.toComponent === 'function') {
+    const parsed = emojis.toComponent(input);
+    if (parsed) return parsed;
+  }
+
   const raw = typeof emojis[input] === 'string' ? emojis[input] : String(input || '');
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
@@ -116,6 +143,17 @@ function makeCancelButton(customId, label = 'Cancelar', { style = ButtonStyle.Da
   });
 }
 
+function makeRedirectButton(url, label = 'Ir para o canal') {
+  return new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url);
+}
+
+function buildDiscordLink(guildId, channelId, messageId = null) {
+  if (!guildId || !channelId) return null;
+  return messageId
+    ? `https://discord.com/channels/${guildId}/${channelId}/${messageId}`
+    : `https://discord.com/channels/${guildId}/${channelId}`;
+}
+
 function pairRows(buttons) {
   const list = buttons.filter(Boolean);
   const rows = [];
@@ -127,6 +165,13 @@ function pairRows(buttons) {
 
 function backRow(customId, label = 'Voltar') {
   return [new ActionRowBuilder().addComponents(makeBackButton(customId, label))];
+}
+
+function backWithRedirectRow(backCustomId, url, redirectLabel = 'Ir para o canal', backLabel = 'Voltar') {
+  const buttons = [];
+  if (url) buttons.push(makeRedirectButton(url, redirectLabel));
+  buttons.push(makeBackButton(backCustomId, backLabel));
+  return [new ActionRowBuilder().addComponents(buttons)];
 }
 
 function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
@@ -1245,6 +1290,9 @@ async function handlePanelInteraction(interaction) {
 
   if (!(await ensureAdmin(interaction))) return true;
 
+  if (typeof emojis.syncFromClient === 'function') {
+    emojis.syncFromClient(interaction.client).catch(() => {});
+  }
   ticketService.startTicketScheduleWatcher(interaction.client);
 
   // Central de Testes
@@ -1453,10 +1501,14 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isModalSubmit() && customId === 'panel_modal_prod_create') {
     ensureProductCartDescriptionColumn();
+    const name = interaction.fields.getTextInputValue('name');
+    const description = interaction.fields.getTextInputValue('description');
     const cartDescription = interaction.fields.getTextInputValue('cart_description').trim() || null;
+    learnEmojisFromFields(name, description, cartDescription);
+
     const prod = salesService.createProduct({
-      name: interaction.fields.getTextInputValue('name'),
-      description: interaction.fields.getTextInputValue('description'),
+      name,
+      description,
       bannerUrl: interaction.fields.getTextInputValue('banner_url') || null,
       previewUrl: interaction.fields.getTextInputValue('preview_url') || null,
     });
@@ -1498,13 +1550,14 @@ async function handlePanelInteraction(interaction) {
     await replyLoading(interaction, 'Sincronizando vitrine...');
     try {
       const synced = await cartHandler.refreshProductPanel(interaction.client, prodId, { strict: true });
+      const url = buildDiscordLink(interaction.guildId, synced?.channelId, synced?.messageId);
       await finishLoading(
         interaction,
         buildStatusPayload({
           type: 'success',
           title: `${emojis.check} Vitrine Sincronizada`,
           message: `Produto #${prodId} atualizado em <#${synced.channelId}>.`,
-          actionRows: backRow(`panel_prod_back:${prodId}`),
+          actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
           ephemeral: true,
         })
       );
@@ -1559,21 +1612,27 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isModalSubmit() && customId.startsWith('panel_modal_prod_edit:')) {
     ensureProductCartDescriptionColumn();
     const prodId = Number(customId.split(':')[1]);
+    const name = interaction.fields.getTextInputValue('name');
+    const description = interaction.fields.getTextInputValue('description');
     const cartDescription = interaction.fields.getTextInputValue('cart_description').trim() || null;
+    learnEmojisFromFields(name, description, cartDescription);
+
     salesService.updateProduct(prodId, {
-      name: interaction.fields.getTextInputValue('name'),
-      description: interaction.fields.getTextInputValue('description'),
+      name,
+      description,
       banner_url: interaction.fields.getTextInputValue('banner_url').trim() || null,
       preview_url: interaction.fields.getTextInputValue('preview_url').trim() || null,
     });
     getDb().prepare('UPDATE products SET cart_description = ? WHERE id = ?').run(cartDescription, prodId);
-    await cartHandler.refreshProductPanel(interaction.client, prodId);
+    const synced = await cartHandler.refreshProductPanel(interaction.client, prodId);
+    const url = synced ? buildDiscordLink(interaction.guildId, synced.channelId, synced.messageId) : null;
+
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Produto Atualizado`,
         message: 'Alterações salvas e vitrine sincronizada com sucesso.',
-        actionRows: backRow(`panel_prod_back:${prodId}`),
+        actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
         ephemeral: true,
       })
     );
@@ -1605,14 +1664,15 @@ async function handlePanelInteraction(interaction) {
     const prodId = Number(customId.split(':')[1]);
     const chId = interaction.values[0];
     try {
-      await cartHandler.publishProductPanel(interaction.client, prodId, chId);
+      const sentMsg = await cartHandler.publishProductPanel(interaction.client, prodId, chId);
+      const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
       await interaction.update(buildV2UpdatePayload(buildProductDetailView(prodId)));
       await interaction.followUp(
         buildStatusPayload({
           type: 'success',
           title: `${emojis.check} Vitrine Publicada`,
           message: `Produto #${prodId} enviado em <#${chId}>.`,
-          actionRows: backRow(`panel_prod_back:${prodId}`),
+          actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
           ephemeral: true,
         })
       );
@@ -1634,14 +1694,15 @@ async function handlePanelInteraction(interaction) {
     const prodId = Number(customId.split(':')[1]);
     const chId = interaction.channelId;
     try {
-      await cartHandler.publishProductPanel(interaction.client, prodId, chId);
+      const sentMsg = await cartHandler.publishProductPanel(interaction.client, prodId, chId);
+      const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
       await interaction.update(buildV2UpdatePayload(buildProductDetailView(prodId)));
       await interaction.followUp(
         buildStatusPayload({
           type: 'success',
           title: `${emojis.check} Vitrine Publicada`,
           message: `Produto #${prodId} enviado em <#${chId}>.`,
-          actionRows: backRow(`panel_prod_back:${prodId}`),
+          actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
           ephemeral: true,
         })
       );
@@ -1685,6 +1746,10 @@ async function handlePanelInteraction(interaction) {
     const rawPrice = interaction.fields.getTextInputValue('price').replace(',', '.');
     const priceCents = Math.round(Number(rawPrice) * 100);
     const stockType = interaction.fields.getTextInputValue('stock_type').trim().toUpperCase();
+    const varName = interaction.fields.getTextInputValue('name');
+    const varDesc = interaction.fields.getTextInputValue('description') || '';
+    learnEmojisFromFields(varName, varDesc);
+
     if (!Number.isFinite(priceCents) || priceCents < 100) {
       await interaction.reply(
         buildStatusPayload({
@@ -1711,11 +1776,11 @@ async function handlePanelInteraction(interaction) {
     }
     const created = salesService.createVariation({
       productId: prodId,
-      name: interaction.fields.getTextInputValue('name'),
+      name: varName,
       priceCents,
       stockType,
       roleId: null,
-      description: interaction.fields.getTextInputValue('description') || '',
+      description: varDesc,
     });
     await cartHandler.refreshProductPanel(interaction.client, prodId);
     await interaction.reply(buildV2Payload(buildVariationDetailView(created.id), { ephemeral: true }));
@@ -1779,22 +1844,27 @@ async function handlePanelInteraction(interaction) {
       return true;
     }
 
+    const varName = interaction.fields.getTextInputValue('name').trim();
+    const varDesc = interaction.fields.getTextInputValue('description').trim() || null;
+    learnEmojisFromFields(varName, varDesc);
+
     const alertRaw = Number(interaction.fields.getTextInputValue('low_stock_alert'));
     const updated = salesService.updateVariation(varId, {
-      name: interaction.fields.getTextInputValue('name').trim(),
+      name: varName,
       price_cents: priceCents,
-      description: interaction.fields.getTextInputValue('description').trim() || null,
+      description: varDesc,
       low_stock_alert: Number.isFinite(alertRaw) && alertRaw >= 0 ? Math.round(alertRaw) : current.low_stock_alert,
     });
 
-    await cartHandler.refreshProductPanel(interaction.client, updated.product_id);
+    const synced = await cartHandler.refreshProductPanel(interaction.client, updated.product_id);
+    const url = synced ? buildDiscordLink(interaction.guildId, synced.channelId, synced.messageId) : null;
 
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Variação Atualizada`,
         message: `**${updated.name}** atualizado para \`${theme.formatCurrency(updated.price_cents)}\` e sincronizado com a vitrine.`,
-        actionRows: backRow(`panel_var_back:${varId}`),
+        actionRows: backWithRedirectRow(`panel_var_back:${varId}`, url, 'Ir para a vitrine'),
         ephemeral: true,
       })
     );
@@ -1842,13 +1912,15 @@ async function handlePanelInteraction(interaction) {
     const varId = Number(customId.split(':')[1]);
     const added = salesService.addUnitStock(varId, interaction.fields.getTextInputValue('lines'));
     const v = salesService.getVariationById(varId);
-    if (v) await cartHandler.refreshProductPanel(interaction.client, v.product_id);
+    const synced = v ? await cartHandler.refreshProductPanel(interaction.client, v.product_id) : null;
+    const url = synced ? buildDiscordLink(interaction.guildId, synced.channelId, synced.messageId) : null;
+
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.stock} Estoque Abastecido`,
         message: `**Adicionados:** ${added}\n**Estoque atual:** ${v?.stock.label || added}`,
-        actionRows: backRow(`panel_var_back:${varId}`),
+        actionRows: backWithRedirectRow(`panel_var_back:${varId}`, url, 'Ir para a vitrine'),
         ephemeral: true,
       })
     );
@@ -1914,13 +1986,15 @@ async function handlePanelInteraction(interaction) {
       fixed_content: interaction.fields.getTextInputValue('fixed_content'),
       max_sales: Number.isFinite(maxSales) && maxSales > 0 ? maxSales : null,
     });
-    await cartHandler.refreshProductPanel(interaction.client, v.product_id);
+    const synced = await cartHandler.refreshProductPanel(interaction.client, v.product_id);
+    const url = synced ? buildDiscordLink(interaction.guildId, synced.channelId, synced.messageId) : null;
+
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Entrega Fixa Salva`,
         message: 'Conteúdo fixo e limite de vagas atualizados.',
-        actionRows: backRow(`panel_var_back:${varId}`),
+        actionRows: backWithRedirectRow(`panel_var_back:${varId}`, url, 'Ir para a vitrine'),
         ephemeral: true,
       })
     );
@@ -2097,25 +2171,32 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isModalSubmit() && customId === 'panel_modal_tkt_edit_embed') {
-    setSetting('ticket_panel_title', interaction.fields.getTextInputValue('title').trim());
-    setSetting('ticket_panel_description', interaction.fields.getTextInputValue('description').trim());
-    setSetting('ticket_panel_banner_url', interaction.fields.getTextInputValue('banner_url').trim());
-    setSetting('ticket_panel_footer', interaction.fields.getTextInputValue('footer').trim());
+    const title = interaction.fields.getTextInputValue('title').trim();
+    const description = interaction.fields.getTextInputValue('description').trim();
+    const bannerUrl = interaction.fields.getTextInputValue('banner_url').trim();
+    const footer = interaction.fields.getTextInputValue('footer').trim();
+    learnEmojisFromFields(title, description, footer);
 
-    let synced = false;
+    setSetting('ticket_panel_title', title);
+    setSetting('ticket_panel_description', description);
+    setSetting('ticket_panel_banner_url', bannerUrl);
+    setSetting('ticket_panel_footer', footer);
+
+    let syncedRes = null;
     if (typeof ticketService.refreshTicketPanel === 'function') {
-      const res = await ticketService.refreshTicketPanel(interaction.client).catch(() => null);
-      synced = Boolean(res);
+      syncedRes = await ticketService.refreshTicketPanel(interaction.client).catch(() => null);
     }
+
+    const url = syncedRes ? buildDiscordLink(interaction.guildId, syncedRes.channelId, syncedRes.messageId) : null;
 
     await interaction.reply(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.check} Embed de Tickets Salva`,
-        message: synced
+        message: syncedRes
           ? 'Configuração salva e painel publicado sincronizado.'
           : 'Configuração salva. Clique em Publicar ou Sincronizar para atualizar no canal.',
-        actionRows: backRow('panel_nav:tickets'),
+        actionRows: backWithRedirectRow('panel_nav:tickets', url, 'Ir para o painel'),
         ephemeral: true,
       })
     );
@@ -2215,10 +2296,16 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isModalSubmit() && customId === 'panel_modal_tkt_edit_open') {
-    setSetting('ticket_open_title', interaction.fields.getTextInputValue('title').trim());
-    setSetting('ticket_open_description', interaction.fields.getTextInputValue('description').trim());
-    setSetting('ticket_open_banner_url', interaction.fields.getTextInputValue('banner_url').trim());
-    setSetting('ticket_open_footer', interaction.fields.getTextInputValue('footer').trim());
+    const title = interaction.fields.getTextInputValue('title').trim();
+    const description = interaction.fields.getTextInputValue('description').trim();
+    const bannerUrl = interaction.fields.getTextInputValue('banner_url').trim();
+    const footer = interaction.fields.getTextInputValue('footer').trim();
+    learnEmojisFromFields(title, description, footer);
+
+    setSetting('ticket_open_title', title);
+    setSetting('ticket_open_description', description);
+    setSetting('ticket_open_banner_url', bannerUrl);
+    setSetting('ticket_open_footer', footer);
 
     await interaction.reply(
       buildStatusPayload({
@@ -2275,13 +2362,14 @@ async function handlePanelInteraction(interaction) {
     try {
       const res = await ticketService.syncTicketScheduleAnnouncement(interaction.client, { force: true });
       const label = res?.state === 'ONLINE' ? 'Atendimento Online' : 'Atendimento Indisponível';
+      const url = buildDiscordLink(interaction.guildId, res?.channelId, res?.messageId);
       await finishLoading(
         interaction,
         buildStatusPayload({
           type: 'success',
           title: `${emojis.check} Aviso Postado`,
           message: `Aviso **${label}** enviado em <#${res.channelId}> (o aviso anterior foi removido).`,
-          actionRows: backRow('panel_tkt_hours_menu'),
+          actionRows: backWithRedirectRow('panel_tkt_hours_menu', url, 'Ir para o aviso'),
           ephemeral: true,
         })
       );
@@ -2386,13 +2474,14 @@ async function handlePanelInteraction(interaction) {
     await replyLoading(interaction, 'Sincronizando painel de tickets...');
     try {
       const synced = await ticketService.refreshTicketPanel(interaction.client, { strict: true });
+      const url = buildDiscordLink(interaction.guildId, synced?.channelId, synced?.messageId);
       await finishLoading(
         interaction,
         buildStatusPayload({
           type: 'success',
           title: `${emojis.check} Painel Sincronizado`,
           message: `Embed de tickets atualizada em <#${synced.channelId}>.`,
-          actionRows: backRow('panel_nav:tickets'),
+          actionRows: backWithRedirectRow('panel_nav:tickets', url, 'Ir para o painel'),
           ephemeral: true,
         })
       );
@@ -2418,14 +2507,15 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isChannelSelectMenu() && customId === 'panel_sel_tkt_publish') {
     const chId = interaction.values[0];
-    await ticketService.publishTicketPanel(interaction.client, chId);
+    const sentMsg = await ticketService.publishTicketPanel(interaction.client, chId);
+    const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
     await interaction.update(buildV2UpdatePayload(buildTicketsView()));
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.tickets} Painel Publicado`,
         message: `Painel de tickets enviado em <#${chId}>.`,
-        actionRows: backRow('panel_nav:tickets'),
+        actionRows: backWithRedirectRow('panel_nav:tickets', url, 'Ir para o painel'),
         ephemeral: true,
       })
     );
@@ -2434,14 +2524,15 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isButton() && customId === 'panel_tkt_publish_here') {
     const chId = interaction.channelId;
-    await ticketService.publishTicketPanel(interaction.client, chId);
+    const sentMsg = await ticketService.publishTicketPanel(interaction.client, chId);
+    const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
     await interaction.update(buildV2UpdatePayload(buildTicketsView()));
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
         title: `${emojis.tickets} Painel Publicado`,
         message: `Painel de tickets enviado em <#${chId}>.`,
-        actionRows: backRow('panel_nav:tickets'),
+        actionRows: backWithRedirectRow('panel_nav:tickets', url, 'Ir para o painel'),
         ephemeral: true,
       })
     );
@@ -2463,10 +2554,11 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isModalSubmit() && customId === 'panel_modal_tkt_add_cat') {
-    const created = ticketService.upsertTicketCategory({
-      label: interaction.fields.getTextInputValue('label'),
-      description: interaction.fields.getTextInputValue('description'),
-    });
+    const label = interaction.fields.getTextInputValue('label');
+    const description = interaction.fields.getTextInputValue('description');
+    learnEmojisFromFields(label, description);
+
+    const created = ticketService.upsertTicketCategory({ label, description });
     await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     await interaction.reply(
       buildStatusPayload({
@@ -2523,11 +2615,11 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isModalSubmit() && customId.startsWith('panel_modal_tkt_edit_cat:')) {
     const key = customId.split(':')[1];
-    const updated = ticketService.upsertTicketCategory({
-      key,
-      label: interaction.fields.getTextInputValue('label'),
-      description: interaction.fields.getTextInputValue('description'),
-    });
+    const label = interaction.fields.getTextInputValue('label');
+    const description = interaction.fields.getTextInputValue('description');
+    learnEmojisFromFields(label, description);
+
+    const updated = ticketService.upsertTicketCategory({ key, label, description });
     await ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     await interaction.reply(
       buildStatusPayload({
