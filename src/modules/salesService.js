@@ -26,6 +26,7 @@ const DELIVERY_EMOJI = {
   verify: emojis.verify || '<:v_:1543470056304807938>',
   feedback: '<:like_StorM:1530945533214982214>',
   support: '<:suporte_emoji:1558760623582478437>',
+  access: '<:Auditoria:1571124517693300852>',
   productBelowGrid:
     '<:emoji_93:1582567402594504784><:emoji_94:1582567732925440061><:emoji_95:1582567780190920774><:emoji_96:1582567821450280960><:emoji_97:1582567861321474160><:emoji_98:1582567900722765965><:emoji_99:1582567946969161888><:emoji_100:1582567981995663390>',
 };
@@ -59,10 +60,13 @@ function extractDeliveryUrl(text) {
 }
 
 function makeAccessProductButton(url) {
-  return new ButtonBuilder()
+  const btn = new ButtonBuilder()
     .setLabel('Acessar produto')
     .setURL(url)
     .setStyle(ButtonStyle.Link);
+  const accessEmoji = parseCustomEmoji(DELIVERY_EMOJI.access);
+  if (accessEmoji) btn.setEmoji(accessEmoji);
+  return btn;
 }
 
 function pairButtonRows(buttons) {
@@ -79,7 +83,7 @@ function buildDeliveryActionRows({ order, deliveryText, includeClose = false }) 
 
   const feedbackBtn = new ButtonBuilder()
     .setCustomId('cart_delivery_feedback')
-    .setLabel('Feedback')
+    .setLabel('Deixar meu Feedback')
     .setStyle(ButtonStyle.Success);
   const feedbackEmoji = parseCustomEmoji(DELIVERY_EMOJI.feedback);
   if (feedbackEmoji) feedbackBtn.setEmoji(feedbackEmoji);
@@ -87,7 +91,7 @@ function buildDeliveryActionRows({ order, deliveryText, includeClose = false }) 
 
   const helpBtn = new ButtonBuilder()
     .setCustomId('cart_delivery_help')
-    .setLabel('Ajuda')
+    .setLabel('Solicitar suporte')
     .setStyle(ButtonStyle.Primary);
   const supportEmoji = parseCustomEmoji(DELIVERY_EMOJI.support);
   if (supportEmoji) helpBtn.setEmoji(supportEmoji);
