@@ -24,7 +24,6 @@ const DELIVERY_EMOJI = {
   done: '<a:scriptescadaverde:1582575818713075842>',
   pkg: '<:package1:1571125254733041725>',
   verify: emojis.verify || '<:v_:1543470056304807938>',
-  link: emojis.link || '',
   feedback: '<:like_StorM:1530945533214982214>',
   support: '<:suporte_emoji:1558760623582478437>',
   productBelowGrid:
@@ -60,13 +59,10 @@ function extractDeliveryUrl(text) {
 }
 
 function makeAccessProductButton(url) {
-  const btn = new ButtonBuilder()
+  return new ButtonBuilder()
     .setLabel('Acessar produto')
     .setURL(url)
     .setStyle(ButtonStyle.Link);
-  const linkEmoji = parseCustomEmoji(DELIVERY_EMOJI.link);
-  if (linkEmoji) btn.setEmoji(linkEmoji);
-  return btn;
 }
 
 function pairButtonRows(buttons) {
@@ -76,6 +72,43 @@ function pairButtonRows(buttons) {
     rows.push(new ActionRowBuilder().addComponents(list.slice(i, i + 2)));
   }
   return rows;
+}
+
+function buildDeliveryActionRows({ order, deliveryText, includeClose = false }) {
+  const buttons = [];
+
+  const feedbackBtn = new ButtonBuilder()
+    .setCustomId('cart_delivery_feedback')
+    .setLabel('Feedback')
+    .setStyle(ButtonStyle.Success);
+  const feedbackEmoji = parseCustomEmoji(DELIVERY_EMOJI.feedback);
+  if (feedbackEmoji) feedbackBtn.setEmoji(feedbackEmoji);
+  buttons.push(feedbackBtn);
+
+  const helpBtn = new ButtonBuilder()
+    .setCustomId('cart_delivery_help')
+    .setLabel('Ajuda')
+    .setStyle(ButtonStyle.Primary);
+  const supportEmoji = parseCustomEmoji(DELIVERY_EMOJI.support);
+  if (supportEmoji) helpBtn.setEmoji(supportEmoji);
+  buttons.push(helpBtn);
+
+  const deliveryUrl = extractDeliveryUrl(deliveryText);
+  if (deliveryUrl) {
+    buttons.push(makeAccessProductButton(deliveryUrl));
+  }
+
+  if (includeClose && order?.order_id) {
+    const closeBtn = new ButtonBuilder()
+      .setCustomId(`cart_close_delivered:${order.order_id}`)
+      .setLabel('Fechar carrinho')
+      .setStyle(ButtonStyle.Secondary);
+    const verifyEmoji = parseCustomEmoji(DELIVERY_EMOJI.verify);
+    if (verifyEmoji) closeBtn.setEmoji(verifyEmoji);
+    buttons.push(closeBtn);
+  }
+
+  return pairButtonRows(buttons);
 }
 
 let schemaChecked = false;
@@ -907,7 +940,7 @@ function createDeliveryApprovedContainer({
       : '';
 
   const productInfoContent = [
-    `**${DELIVERY_EMOJI.pkg} Produto adquirido**`,
+    `**${DELIVERY_EMOJI.pkg} Produto Adquirido**`,
     `-# ${productHeadline}`,
     `-# ${dateStr}`,
     `-# ID do pedido \`${order.order_id}\``,
@@ -951,14 +984,12 @@ function createDeliveryApprovedContainer({
 
 function buildDeliveryApprovedContainer(options) {
   const container = createDeliveryApprovedContainer(options);
-  if (!options?.isCartThread) {
-    const deliveryUrl = extractDeliveryUrl(options?.deliveryText);
-    if (deliveryUrl) {
-      const linkRow = new ActionRowBuilder().addComponents(makeAccessProductButton(deliveryUrl));
-      return withOutsideRows(container, [linkRow]);
-    }
-  }
-  return container;
+  const rows = buildDeliveryActionRows({
+    order: options?.order,
+    deliveryText: options?.deliveryText,
+    includeClose: Boolean(options?.isCartThread),
+  });
+  return withOutsideRows(container, rows);
 }
 
 function buildDeliveryCartComponents({
@@ -981,37 +1012,13 @@ function buildDeliveryCartComponents({
     dmOk,
   });
 
-  const buttons = [];
-  const deliveryUrl = extractDeliveryUrl(deliveryText);
-  if (deliveryUrl) {
-    buttons.push(makeAccessProductButton(deliveryUrl));
-  }
+  const rows = buildDeliveryActionRows({
+    order,
+    deliveryText,
+    includeClose: true,
+  });
 
-  const feedbackBtn = new ButtonBuilder()
-    .setCustomId('cart_delivery_feedback')
-    .setLabel('Feedback')
-    .setStyle(ButtonStyle.Success);
-  const feedbackEmoji = parseCustomEmoji(DELIVERY_EMOJI.feedback);
-  if (feedbackEmoji) feedbackBtn.setEmoji(feedbackEmoji);
-  buttons.push(feedbackBtn);
-
-  const helpBtn = new ButtonBuilder()
-    .setCustomId('cart_delivery_help')
-    .setLabel('Ajuda')
-    .setStyle(ButtonStyle.Primary);
-  const supportEmoji = parseCustomEmoji(DELIVERY_EMOJI.support);
-  if (supportEmoji) helpBtn.setEmoji(supportEmoji);
-  buttons.push(helpBtn);
-
-  const closeBtn = new ButtonBuilder()
-    .setCustomId(`cart_close_delivered:${order.order_id}`)
-    .setLabel('Fechar carrinho')
-    .setStyle(ButtonStyle.Secondary);
-  const verifyEmoji = parseCustomEmoji(DELIVERY_EMOJI.verify);
-  if (verifyEmoji) closeBtn.setEmoji(verifyEmoji);
-  buttons.push(closeBtn);
-
-  return withOutsideRows(container, pairButtonRows(buttons));
+  return withOutsideRows(container, rows);
 }
 
 // -------------------- APROVAÇÃO IDEMPOTENTE E ENTREGA DUPLA --------------------
