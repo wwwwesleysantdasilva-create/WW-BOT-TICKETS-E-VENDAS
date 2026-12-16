@@ -137,6 +137,36 @@ function buildDeliveryActionRows({ order, deliveryText, includeClose = false }) 
   return pairButtonRows(buttons);
 }
 
+async function clearCartChannelMessages(channel, knownMessageId = null) {
+  try {
+    const fetched = await channel.messages.fetch({ limit: 50 }).catch(() => null);
+    if (fetched && fetched.size > 0) {
+      const deletable = fetched.filter((m) => m.deletable);
+      if (deletable.size > 0) {
+        if (typeof channel.bulkDelete === 'function' && deletable.size > 1) {
+          await channel.bulkDelete(deletable, true).catch(async () => {
+            for (const msg of deletable.values()) {
+              await msg.delete().catch(() => {});
+            }
+          });
+        } else {
+          for (const msg of deletable.values()) {
+            await msg.delete().catch(() => {});
+          }
+        }
+      }
+    }
+    if (knownMessageId) {
+      const qrMsg = await channel.messages.fetch(knownMessageId).catch(() => null);
+      if (qrMsg && qrMsg.deletable) {
+        await qrMsg.delete().catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.warn(`[DELIVERY] Falha ao limpar mensagens do carrinho ${channel?.id}:`, err.message);
+  }
+}
+
 let schemaChecked = false;
 
 function ensureExtraSchemaColumns() {
@@ -954,7 +984,7 @@ function createDeliveryApprovedContainer({
   dmOk = true,
 }) {
   const productHeadline = formatDeliveryProductHeadline(order);
-  const dateStr = theme.formatDateBR(deliveredAt);
+  const dateStr = theme.formatDateBR(deliveredAt).replace(/,\s*/, ' - ');
   const resolvedServerName = String(serverName || getSetting('store_name', 'WW SENSI')).trim();
 
   const primaryBanner = String(bannerUrl || order.product_banner_url || '').trim();
@@ -968,8 +998,8 @@ function createDeliveryApprovedContainer({
   const productInfoContent = [
     `**${DELIVERY_EMOJI.pkg} Produto Adquirido**`,
     `-# ${productHeadline}`,
-    `-# ${dateStr}`,
     `-# ID do pedido \`${order.order_id}\``,
+    `-# ${dateStr}`,
   ].join('\n');
 
   const container = new ContainerBuilder()
@@ -1415,6 +1445,8 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
             dmOk,
           });
         }
+
+        await clearCartChannelMessages(cartChannel, order.cart_message_id);
 
         const msg = await cartChannel.send(buildV2Payload(cartPayloadComponents));
         channelOk = true;
