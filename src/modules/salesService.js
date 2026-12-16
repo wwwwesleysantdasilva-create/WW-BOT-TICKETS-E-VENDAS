@@ -25,6 +25,8 @@ const DELIVERY_EMOJI = {
   pkg: '<:package1:1571125254733041725>',
   verify: emojis.verify || '<:v_:1543470056304807938>',
   link: emojis.link || '',
+  feedback: '<:like_StorM:1530945533214982214>',
+  support: '<:suporte_emoji:1558760623582478437>',
   productBelowGrid:
     '<:emoji_93:1582567402594504784><:emoji_94:1582567732925440061><:emoji_95:1582567780190920774><:emoji_96:1582567821450280960><:emoji_97:1582567861321474160><:emoji_98:1582567900722765965><:emoji_99:1582567946969161888><:emoji_100:1582567981995663390>',
 };
@@ -65,6 +67,15 @@ function makeAccessProductButton(url) {
   const linkEmoji = parseCustomEmoji(DELIVERY_EMOJI.link);
   if (linkEmoji) btn.setEmoji(linkEmoji);
   return btn;
+}
+
+function pairButtonRows(buttons) {
+  const list = buttons.filter(Boolean);
+  const rows = [];
+  for (let i = 0; i < list.length; i += 2) {
+    rows.push(new ActionRowBuilder().addComponents(list.slice(i, i + 2)));
+  }
+  return rows;
 }
 
 let schemaChecked = false;
@@ -976,18 +987,31 @@ function buildDeliveryCartComponents({
     buttons.push(makeAccessProductButton(deliveryUrl));
   }
 
+  const feedbackBtn = new ButtonBuilder()
+    .setCustomId('cart_delivery_feedback')
+    .setLabel('Feedback')
+    .setStyle(ButtonStyle.Success);
+  const feedbackEmoji = parseCustomEmoji(DELIVERY_EMOJI.feedback);
+  if (feedbackEmoji) feedbackBtn.setEmoji(feedbackEmoji);
+  buttons.push(feedbackBtn);
+
+  const helpBtn = new ButtonBuilder()
+    .setCustomId('cart_delivery_help')
+    .setLabel('Ajuda')
+    .setStyle(ButtonStyle.Primary);
+  const supportEmoji = parseCustomEmoji(DELIVERY_EMOJI.support);
+  if (supportEmoji) helpBtn.setEmoji(supportEmoji);
+  buttons.push(helpBtn);
+
   const closeBtn = new ButtonBuilder()
     .setCustomId(`cart_close_delivered:${order.order_id}`)
     .setLabel('Fechar carrinho')
     .setStyle(ButtonStyle.Secondary);
-
   const verifyEmoji = parseCustomEmoji(DELIVERY_EMOJI.verify);
   if (verifyEmoji) closeBtn.setEmoji(verifyEmoji);
   buttons.push(closeBtn);
 
-  const actionRow = new ActionRowBuilder().addComponents(buttons);
-
-  return withOutsideRows(container, [actionRow]);
+  return withOutsideRows(container, pairButtonRows(buttons));
 }
 
 // -------------------- APROVAÇÃO IDEMPOTENTE E ENTREGA DUPLA --------------------
