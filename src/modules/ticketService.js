@@ -27,11 +27,9 @@ const { getDb, getSetting, getSettingBool, getSettingJson, setSetting } = requir
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
 const {
-  createContainer,
   withOutsideRows,
   buildV2Payload,
   buildV2UpdatePayload,
-  buildStatusPayload,
 } = require('../ui/containerHelper');
 const { isStaff, ensureStaff } = require('../utils/permissions');
 const dataCross = require('./dataCross');
@@ -69,11 +67,123 @@ function getEmoji(key, fallback = '') {
   return emojis.get(key) || fallback;
 }
 
-function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
-  const container = createContainer({
-    color: null,
-    sections: [`${getEmoji('loading', '<a:loading:1562856824267472906>')} **${text}**`],
+function safeComponentEmoji(raw) {
+  if (!raw) return undefined;
+  return emojis.toComponent(raw);
+}
+
+function resolveAccentColor(color, fallback = 0x22c55e) {
+  if (typeof color === 'number' && Number.isFinite(color)) return color;
+  if (typeof color === 'string') {
+    const hex = color.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16);
+  }
+  return fallback;
+}
+
+function buildStandardContainer({
+  accentColor = null,
+  header = '',
+  sections = [],
+  thumbnailUrl = null,
+  footer = null,
+} = {}) {
+  const container = new ContainerBuilder();
+  if (accentColor !== null && accentColor !== undefined) {
+    container.setAccentColor(resolveAccentColor(accentColor));
+  }
+
+  const validThumb = /^https?:\/\/\S+$/i.test(String(thumbnailUrl || '').trim())
+    ? String(thumbnailUrl).trim()
+    : null;
+
+  let hasBlock = false;
+  if (header) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(header));
+    hasBlock = true;
+  }
+
+  const cleanSections = sections.filter((s) => typeof s === 'string' && s.trim().length > 0);
+  cleanSections.forEach((sec, idx) => {
+    if (hasBlock) {
+      container.addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      );
+    }
+    if (idx === 0 && validThumb) {
+      container.addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(sec, 2200)))
+          .setThumbnailAccessory(new ThumbnailBuilder().setURL(validThumb))
+      );
+    } else {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(sec, 2200)));
+    }
+    hasBlock = true;
   });
+
+  if (footer) {
+    if (hasBlock) {
+      container.addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      );
+    }
+    const cleanFooter = String(footer).trim();
+    const formatted = cleanFooter.startsWith('-#') ? cleanFooter : `-# ${cleanFooter}`;
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(formatted, 500)));
+  }
+
+  return container;
+}
+
+function buildNoticeContainer({
+  type = 'neutral',
+  emojiKey = null,
+  title = '',
+  subtitle = '',
+  details = [],
+  thumbnailUrl = null,
+  footer = null,
+} = {}) {
+  const accentMap = {
+    success: theme.colors.success,
+    warning: theme.colors.warning,
+    danger: theme.colors.danger,
+    neutral: null,
+  };
+  const defaultEmojiMap = {
+    success: 'check',
+    warning: 'warn',
+    danger: 'error',
+    neutral: 'tickets',
+  };
+
+  const icon = getEmoji(emojiKey || defaultEmojiMap[type] || 'tickets');
+  const headerLines = [`### ${icon ? `${icon} ` : ''}${title}`];
+  if (subtitle) headerLines.push(subtitle);
+
+  return buildStandardContainer({
+    accentColor: accentMap[type] ?? null,
+    header: headerLines.join('\n'),
+    sections: details,
+    thumbnailUrl,
+    footer,
+  });
+}
+
+function buildNoticePayload(options = {}) {
+  const { actionRows = [], files = [], ephemeral = true } = options;
+  const container = buildNoticeContainer(options);
+  const content = actionRows.length ? withOutsideRows(container, actionRows) : container;
+  return buildV2Payload(content, { ephemeral, files });
+}
+
+function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
+  const container = new ContainerBuilder().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(
+      `${getEmoji('loading', '<a:loading:1562856824267472906>')} **${text}**`
+    )
+  );
   return buildV2Payload(container, { ephemeral });
 }
 
@@ -83,12 +193,20 @@ function stripFlags(payload) {
   return rest;
 }
 
-function makeRedirectRow(url, label = 'Ir para o ticket') {
-  return [
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url)
-    ),
-  ];
+function makeRedirectRow(url, label = 'Ir para o ticket', emojiKey = 'tickets') {
+  const btn = new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url);
+  const em = emojiKey ? safeComponentEmoji(emojiKey) : undefined;
+  if (em) btn.setEmoji(em);
+  return [new ActionRowBuilder().addComponents(btn)];
+}
+
+function pairButtonRows(buttons) {
+  const list = buttons.filter(Boolean);
+  const rows = [];
+  for (let i = 0; i < list.length; i += 2) {
+    rows.push(new ActionRowBuilder().addComponents(list.slice(i, i + 2)));
+  }
+  return rows;
 }
 
 function getCustomerSlug(user) {
@@ -130,20 +248,6 @@ function generateSequentialTicketId() {
     if (!exists) return candidate;
     next += 1;
   }
-}
-
-function safeComponentEmoji(raw) {
-  if (!raw) return undefined;
-  return emojis.toComponent(raw);
-}
-
-function resolveAccentColor(color, fallback = 0x22c55e) {
-  if (typeof color === 'number' && Number.isFinite(color)) return color;
-  if (typeof color === 'string') {
-    const hex = color.trim().replace(/^#/, '');
-    if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16);
-  }
-  return fallback;
 }
 
 function formatTicketDateBR(input = new Date()) {
@@ -467,40 +571,33 @@ async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
 
   const storeName = getSetting('store_name', 'WW SENSI');
   const panelChId = getSetting('ticket_panel_channel_id', '');
+  const shieldEmoji = getEmoji('shield', '<:escudo:1473536744954662965>');
   const clockEmoji = getEmoji('clock', '<:n_relogio:1571124790289244231>');
-  const hoursBlock = buildTicketHoursBlock();
+  const guildIconUrl = channel.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
 
-  const container = new ContainerBuilder().setAccentColor(
-    isOpen
-      ? resolveAccentColor(theme.colors?.success, 0x22c55e)
-      : resolveAccentColor(theme.colors?.danger, 0xef4444)
-  );
+  const header = isOpen
+    ? `### ${clockEmoji} Atendimento Online\nNosso suporte está disponível agora.${panelChId ? ` Abra seu chamado em <#${panelChId}>.` : ''}`
+    : `### ${clockEmoji} Atendimento Indisponível\n${
+        cfg.blockOutside
+          ? 'Nosso expediente foi encerrado. A abertura de novos tickets retorna no próximo horário.'
+          : 'Nosso expediente foi encerrado. Você ainda pode abrir seu ticket e responderemos assim que retornarmos.'
+      }`;
 
-  if (isOpen) {
-    const openHint = panelChId
-      ? `\n\nAbra seu chamado em <#${panelChId}> para ser atendido pela equipe.`
-      : '';
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `### ${clockEmoji} Atendimento Online\n\nNosso suporte está disponível agora.${openHint}\n\n${hoursBlock}`
-      )
-    );
-  } else {
-    const offlineHint = cfg.blockOutside
-      ? '\n\nA abertura de novos tickets fica pausada até o próximo expediente.'
-      : '\n\nVocê ainda pode abrir seu ticket normalmente e responderemos assim que retornarmos.';
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `### ${clockEmoji} Atendimento Indisponível\n\nNosso expediente foi encerrado no momento.${offlineHint}\n\n${hoursBlock}`
-      )
-    );
-  }
+  const container = buildStandardContainer({
+    accentColor: isOpen ? theme.colors.success : theme.colors.danger,
+    header,
+    sections: [buildTicketHoursBlock()],
+    thumbnailUrl: guildIconUrl,
+    footer: `${shieldEmoji} Atendimento oficial ${storeName}.`,
+  });
 
-  container
-    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${storeName}`));
+  const actionRows =
+    isOpen && panelChId && channel.guildId
+      ? makeRedirectRow(`https://discord.com/channels/${channel.guildId}/${panelChId}`, 'Abrir atendimento', 'tickets')
+      : [];
 
-  const sentMsg = await channel.send(buildV2Payload(container));
+  const payload = actionRows.length ? withOutsideRows(container, actionRows) : container;
+  const sentMsg = await channel.send(buildV2Payload(payload));
   setSetting('ticket_hours_last_announce_msg_id', sentMsg.id);
   setSetting('ticket_hours_last_announced_state', currentState);
 
@@ -650,9 +747,10 @@ function buildTicketPanelContainer({ preview = false } = {}) {
   }
 
   if (footer) {
+    const formattedFooter = footer.startsWith('-#') ? footer : `-# ${footer}`;
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
     container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`-# ${theme.truncate(footer, 500)}`)
+      new TextDisplayBuilder().setContent(theme.truncate(formattedFooter, 500))
     );
   }
 
@@ -804,7 +902,7 @@ function buildPurchaseDetectionComponents(ticket, orders, { guildId = null, guil
       .setCustomId(`ticket_dismiss_purchase:${ticket.ticket_id}`)
       .setLabel('Não é sobre uma compra')
       .setStyle(ButtonStyle.Secondary);
-    const errEmoji = safeComponentEmoji(getEmoji('error'));
+    const errEmoji = safeComponentEmoji('error');
     if (errEmoji) dismissBtn.setEmoji(errEmoji);
     outsideRows.push(new ActionRowBuilder().addComponents(dismissBtn));
   }
@@ -1056,7 +1154,7 @@ async function refreshTicketControlMessage(client, ticket) {
   await msg.edit(buildTicketControlUpdatePayload(ticket)).catch(() => {});
 }
 
-// -------------------- SCAN DO CLIENTE (STAFF ONLY) --------------------
+// -------------------- SCAN DO CLIENTE (STAFF ONLY — COM AVATAR NA MINIATURA) --------------------
 
 async function buildCustomerScanContainer(interaction, ticket) {
   const db = getDb();
@@ -1065,6 +1163,10 @@ async function buildCustomerScanContainer(interaction, ticket) {
   const orders = getUserConfirmedOrders(discordId, 5);
   const member = await interaction.guild.members.fetch(discordId).catch(() => null);
   const userObj = member?.user || (await interaction.client.users.fetch(discordId).catch(() => null));
+  const avatarUrl =
+    member?.displayAvatarURL?.({ extension: 'png', size: 256 }) ||
+    userObj?.displayAvatarURL?.({ extension: 'png', size: 256 }) ||
+    null;
 
   const ticketStats = db
     .prepare(
@@ -1095,46 +1197,48 @@ async function buildCustomerScanContainer(interaction, ticket) {
   const flags = dossier?.risk?.flags || [];
 
   const profileSection = [
-    `**Usuário:** <@${discordId}> (\`${discordId}\`)`,
-    `**Conta criada:** ${userObj?.createdAt ? `${formatShortDateBR(userObj.createdAt)} (${accountAgeDays} dia(s))` : 'Indisponível'}`,
-    `**Entrada no servidor:** ${member?.joinedAt ? formatShortDateBR(member.joinedAt) : 'Indisponível'}`,
-    `**Cargos (${rolesList.length}):** ${rolesDisplay}`,
+    '**Perfil do Cliente:**',
+    `-# Usuário: <@${discordId}> (\`${discordId}\`)`,
+    `-# Conta criada: ${userObj?.createdAt ? `${formatShortDateBR(userObj.createdAt)} (${accountAgeDays} dia(s))` : 'Indisponível'}`,
+    `-# No servidor desde: ${member?.joinedAt ? formatShortDateBR(member.joinedAt) : 'Indisponível'}`,
+    `-# Cargos (${rolesList.length}): ${rolesDisplay}`,
   ].join('\n');
 
   const statsSection = [
-    '**Financeiro e Segurança**',
-    `**Compras:** ${dossier?.user?.total_orders || 0} • **Total Gasto:** \`${theme.formatCurrency(dossier?.user?.total_spent_cents || 0)}\``,
-    `**Tickets:** ${ticketStats?.total || 0} (${ticketStats?.open_cnt || 0} aberto(s)) • **Nota Média:** ${ticketStats?.rated_cnt ? `${Number(ticketStats.avg_rating).toFixed(1)}/5` : 'Sem notas'}`,
-    `**Score de Risco:** ${riskScore}/100 • **MEDs:** ${dossier?.user?.med_count || 0} • **Blacklist:** ${isBlacklisted ? 'SIM' : 'NÃO'}`,
-    `**Alertas:** ${flags.length ? flags.join(' | ') : 'Nenhum alerta ativo'}`,
+    '**Financeiro e Segurança:**',
+    `-# Compras: **${dossier?.user?.total_orders || 0}** • Total gasto: \`${theme.formatCurrency(dossier?.user?.total_spent_cents || 0)}\``,
+    `-# Tickets: **${ticketStats?.total || 0}** (${ticketStats?.open_cnt || 0} aberto(s)) • Nota média: ${ticketStats?.rated_cnt ? `\`${Number(ticketStats.avg_rating).toFixed(1)}/5\`` : 'Sem notas'}`,
+    `-# Score de risco: \`${riskScore}/100\` • MEDs: \`${dossier?.user?.med_count || 0}\` • Blacklist: **${isBlacklisted ? 'SIM' : 'NÃO'}**`,
+    `-# Alertas: ${flags.length ? flags.join(' | ') : 'Nenhum alerta ativo'}`,
   ].join('\n');
 
   const arrowEmoji = getEmoji('arrow', '<:setinha:1549112833642336286>');
   const ordersSection = orders.length
     ? [
-        `**Últimos Pedidos (${orders.length})**`,
+        `**Últimos Pedidos (${orders.length}):**`,
         ...orders.map((o) => {
           const prod =
-            o.variation_name && o.variation_name !== o.product_name
+            o.variation_name && o.variation_name.toLowerCase() !== String(o.product_name || '').toLowerCase()
               ? `${o.product_name} (${o.variation_name})`
               : o.product_name || 'Produto';
-          return `${arrowEmoji} \`#${o.order_id}\` — **${prod}** • \`${theme.formatCurrency(o.amount_net_cents)}\` • ${o.status} (${formatShortDateBR(o.delivered_at || o.paid_at || o.created_at)})`;
+          return `-# ${arrowEmoji} \`#${o.order_id}\` • **${prod}** • \`${theme.formatCurrency(o.amount_net_cents)}\` • ${formatShortDateBR(o.delivered_at || o.paid_at || o.created_at)}`;
         }),
       ].join('\n')
-    : '**Últimos Pedidos**\nNenhuma compra confirmada encontrada neste ID.';
+    : '**Últimos Pedidos:**\n-# Nenhuma compra confirmada encontrada nesta conta.';
 
-  const color =
+  const accentColor =
     isBlacklisted || riskScore >= 70
       ? theme.colors.danger
       : riskScore >= 30
         ? theme.colors.warning
         : theme.colors.success;
 
-  return createContainer({
-    color,
-    title: `${getEmoji('scan', '<:lupa_Ghost:1457210126573244579>')} Scan do Cliente — #${ticket.ticket_id}`,
+  return buildStandardContainer({
+    accentColor,
+    header: `### ${getEmoji('scan', '<:lupa_Ghost:1457210126573244579>')} Scan do Cliente\n-# Consulta interna referente ao protocolo \`#${ticket.ticket_id}\``,
     sections: [profileSection, statsSection, ordersSection],
-    footer: 'Consulta interna visível apenas para Staff.',
+    thumbnailUrl: avatarUrl,
+    footer: `${getEmoji('shield')} Visível apenas para a equipe.`,
   });
 }
 
@@ -1151,13 +1255,11 @@ function buildTicketMembersManageView(ticket) {
     .setMinValues(1)
     .setMaxValues(5);
 
-  const container = createContainer({
-    color: null,
-    title: `${getEmoji('members', '<:gratian_membros:1582748448258523167>')} Gerenciar Membros — #${ticket.ticket_id}`,
-    sections: [
-      `Cliente titular: <@${ticket.discord_id}>\nSelecione direto nos menus abaixo quem você deseja adicionar ou remover deste tópico privado:`,
-    ],
-    footer: 'Seleção nativa sem precisar digitar IDs.',
+  const container = buildStandardContainer({
+    accentColor: null,
+    header: `### ${getEmoji('members', '<:gratian_membros:1582748448258523167>')} Gerenciar Membros\nSelecione abaixo quem você deseja adicionar ou remover deste tópico.`,
+    sections: [`**Informações:**\n-# Protocolo: \`#${ticket.ticket_id}\`\n-# Titular: <@${ticket.discord_id}>`],
+    footer: `${getEmoji('shield')} Seleção nativa sem precisar digitar IDs.`,
   });
 
   return withOutsideRows(container, [
@@ -1171,13 +1273,19 @@ async function openTicket(interaction, categoryKey) {
   startTicketScheduleWatcher(interaction.client);
   await interaction.reply(buildLoadingPayload('Criando seu ticket...', true));
 
+  const storeName = getSetting('store_name', 'WW SENSI');
+  const shieldEmoji = getEmoji('shield', '<:escudo:1473536744954662965>');
   const db = getDb();
   const categories = getTicketCategories();
   const category = categories.find((c) => c.key === categoryKey);
   if (!category) {
     return interaction.editReply(
       stripFlags(
-        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Categoria Inválida`, message: 'Categoria não encontrada.', ephemeral: true })
+        buildNoticePayload({
+          type: 'danger',
+          title: 'Categoria Inválida',
+          subtitle: 'Esta categoria não está mais disponível.',
+        })
       )
     );
   }
@@ -1186,11 +1294,13 @@ async function openTicket(interaction, categoryKey) {
   if (hoursEval.enabled && !hoursEval.isOpen && hoursEval.config.blockOutside) {
     return interaction.editReply(
       stripFlags(
-        buildStatusPayload({
+        buildNoticePayload({
           type: 'warning',
-          title: `${getEmoji('clock')} Atendimento Indisponível`,
-          message: `Estamos fora do horário de expediente no momento.\n\n${buildTicketHoursBlock()}`,
-          ephemeral: true,
+          emojiKey: 'clock',
+          title: 'Atendimento Indisponível',
+          subtitle: 'Estamos fora do horário de expediente no momento.',
+          details: [buildTicketHoursBlock()],
+          footer: `${shieldEmoji} Atendimento oficial ${storeName}.`,
         })
       )
     );
@@ -1209,12 +1319,13 @@ async function openTicket(interaction, categoryKey) {
       const existingUrl = `https://discord.com/channels/${interaction.guildId}/${ch.id}`;
       return interaction.editReply(
         stripFlags(
-          buildStatusPayload({
+          buildNoticePayload({
             type: 'warning',
-            title: `${getEmoji('warn')} Ticket Já Aberto`,
-            message: `Você já possui um ticket aberto nesta categoria em <#${ch.id}> (#${existing.ticket_id}).`,
-            actionRows: makeRedirectRow(existingUrl, 'Ir para o ticket'),
-            ephemeral: true,
+            title: 'Ticket Já Aberto',
+            subtitle: 'Você já possui um atendimento ativo nesta categoria.',
+            details: [`**Atendimento em andamento:**\n-# Canal: <#${ch.id}>\n-# Protocolo: \`#${existing.ticket_id}\``],
+            footer: `${shieldEmoji} Atendimento oficial ${storeName}.`,
+            actionRows: makeRedirectRow(existingUrl, 'Ir para o ticket', 'tickets'),
           })
         )
       );
@@ -1230,11 +1341,10 @@ async function openTicket(interaction, categoryKey) {
   if (!parentChannel || !parentChannel.isTextBased()) {
     return interaction.editReply(
       stripFlags(
-        buildStatusPayload({
+        buildNoticePayload({
           type: 'danger',
-          title: `${getEmoji('error')} Canal Inválido`,
-          message: 'Não foi possível identificar o canal de atendimento para abrir o tópico.',
-          ephemeral: true,
+          title: 'Canal Inválido',
+          subtitle: 'Não foi possível identificar o canal de atendimento para abrir o tópico.',
         })
       )
     );
@@ -1245,11 +1355,10 @@ async function openTicket(interaction, categoryKey) {
   if (!perms?.has([PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads])) {
     return interaction.editReply(
       stripFlags(
-        buildStatusPayload({
+        buildNoticePayload({
           type: 'danger',
-          title: `${getEmoji('error')} Permissão Insuficiente`,
-          message: 'O bot precisa das permissões **Criar Tópicos Privados** e **Enviar Mensagens em Tópicos** neste canal.',
-          ephemeral: true,
+          title: 'Permissão Insuficiente',
+          subtitle: 'O bot precisa das permissões **Criar Tópicos Privados** e **Enviar Mensagens em Tópicos** neste canal.',
         })
       )
     );
@@ -1311,18 +1420,19 @@ async function openTicket(interaction, categoryKey) {
   });
 
   const ticketUrl = `https://discord.com/channels/${interaction.guildId}/${thread.id}`;
-  const createdContainer = new ContainerBuilder().addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(
-      `### ${getEmoji('verified', getEmoji('check'))} Seu ticket foi criado com sucesso\nAtendimento aberto em <#${thread.id}>\n\n-# Protocolo \`#${ticketId}\``
-    )
-  );
-
   return interaction.editReply(
     stripFlags(
-      buildV2Payload(
-        withOutsideRows(createdContainer, makeRedirectRow(ticketUrl, 'Ir para o ticket')),
-        { ephemeral: true }
-      )
+      buildNoticePayload({
+        type: 'success',
+        emojiKey: 'verified',
+        title: 'Ticket Criado com Sucesso',
+        subtitle: `Seu atendimento privado foi aberto em <#${thread.id}>.`,
+        details: [
+          `**Resumo:**\n-# Protocolo: \`#${ticketId}\`\n-# Categoria: ${category.label}`,
+        ],
+        footer: `${shieldEmoji} Atendimento oficial ${storeName}.`,
+        actionRows: makeRedirectRow(ticketUrl, 'Ir para o ticket', 'tickets'),
+      })
     )
   );
 }
@@ -1332,7 +1442,12 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
   const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
   if (!ticket || ticket.status === 'CLOSED') return null;
 
+  const storeName = getSetting('store_name', 'WW SENSI');
+  const shieldEmoji = getEmoji('shield', '<:escudo:1473536744954662965>');
   const channel = ticket.channel_id ? await client.channels.fetch(ticket.channel_id).catch(() => null) : null;
+  const guildIconUrl = channel?.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+  const userObj = await client.users.fetch(ticket.discord_id).catch(() => null);
+  const buyerAvatarUrl = userObj?.displayAvatarURL?.({ extension: 'png', size: 256 }) || null;
   let transcriptPath = null;
 
   if (channel && channel.isTextBased()) {
@@ -1373,6 +1488,8 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
     details: { reason, transcriptPath },
   });
 
+  const closedDateStr = formatTicketDateBR(new Date());
+
   const logChannelId = getSetting('log_tickets_channel_id', '');
   if (logChannelId) {
     const logChannel = await client.channels.fetch(logChannelId).catch(() => null);
@@ -1380,46 +1497,69 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
       const files = transcriptPath
         ? [new AttachmentBuilder(transcriptPath, { name: path.basename(transcriptPath) })]
         : [];
-      const container = createContainer({
-        color: null,
-        title: `${getEmoji('tickets')} Ticket Encerrado — #${ticket.ticket_id}`,
+
+      const logContainer = buildStandardContainer({
+        accentColor: null,
+        header: `### ${getEmoji('tickets')} Ticket Encerrado\nRegistro completo e transcript visual anexado em HTML.`,
         sections: [
           [
-            `**Cliente:** <@${ticket.discord_id}> (${ticket.discord_id})`,
-            `**Categoria:** ${ticket.category_label}`,
-            `**Atendente:** ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : 'Não assumido'}`,
-            `**Fechado por:** ${closedBy === 'SYSTEM' ? 'Sistema (Inatividade)' : `<@${closedBy}>`}`,
-            `**Motivo:** ${reason}`,
+            '**Detalhes do Chamado:**',
+            `-# Protocolo: \`#${ticket.ticket_id}\``,
+            `-# Cliente: <@${ticket.discord_id}> (\`${ticket.discord_id}\`)`,
+            `-# Categoria: ${ticket.category_label}`,
+            `-# Atendente: ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : 'Não assumido'}`,
+            `-# Fechado por: ${closedBy === 'SYSTEM' ? 'Sistema (Inatividade)' : `<@${closedBy}>`}`,
+            `-# Motivo: ${reason}`,
           ].join('\n'),
         ],
-        footer: `Transcript visual anexado em HTML | ${theme.formatDateBR(new Date())}`,
+        thumbnailUrl: buyerAvatarUrl || guildIconUrl,
+        footer: `${getEmoji('audit')} Transcript salvo no volume • ${closedDateStr}`,
       });
-      await logChannel.send(buildV2Payload(container, { files })).catch(() => {});
+
+      await logChannel.send(buildV2Payload(logContainer, { files })).catch(() => {});
     }
   }
 
-  try {
-    const userObj = await client.users.fetch(ticket.discord_id);
-    const rateRow = new ActionRowBuilder().addComponents(
-      [1, 2, 3, 4, 5].map((star) =>
-        new ButtonBuilder()
-          .setCustomId(`ticket_rate:${ticket.ticket_id}:${star}`)
-          .setLabel(`${star} Estrela${star > 1 ? 's' : ''}`)
-          .setStyle(star >= 4 ? ButtonStyle.Success : star === 3 ? ButtonStyle.Primary : ButtonStyle.Secondary)
-      )
-    );
-    const dmContainer = createContainer({
-      color: null,
-      title: `Avalie seu Atendimento — #${ticket.ticket_id}`,
-      sections: [
-        `Seu ticket na categoria **${ticket.category_label}** foi encerrado.\n**Motivo:** ${reason}`,
-        'Como você avalia o atendimento recebido? Clique em uma nota abaixo (1 a 5 estrelas).',
-      ],
-      footer: 'Sua avaliação ajuda a melhorar nosso suporte.',
-    });
-    await userObj.send(buildV2Payload(withOutsideRows(dmContainer, [rateRow])));
-  } catch {
-    // DM fechada
+  if (userObj) {
+    try {
+      const rateOptions = [
+        { star: 5, label: '5 ★ Excelente', style: ButtonStyle.Success },
+        { star: 4, label: '4 ★ Muito Bom', style: ButtonStyle.Success },
+        { star: 3, label: '3 ★ Bom', style: ButtonStyle.Primary },
+        { star: 2, label: '2 ★ Regular', style: ButtonStyle.Secondary },
+        { star: 1, label: '1 ★ Ruim', style: ButtonStyle.Danger },
+      ];
+
+      const rateRows = pairButtonRows(
+        rateOptions.map((item) =>
+          new ButtonBuilder()
+            .setCustomId(`ticket_rate:${ticket.ticket_id}:${item.star}`)
+            .setLabel(item.label)
+            .setStyle(item.style)
+        )
+      );
+
+      const dmContainer = buildStandardContainer({
+        accentColor: null,
+        header: `### ${getEmoji('like', '⭐')} Avalie seu Atendimento\nSeu chamado foi encerrado. Conte como foi sua experiência com nossa equipe.`,
+        sections: [
+          [
+            '**Resumo do Atendimento:**',
+            `-# Protocolo: \`#${ticket.ticket_id}\``,
+            `-# Categoria: ${ticket.category_label}`,
+            `-# Atendente: ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : 'Equipe'}`,
+            `-# Motivo: ${reason}`,
+            `-# Encerrado em ${closedDateStr}`,
+          ].join('\n'),
+        ],
+        thumbnailUrl: guildIconUrl,
+        footer: `${shieldEmoji} ${storeName} • Selecione uma nota abaixo (1 a 5 estrelas).`,
+      });
+
+      await userObj.send(buildV2Payload(withOutsideRows(dmContainer, rateRows)));
+    } catch {
+      // DM fechada
+    }
   }
 
   if (channel) {
@@ -1464,6 +1604,8 @@ async function handleTicketInteraction(interaction) {
   startTicketScheduleWatcher(interaction.client);
   const customId = interaction.customId || '';
   const db = getDb();
+  const storeName = getSetting('store_name', 'WW SENSI');
+  const shieldEmoji = getEmoji('shield', '<:escudo:1473536744954662965>');
 
   if (interaction.isStringSelectMenu() && customId === 'ticket_open_select') {
     await openTicket(interaction, interaction.values[0]);
@@ -1477,7 +1619,11 @@ async function handleTicketInteraction(interaction) {
     const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
     if (!ticket) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Ticket Não Encontrado`, message: 'Este ticket não existe mais.', ephemeral: true })
+        buildNoticePayload({
+          type: 'danger',
+          title: 'Ticket Não Encontrado',
+          subtitle: 'Este atendimento não existe mais.',
+        })
       );
       return true;
     }
@@ -1493,7 +1639,11 @@ async function handleTicketInteraction(interaction) {
     if (selected === 'LINK_ORDER') {
       if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode consultar compras.', ephemeral: true })
+          buildNoticePayload({
+            type: 'danger',
+            title: 'Sem Permissão',
+            subtitle: 'Apenas o titular do ticket ou a Staff pode consultar compras.',
+          })
         );
         return true;
       }
@@ -1501,11 +1651,10 @@ async function handleTicketInteraction(interaction) {
       const orders = getUserConfirmedOrders(ticket.discord_id, 25);
       if (orders.length === 0) {
         await interaction.reply(
-          buildStatusPayload({
+          buildNoticePayload({
             type: 'warning',
-            title: `${getEmoji('warn')} Nenhuma Compra Encontrada`,
-            message: 'Não encontramos compras confirmadas registradas nesta conta.',
-            ephemeral: true,
+            title: 'Nenhuma Compra Encontrada',
+            subtitle: 'Não encontramos compras confirmadas registradas nesta conta.',
           })
         );
         return true;
@@ -1557,10 +1706,11 @@ async function handleTicketInteraction(interaction) {
         .setMinValues(1)
         .setMaxValues(1);
 
-      const container = createContainer({
-        color: null,
-        title: `${getEmoji('members')} Transferir Atendimento — #${ticket.ticket_id}`,
-        sections: ['Selecione abaixo o membro da equipe que assumirá este chamado:'],
+      const container = buildStandardContainer({
+        accentColor: null,
+        header: `### ${getEmoji('members')} Transferir Atendimento\nSelecione abaixo o membro da equipe que assumirá este chamado.`,
+        sections: [`**Ticket:**\n-# Protocolo: \`#${ticket.ticket_id}\`\n-# Categoria: ${ticket.category_label}`],
+        footer: `${shieldEmoji} ${storeName}`,
       });
 
       await interaction.reply(
@@ -1586,20 +1736,21 @@ async function handleTicketInteraction(interaction) {
           },
         });
         const file = new AttachmentBuilder(transcriptPath, { name: path.basename(transcriptPath) });
-        const container = createContainer({
-          color: theme.colors.success,
-          title: `${getEmoji('check')} Prévia do Transcript Gerada`,
-          sections: ['Arquivo HTML anexado acima (o ticket permanece aberto normalmente).'],
+        const container = buildNoticeContainer({
+          type: 'success',
+          title: 'Prévia do Transcript Gerada',
+          subtitle: 'Arquivo HTML anexado acima (o atendimento permanece aberto).',
+          details: [`**Referência:**\n-# Protocolo: \`#${ticket.ticket_id}\`\n-# Gerado em ${formatTicketDateBR(new Date())}`],
+          footer: `${getEmoji('audit')} Consulta interna da equipe.`,
         });
         await interaction.editReply(stripFlags(buildV2Payload(container, { files: [file], ephemeral: true })));
       } catch (err) {
         await interaction.editReply(
           stripFlags(
-            buildStatusPayload({
+            buildNoticePayload({
               type: 'danger',
-              title: `${getEmoji('error')} Erro ao Gerar Transcript`,
-              message: err.message || 'Não foi possível gerar o arquivo agora.',
-              ephemeral: true,
+              title: 'Erro ao Gerar Transcript',
+              subtitle: err.message || 'Não foi possível gerar o arquivo agora.',
             })
           )
         );
@@ -1616,7 +1767,11 @@ async function handleTicketInteraction(interaction) {
 
     if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode vincular pedidos.', ephemeral: true })
+        buildNoticePayload({
+          type: 'danger',
+          title: 'Sem Permissão',
+          subtitle: 'Apenas o titular do ticket ou a Staff pode vincular pedidos.',
+        })
       );
       return true;
     }
@@ -1624,7 +1779,11 @@ async function handleTicketInteraction(interaction) {
     const order = getOrderSummaryById(orderId);
     if (!order || order.discord_id !== ticket.discord_id) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Pedido Inválido`, message: 'Este pedido não pertence ao titular do ticket.', ephemeral: true })
+        buildNoticePayload({
+          type: 'danger',
+          title: 'Pedido Inválido',
+          subtitle: 'Este pedido não pertence ao titular do ticket.',
+        })
       );
       return true;
     }
@@ -1638,12 +1797,15 @@ async function handleTicketInteraction(interaction) {
         ? `${order.product_name} (${order.variation_name})`
         : order.product_name || 'Produto';
 
-    const confirmContainer = createContainer({
-      color: theme.colors.success,
-      title: `${getEmoji('check')} Compra Vinculada`,
-      sections: [
-        `Produto **${prodLabel}** (\`#${order.order_id}\`) vinculado ao atendimento e atualizado no painel principal.`,
+    const confirmContainer = buildNoticeContainer({
+      type: 'success',
+      title: 'Compra Vinculada',
+      subtitle: 'O produto foi vinculado ao painel principal do atendimento.',
+      details: [
+        `**Produto Selecionado:**\n-# Item: **${prodLabel}**\n-# Pedido: \`#${order.order_id}\`\n-# Valor: \`${theme.formatCurrency(order.amount_net_cents)}\``,
       ],
+      thumbnailUrl: order.product_banner_url,
+      footer: `${shieldEmoji} ${storeName}`,
     });
 
     const isEphemeralMsg = Boolean(interaction.message?.flags?.has(MessageFlags.Ephemeral));
@@ -1679,10 +1841,11 @@ async function handleTicketInteraction(interaction) {
 
     await interaction.update(
       buildV2UpdatePayload(
-        createContainer({
-          color: theme.colors.success,
-          title: `${getEmoji('check')} Atendimento Transferido`,
-          sections: [`Este ticket foi transferido para <@${newStaffId}>.`],
+        buildNoticeContainer({
+          type: 'success',
+          title: 'Atendimento Transferido',
+          subtitle: `Este ticket foi transferido para <@${newStaffId}>.`,
+          details: [`**Referência:**\n-# Protocolo: \`#${ticketId}\``],
         })
       )
     );
@@ -1726,7 +1889,11 @@ async function handleTicketInteraction(interaction) {
     const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
     if (!ticket) {
       await interaction.reply(
-        buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Ticket Não Encontrado`, message: 'Este ticket não existe mais.', ephemeral: true })
+        buildNoticePayload({
+          type: 'danger',
+          title: 'Ticket Não Encontrado',
+          subtitle: 'Este atendimento não existe mais.',
+        })
       );
       return true;
     }
@@ -1734,7 +1901,11 @@ async function handleTicketInteraction(interaction) {
     if (action === 'ticket_dismiss_purchase') {
       if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Sem Permissão`, message: 'Apenas o titular do ticket ou a Staff pode fechar este painel.', ephemeral: true })
+          buildNoticePayload({
+            type: 'danger',
+            title: 'Sem Permissão',
+            subtitle: 'Apenas o titular do ticket ou a Staff pode fechar este painel.',
+          })
         );
         return true;
       }
@@ -1749,11 +1920,10 @@ async function handleTicketInteraction(interaction) {
       if (!(await ensureStaff(interaction))) return true;
       if (ticket.claimed_by) {
         await interaction.reply(
-          buildStatusPayload({
+          buildNoticePayload({
             type: 'warning',
-            title: `${getEmoji('warn')} Já Assumido`,
-            message: `Este ticket já foi assumido por <@${ticket.claimed_by}>.`,
-            ephemeral: true,
+            title: 'Já Assumido',
+            subtitle: `Este ticket já está em atendimento com <@${ticket.claimed_by}>.`,
           })
         );
         return true;
@@ -1782,25 +1952,50 @@ async function handleTicketInteraction(interaction) {
 
     if (action === 'ticket_notify') {
       if (!(await ensureStaff(interaction))) return true;
+      await interaction.reply(buildLoadingPayload('Enviando notificação na DM do cliente...', true));
       try {
         const userObj = await interaction.client.users.fetch(ticket.discord_id);
         const ticketUrl = `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}`;
-        const container = createContainer({
-          color: theme.colors.warning,
-          title: 'Sua Resposta é Aguardada no Ticket',
+        const guildIconUrl = interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+
+        const dmContainer = buildStandardContainer({
+          accentColor: theme.colors.warning,
+          header: `### ${getEmoji('notify')} Sua Resposta é Aguardada\nA equipe respondeu no seu atendimento e aguarda seu retorno.`,
           sections: [
-            `A equipe respondeu o seu ticket #${ticket.ticket_id} (**${ticket.category_label}**). Clique abaixo para acessar.`,
+            [
+              '**Informações do Ticket:**',
+              `-# Protocolo: \`#${ticket.ticket_id}\``,
+              `-# Categoria: ${ticket.category_label}`,
+              `-# Atendente: <@${interaction.user.id}>`,
+              `-# Notificado em ${formatTicketDateBR(new Date())}`,
+            ].join('\n'),
           ],
+          thumbnailUrl: guildIconUrl,
+          footer: `${shieldEmoji} Atendimento oficial ${storeName}. Clique abaixo para acessar.`,
         });
+
         await userObj.send(
-          buildV2Payload(withOutsideRows(container, makeRedirectRow(ticketUrl, 'Ir para o ticket')))
+          buildV2Payload(withOutsideRows(dmContainer, makeRedirectRow(ticketUrl, 'Ir para o ticket', 'tickets')))
         );
-        await interaction.reply(
-          buildStatusPayload({ type: 'success', title: `${getEmoji('check')} Cliente Notificado`, message: 'Aviso enviado na DM do cliente.', ephemeral: true })
+
+        await interaction.editReply(
+          stripFlags(
+            buildNoticePayload({
+              type: 'success',
+              title: 'Cliente Notificado',
+              subtitle: `Aviso enviado na DM de <@${ticket.discord_id}> com botão de acesso direto.`,
+            })
+          )
         );
       } catch {
-        await interaction.reply(
-          buildStatusPayload({ type: 'warning', title: `${getEmoji('warn')} DM Fechada`, message: 'Não foi possível enviar DM para este usuário.', ephemeral: true })
+        await interaction.editReply(
+          stripFlags(
+            buildNoticePayload({
+              type: 'warning',
+              title: 'DM Fechada',
+              subtitle: 'Não foi possível enviar mensagem privada para este usuário.',
+            })
+          )
         );
       }
       return true;
@@ -1815,7 +2010,11 @@ async function handleTicketInteraction(interaction) {
     if (action === 'ticket_close') {
       if (!isStaff(interaction.member) && interaction.user.id !== ticket.discord_id) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Sem Permissão`, message: 'Apenas o dono do ticket ou a Staff pode fechar.', ephemeral: true })
+          buildNoticePayload({
+            type: 'danger',
+            title: 'Sem Permissão',
+            subtitle: 'Apenas o titular do ticket ou a Staff pode fechar este atendimento.',
+          })
         );
         return true;
       }
@@ -1858,14 +2057,12 @@ async function handleTicketInteraction(interaction) {
       cleanupThreadSystemMessages(interaction.channel);
       await interaction.update(
         buildV2UpdatePayload(
-          createContainer({
-            color: theme.colors.success,
-            title: `${getEmoji('check')} Membro(s) Adicionado(s)`,
-            sections: [
-              added.length
-                ? `Adicionado(s) ao tópico: ${added.join(', ')}.`
-                : 'Não foi possível adicionar os membros selecionados.',
-            ],
+          buildNoticeContainer({
+            type: added.length ? 'success' : 'warning',
+            title: added.length ? 'Membro(s) Adicionado(s)' : 'Nenhum Membro Adicionado',
+            subtitle: added.length
+              ? `Adicionado(s) ao tópico: ${added.join(', ')}.`
+              : 'Não foi possível adicionar os membros selecionados.',
           })
         )
       );
@@ -1886,14 +2083,12 @@ async function handleTicketInteraction(interaction) {
       cleanupThreadSystemMessages(interaction.channel);
       await interaction.update(
         buildV2UpdatePayload(
-          createContainer({
-            color: removed.length ? theme.colors.success : theme.colors.warning,
-            title: removed.length ? `${getEmoji('check')} Membro(s) Removido(s)` : `${getEmoji('warn')} Nenhum Membro Removido`,
-            sections: [
-              removed.length
-                ? `Removido(s) do tópico: ${removed.join(', ')}.`
-                : 'O titular do ticket e o bot não podem ser removidos.',
-            ],
+          buildNoticeContainer({
+            type: removed.length ? 'success' : 'warning',
+            title: removed.length ? 'Membro(s) Removido(s)' : 'Nenhum Membro Removido',
+            subtitle: removed.length
+              ? `Removido(s) do tópico: ${removed.join(', ')}.`
+              : 'O titular do ticket e o bot não podem ser removidos.',
           })
         )
       );
@@ -1911,7 +2106,11 @@ async function handleTicketInteraction(interaction) {
       const rawName = stripEmojis(interaction.fields.getTextInputValue('new_name')).replace(/^•\s*/, '');
       if (!rawName) {
         await interaction.reply(
-          buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Nome Inválido`, message: 'Informe um nome válido (sem emojis) para o tópico.', ephemeral: true })
+          buildNoticePayload({
+            type: 'danger',
+            title: 'Nome Inválido',
+            subtitle: 'Informe um nome válido (sem emojis) para o tópico.',
+          })
         );
         return true;
       }
@@ -1919,11 +2118,10 @@ async function handleTicketInteraction(interaction) {
       await interaction.channel.setName(formattedName).catch(() => {});
       cleanupThreadSystemMessages(interaction.channel);
       await interaction.reply(
-        buildStatusPayload({
+        buildNoticePayload({
           type: 'success',
-          title: `${getEmoji('check')} Tópico Renomeado`,
-          message: `Nome alterado para **${formattedName}**.`,
-          ephemeral: true,
+          title: 'Tópico Renomeado',
+          subtitle: `Nome alterado para **${formattedName}**.`,
         })
       );
       return true;
@@ -1943,11 +2141,23 @@ async function handleTicketInteraction(interaction) {
       const comment = interaction.fields.getTextInputValue('comment').trim() || null;
       const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
       if (!ticket) {
-        await interaction.reply(buildStatusPayload({ type: 'danger', title: `${getEmoji('error')} Erro`, message: 'Ticket não encontrado.', ephemeral: true }));
+        await interaction.reply(
+          buildNoticePayload({
+            type: 'danger',
+            title: 'Ticket Não Encontrado',
+            subtitle: 'Não foi possível localizar este atendimento.',
+          })
+        );
         return true;
       }
       if (ticket.rating) {
-        await interaction.reply(buildStatusPayload({ type: 'warning', title: `${getEmoji('warn')} Já Avaliado`, message: 'Você já enviou sua avaliação para este atendimento.', ephemeral: true }));
+        await interaction.reply(
+          buildNoticePayload({
+            type: 'warning',
+            title: 'Já Avaliado',
+            subtitle: 'Você já enviou sua avaliação para este atendimento.',
+          })
+        );
         return true;
       }
 
@@ -1965,30 +2175,37 @@ async function handleTicketInteraction(interaction) {
         const ch = await interaction.client.channels.fetch(ratingsChannelId).catch(() => null);
         if (ch && ch.isTextBased()) {
           const starsBar = '★'.repeat(stars) + '☆'.repeat(5 - stars);
-          const container = createContainer({
-            color: stars >= 4 ? theme.colors.success : stars === 3 ? theme.colors.warning : theme.colors.danger,
-            title: `Nova Avaliação de Atendimento — ${stars}/5`,
+          const buyerAvatarUrl = interaction.user?.displayAvatarURL?.({ extension: 'png', size: 256 }) || null;
+          const ratingColor =
+            stars >= 4 ? theme.colors.success : stars === 3 ? theme.colors.warning : theme.colors.danger;
+
+          const logContainer = buildStandardContainer({
+            accentColor: ratingColor,
+            header: `### ${stars >= 3 ? getEmoji('like', '⭐') : getEmoji('dislike', '⚠️')} Nova Avaliação — ${stars}/5\n${starsBar}`,
             sections: [
               [
-                `**Nota:** ${starsBar} (${stars}/5)`,
-                `**Cliente:** <@${ticket.discord_id}>`,
-                `**Atendente:** ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : 'Equipe'}`,
-                `**Categoria:** ${ticket.category_label} • **Ticket:** #${ticket.ticket_id}`,
-                `**Comentário:** ${comment || 'Sem comentário adicional'}`,
+                '**Detalhes da Avaliação:**',
+                `-# Protocolo: \`#${ticket.ticket_id}\``,
+                `-# Cliente: <@${ticket.discord_id}>`,
+                `-# Atendente: ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : 'Equipe'}`,
+                `-# Categoria: ${ticket.category_label}`,
+                `-# Comentário: ${comment || 'Sem comentário adicional'}`,
               ].join('\n'),
             ],
-            footer: theme.formatDateBR(new Date()),
+            thumbnailUrl: buyerAvatarUrl,
+            footer: `${shieldEmoji} ${storeName} • ${formatTicketDateBR(new Date())}`,
           });
-          await ch.send(buildV2Payload(container)).catch(() => {});
+          await ch.send(buildV2Payload(logContainer)).catch(() => {});
         }
       }
 
       await interaction.reply(
-        buildStatusPayload({
+        buildNoticePayload({
           type: 'success',
-          title: `${getEmoji('check')} Avaliação Registrada`,
-          message: `Obrigado! Sua nota **${stars}/5** foi registrada com sucesso.`,
-          ephemeral: true,
+          emojiKey: 'verified',
+          title: 'Avaliação Registrada',
+          subtitle: `Obrigado pelo feedback! Sua nota **${stars}/5** foi salva com sucesso.`,
+          footer: `${shieldEmoji} Atendimento oficial ${storeName}.`,
         })
       );
       return true;
