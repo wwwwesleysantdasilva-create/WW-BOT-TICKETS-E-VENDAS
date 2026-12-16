@@ -63,13 +63,14 @@ function getTicketCategories() {
 }
 
 function buildCategoryKeyFromLabel(label, existingCategories = []) {
-  const base = String(label || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 24) || 'categoria';
+  const base =
+    String(label || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 24) || 'categoria';
 
   const existingKeys = new Set(existingCategories.map((c) => c.key));
   if (!existingKeys.has(base)) return base;
@@ -132,24 +133,26 @@ function getTicketPanelBannerPosition() {
   return BANNER_POSITIONS.includes(raw) ? raw : 'middle';
 }
 
-function resolveAccentColor(color, fallback = 0x5865f2) {
-  if (typeof color === 'number' && Number.isFinite(color)) return color;
-  if (typeof color === 'string') {
-    const hex = color.trim().replace(/^#/, '');
-    if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16);
-  }
-  return fallback;
-}
-
 function buildBannerGalleryBlock(bannerUrl) {
   return new MediaGalleryBuilder().addItems(
     new MediaGalleryItemBuilder().setURL(bannerUrl)
   );
 }
 
+function safeComponentEmoji(raw) {
+  if (!raw) return undefined;
+  if (typeof emojis.toComponent === 'function') {
+    const parsed = emojis.toComponent(raw);
+    if (parsed) return parsed;
+  }
+  const match = String(raw).trim().match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+  if (!match) return undefined;
+  return { animated: match[1] === 'a', name: match[2], id: match[3] };
+}
+
 // -------------------- PAINEL PUBLICO DE TICKETS (MENU DENTRO DO CONTAINER) --------------------
 
-function buildTicketPanelContainer() {
+function buildTicketPanelContainer({ preview = false } = {}) {
   const storeName = getSetting('store_name', 'WW SENSI');
   const title = getSetting('ticket_panel_title', `Central de Atendimento — ${storeName}`);
   const description = getSetting(
@@ -167,11 +170,6 @@ function buildTicketPanelContainer() {
 
   const categories = getTicketCategories();
   const container = new ContainerBuilder();
-
-  const accent = resolveAccentColor(theme.colors?.primary, null);
-  if (accent !== null) {
-    container.setAccentColor(accent);
-  }
 
   if (bannerUrl && bannerPos === 'top') {
     container.addMediaGalleryComponents(buildBannerGalleryBlock(bannerUrl));
@@ -201,17 +199,20 @@ function buildTicketPanelContainer() {
   }
 
   if (categories.length > 0) {
+    const ticketOptEmoji = safeComponentEmoji(emojis.tickets);
     const select = new StringSelectMenuBuilder()
-      .setCustomId('ticket_open_select')
+      .setCustomId(preview ? 'ticket_open_select_preview' : 'ticket_open_select')
       .setPlaceholder('Selecione a categoria do seu atendimento')
+      .setDisabled(Boolean(preview))
       .addOptions(
-        categories.slice(0, 25).map((c) =>
-          new StringSelectMenuOptionBuilder()
+        categories.slice(0, 25).map((c) => {
+          const opt = new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(c.label, 95))
             .setDescription(theme.truncate(c.description || 'Abrir atendimento', 95))
-            .setEmoji(emojis.toComponent(emojis.tickets))
-            .setValue(c.key)
-        )
+            .setValue(c.key);
+          if (ticketOptEmoji) opt.setEmoji(ticketOptEmoji);
+          return opt;
+        })
       );
 
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
