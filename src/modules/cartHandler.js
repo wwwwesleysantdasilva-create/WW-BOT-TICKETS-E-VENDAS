@@ -5,6 +5,7 @@ const {
   SeparatorSpacingSize,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
+  EmbedBuilder,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -17,6 +18,7 @@ const {
   MessageType,
   PermissionFlagsBits,
   AttachmentBuilder,
+  MessageFlags,
 } = require('discord.js');
 const QRCode = require('qrcode');
 const { getDb, getSettingBool, getSettingJson, getSettingNumber } = require('../database/db');
@@ -34,6 +36,7 @@ const {
 const { translateError } = require('../utils/errorTranslator');
 const salesService = require('./salesService');
 const dataCross = require('./dataCross');
+const customizerService = require('./customizerService');
 const { logEvent } = require('./auditService');
 const { generateChannelTranscript } = require('../utils/transcriptGenerator');
 
@@ -44,6 +47,7 @@ const FEEDBACK_URL = 'https://discord.com/channels/1457783825353412812/146577413
 const SUPPORT_CHANNEL_ID = '1458842555071336541';
 const SUPPORT_URL = 'https://discord.com/channels/1457783825353412812/1458842555071336541';
 const COMPANY_NAME = brandAssets.COMPANY_NAME || 'WW SENSI';
+const PRODUCT_PANEL_FOOTER = 'Todos carrinhos são registrados e possuem transcript automático';
 
 function getEmoji(key, fallback = '') {
   return (typeof emojis.get === 'function' ? emojis.get(key) : emojis[key]) || fallback;
@@ -120,7 +124,20 @@ function ensureCartSchemaExtensions() {
   if (!prodCols.includes('cart_description')) {
     db.exec('ALTER TABLE products ADD COLUMN cart_description TEXT');
   }
+  if (!prodCols.includes('accent_color')) {
+    db.exec('ALTER TABLE products ADD COLUMN accent_color TEXT');
+  }
   cartSchemaChecked = true;
+}
+
+function resolveProductAccentColor(product) {
+  const raw = String(product?.accent_color || '').trim();
+  if (raw) {
+    const norm = customizerService.normalizeHexColor(raw);
+    if (norm === 'NONE') return null;
+    if (norm && norm !== 'DEFAULT') return customizerService.parseHexColor(norm);
+  }
+  return customizerService.getAccentColor('product_panel', null);
 }
 
 function safeEmoji(input) {
@@ -211,7 +228,7 @@ function formatItemDisplayName(item) {
   return `${pName} — ${vName}`;
 }
 
-// -------------------- QR CODE COM LOGO EM BASE64 (BRAND ASSETS) --------------------
+// -------------------- QR CODE COM LOGO (CUSTOMIZER + FALLBACK) --------------------
 
 function getBrandLogoBuffer() {
   const candidates = [
@@ -238,6 +255,14 @@ function getBrandLogoBuffer() {
 }
 
 async function generateQrCodeWithLogoBuffer(pixText) {
+  if (typeof customizerService.generateBrandedQrBuffer === 'function') {
+    try {
+      return await customizerService.generateBrandedQrBuffer(pixText);
+    } catch {
+      // fallback abaixo
+    }
+  }
+
   const qrSize = 420;
   const baseQrBuffer = await QRCode.toBuffer(pixText, {
     type: 'png',
@@ -273,21 +298,6 @@ async function generateQrCodeWithLogoBuffer(pixText) {
       .png()
       .toBuffer();
   } catch {
-    // fallback silencioso se sharp nao estiver disponivel
-  }
-
-  try {
-    const Jimp = require('jimp');
-    const qrImg = await Jimp.read(baseQrBuffer);
-    const logoImg = await Jimp.read(logoBuffer);
-    const logoSize = 84;
-    logoImg.contain(logoSize, logoSize);
-    const x = Math.floor((qrImg.bitmap.width - logoSize) / 2);
-    const y = Math.floor((qrImg.bitmap.height - logoSize) / 2);
-    qrImg.composite(logoImg, x, y);
-    return await qrImg.getBufferAsync(Jimp.MIME_PNG);
-  } catch {
-    console.warn('[QR] Adicione "sharp" no package.json para embutir a logo no centro do QR Code.');
     return baseQrBuffer;
   }
 }
@@ -459,52 +469,41 @@ function saveCartItemsAndRecalculate(orderId, items, couponOverride = undefined)
   return salesService.getOrderById(orderId);
 }
 
-// -------------------- VITRINE PUBLICA DE PRODUTO (BOTOES DENTRO DO CONTAINER) --------------------
+// -------------------- VITRINE PUBLICA DE PRODUTO (V2 + EMBED CLÁSSICO + PRÉVIA) --------------------
 
-function buildProductPanelContainer(product) {
-  const container = new ContainerBuilder();
-
-  if (product.banner_url && /^https?:\/\//i.test(product.banner_url.trim())) {
-    container.addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(product.banner_url.trim()))
-    );
-  }
-
+function buildProductPanelParts(product, { preview = false } = {}) {
   const autoDeliveryOn =
     product.auto_delivery === undefined || product.auto_delivery === null
       ? true
       : Boolean(product.auto_delivery);
 
-  const resolvedDesc = resolveEmojiText(product.description);
+  const resolvedDesc = resolveEmojiText(product.description || '');
   const descContent = autoDeliveryOn
     ? `${emojis.deliveryStatusGrid}\n\n${resolvedDesc}`
     : resolvedDesc;
 
-  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(descContent, 3500)));
-
-  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
-
   const hidePreview = String(product.preview_url || '').trim().toUpperCase() === 'OFF';
+  const variations = Array.isArray(product.variations) ? product.variations : [];
   const actionRows = [];
   let priceStockContent = '';
 
-  if (product.variations.length === 1) {
-    const v = product.variations[0];
+  if (variations.length === 1) {
+    const v = variations[0];
     priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${UI_EMOJI.delivered}  Restam** ${formatShortStock(v)}\n-# Clique em Comprar`;
 
     const rowButtons = [
       makeButton({
-        customId: `buy_open:${product.id}:${v.id}`,
+        customId: preview ? `buy_open_preview:${product.id}:${v.id}` : `buy_open:${product.id}:${v.id}`,
         label: 'Comprar',
         style: ButtonStyle.Secondary,
-        disabled: v.stock.available <= 0,
+        disabled: !preview && v.stock.available <= 0,
       }),
     ];
 
     if (!hidePreview) {
       rowButtons.push(
         makeButton({
-          customId: `buy_preview:${product.id}`,
+          customId: preview ? `buy_preview_demo:${product.id}` : `buy_preview:${product.id}`,
           label: 'Preview',
           style: ButtonStyle.Primary,
         })
@@ -512,18 +511,18 @@ function buildProductPanelContainer(product) {
     }
 
     actionRows.push(new ActionRowBuilder().addComponents(rowButtons));
-  } else if (product.variations.length > 1) {
-    const lines = product.variations.map(
+  } else if (variations.length > 1) {
+    const lines = variations.map(
       (v) =>
         `**${v.name}** — **${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${UI_EMOJI.delivered} Restam** ${formatShortStock(v)}`
     );
     priceStockContent = `${lines.join('\n')}\n-# Selecione uma opção abaixo para comprar`;
 
     const select = new StringSelectMenuBuilder()
-      .setCustomId(`buy_select:${product.id}`)
+      .setCustomId(preview ? `buy_select_preview:${product.id}` : `buy_select:${product.id}`)
       .setPlaceholder('Selecione a opção desejada para comprar')
       .addOptions(
-        product.variations.slice(0, 25).map((v) =>
+        variations.slice(0, 25).map((v) =>
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
             .setDescription(theme.truncate(`Restam: ${formatShortStock(v)}`, 95))
@@ -536,7 +535,7 @@ function buildProductPanelContainer(product) {
       actionRows.push(
         new ActionRowBuilder().addComponents(
           makeButton({
-            customId: `buy_preview:${product.id}`,
+            customId: preview ? `buy_preview_demo:${product.id}` : `buy_preview:${product.id}`,
             label: 'Preview',
             style: ButtonStyle.Primary,
           })
@@ -547,6 +546,26 @@ function buildProductPanelContainer(product) {
     priceStockContent = `**${emojis.price} Valor** Em breve | **${UI_EMOJI.delivered}  Restam** 0\n-# Em breve disponível`;
   }
 
+  return { descContent, priceStockContent, actionRows };
+}
+
+function buildProductPanelContainer(product, { preview = false } = {}) {
+  const container = new ContainerBuilder();
+  const accent = resolveProductAccentColor(product);
+  if (accent !== null) {
+    container.setAccentColor(accent);
+  }
+
+  if (product.banner_url && /^https?:\/\//i.test(product.banner_url.trim())) {
+    container.addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(product.banner_url.trim()))
+    );
+  }
+
+  const { descContent, priceStockContent, actionRows } = buildProductPanelParts(product, { preview });
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(descContent, 3500)));
+  container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(theme.truncate(priceStockContent, 1800)));
 
   for (const row of actionRows) {
@@ -554,12 +573,37 @@ function buildProductPanelContainer(product) {
   }
 
   container.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
-
-  container.addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(`-# Leia Nossos **Termos** - ${COMPANY_NAME}`)
-  );
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${PRODUCT_PANEL_FOOTER}`));
 
   return container;
+}
+
+function buildProductPanelPayload(product, { preview = false, ephemeral = false } = {}) {
+  const mode =
+    typeof customizerService.getProductDisplayMode === 'function'
+      ? customizerService.getProductDisplayMode()
+      : 'V2';
+
+  if (mode === 'CLASSIC') {
+    const { descContent, priceStockContent, actionRows } = buildProductPanelParts(product, { preview });
+    const embed = new EmbedBuilder()
+      .setTitle(theme.truncate(resolveEmojiText(product.name || 'Produto'), 250))
+      .setDescription(theme.truncate(`${descContent}\n\n${priceStockContent}`, 4000))
+      .setFooter({ text: PRODUCT_PANEL_FOOTER });
+
+    const accent = resolveProductAccentColor(product);
+    if (accent !== null) embed.setColor(accent);
+
+    if (product.banner_url && /^https?:\/\//i.test(product.banner_url.trim())) {
+      embed.setImage(product.banner_url.trim());
+    }
+
+    const payload = { embeds: [embed], components: actionRows };
+    if (ephemeral) payload.flags = MessageFlags.Ephemeral;
+    return payload;
+  }
+
+  return buildV2Payload(buildProductPanelContainer(product, { preview }), { ephemeral });
 }
 
 async function publishProductPanel(client, productId, channelId) {
@@ -569,8 +613,8 @@ async function publishProductPanel(client, productId, channelId) {
   const channel = await client.channels.fetch(channelId);
   if (!channel || !channel.isTextBased()) throw new Error('Canal inválido.');
 
-  const container = buildProductPanelContainer(product);
-  const msg = await channel.send(buildV2Payload(container));
+  const payload = buildProductPanelPayload(product);
+  const msg = await channel.send(payload);
 
   salesService.updateProduct(productId, {
     panel_channel_id: channelId,
@@ -598,8 +642,25 @@ async function refreshProductPanel(client, productId, { strict = false } = {}) {
       return null;
     }
 
-    const container = buildProductPanelContainer(product);
-    await msg.edit(buildV2Payload(container));
+    const payload = buildProductPanelPayload(product);
+    try {
+      await msg.edit(payload);
+    } catch (editErr) {
+      // Se o modo alternou entre V2 e Embed Clássico, o Discord não permite converter in-place — reenvia limpo
+      const msgIsV2 = Boolean(msg.flags?.has(MessageFlags.IsComponentsV2));
+      const payloadIsV2 = Boolean((payload.flags || 0) & MessageFlags.IsComponentsV2);
+      if (msgIsV2 !== payloadIsV2) {
+        const newMsg = await channel.send(payload);
+        if (msg.deletable) await msg.delete().catch(() => {});
+        salesService.updateProduct(productId, {
+          panel_channel_id: channel.id,
+          panel_message_id: newMsg.id,
+        });
+        return { channelId: channel.id, messageId: newMsg.id };
+      }
+      throw editErr;
+    }
+
     return { channelId: product.panel_channel_id, messageId: product.panel_message_id };
   } catch (err) {
     if (strict) throw err;
@@ -624,6 +685,9 @@ function buildOrderCreatedComponents({ guildId, channelId, orderId }) {
       `### ${UI_EMOJI.verify} Seu pedido foi criado com sucesso\nCarrinho aberto em <#${channelId}>\n\n-# ID do Pedido \`${orderId}\``
     )
   );
+
+  const accent = customizerService.getAccentColor('cart', null);
+  if (accent !== null) createdContainer.setAccentColor(accent);
 
   return withOutsideRows(createdContainer, [goToCartRow]);
 }
@@ -695,6 +759,9 @@ function buildCartReviewComponents(order) {
     .addActionRowComponents(qtyRowInside)
     .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ID do Pedido \`${order.order_id}\``));
+
+  const accent = customizerService.getAccentColor('cart', null);
+  if (accent !== null) container.setAccentColor(accent);
 
   const outsideRows = [];
 
@@ -770,6 +837,9 @@ function buildPaymentMethodsComponents(order) {
         `**Itens** \`${totalQty}\`  |  **Total** \`${theme.formatCurrency(order.amount_net_cents)}\`\n### Produtos Selecionados\n${theme.truncate(productsLines, 1500)}`
       )
     );
+
+  const accent = customizerService.getAccentColor('cart', null);
+  if (accent !== null) container.setAccentColor(accent);
 
   const outsideRows = [
     new ActionRowBuilder().addComponents(
@@ -859,6 +929,9 @@ async function buildPixPaymentPayload(order) {
         `-# ${UI_EMOJI.waiting} **Aguardando pagamento** Não se preocupe a confirmação é automática.`
       )
     );
+
+  const accent = customizerService.getAccentColor('cart', null);
+  if (accent !== null) container.setAccentColor(accent);
 
   const row = new ActionRowBuilder().addComponents(
     makeButton({
@@ -1187,6 +1260,22 @@ async function handleCartInteraction(interaction) {
   ensureCartSchemaExtensions();
   const customId = interaction.customId || '';
 
+  // Interações de prévia no editor de produtos (não abrem carrinho real)
+  if (
+    (interaction.isButton() && (customId.startsWith('buy_open_preview:') || customId.startsWith('buy_preview_demo:'))) ||
+    (interaction.isStringSelectMenu() && customId.startsWith('buy_select_preview:'))
+  ) {
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'neutral',
+        title: `${UI_EMOJI.verify} Prévia da Vitrine`,
+        message: 'Os botões e opções desta vitrine estão funcionando normalmente (modo prévia — nenhum carrinho foi aberto).',
+        ephemeral: true,
+      })
+    );
+    return true;
+  }
+
   if (interaction.isButton() && customId.startsWith('buy_preview:')) {
     const productId = Number(customId.split(':')[1]);
     const product = salesService.getProductWithVariations(productId);
@@ -1219,7 +1308,7 @@ async function handleCartInteraction(interaction) {
     const isLink = /^https?:\/\/\S+$/i.test(preview);
 
     const previewContainer = createContainer({
-      color: null,
+      color: resolveProductAccentColor(product),
       title: `Preview — ${product.name}`,
       sections: isImage ? ['Confira a prévia do produto abaixo:'] : [preview],
       imageUrl: isImage ? preview : null,
@@ -1517,7 +1606,7 @@ async function handleCartInteraction(interaction) {
         .addOptions(options);
 
       const container = createContainer({
-        color: null,
+        color: customizerService.getAccentColor('cart', null),
         title: `${UI_EMOJI.pkg} Adicionar Produtos`,
         sections: ['Escolha abaixo o produto que deseja incluir neste pedido:'],
       });
@@ -1636,6 +1725,7 @@ async function handleCartInteraction(interaction) {
 module.exports = {
   getOrderItems,
   buildProductPanelContainer,
+  buildProductPanelPayload,
   buildOrderCreatedComponents,
   buildCartReviewComponents,
   buildPaymentMethodsComponents,
