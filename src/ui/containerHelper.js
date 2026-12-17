@@ -16,6 +16,50 @@ const {
 const theme = require('./theme');
 const emojis = require('./emojis');
 
+const PANEL_FILES_SYMBOL = Symbol('panelAttachedFiles');
+
+function isValidMediaUrl(url) {
+  return /^(https?:\/\/|attachment:\/\/)\S+$/i.test(String(url || '').trim());
+}
+
+function attachFiles(target, files = []) {
+  if (!target || typeof target !== 'object') return target;
+  const list = (Array.isArray(files) ? files : [files]).filter(Boolean);
+  if (list.length === 0) return target;
+  const existing = Array.isArray(target[PANEL_FILES_SYMBOL]) ? target[PANEL_FILES_SYMBOL] : [];
+  target[PANEL_FILES_SYMBOL] = [...existing, ...list];
+  return target;
+}
+
+function extractAttachedFiles(target) {
+  if (!target) return [];
+  const collected = [];
+  if (typeof target === 'object' && Array.isArray(target[PANEL_FILES_SYMBOL])) {
+    collected.push(...target[PANEL_FILES_SYMBOL]);
+  }
+  if (Array.isArray(target)) {
+    for (const item of target) {
+      if (item && typeof item === 'object' && Array.isArray(item[PANEL_FILES_SYMBOL])) {
+        collected.push(...item[PANEL_FILES_SYMBOL]);
+      }
+    }
+  }
+  return collected;
+}
+
+function mergeUniqueFiles(autoFiles = [], explicitFiles = []) {
+  const merged = [...autoFiles, ...explicitFiles].filter(Boolean);
+  const seen = new Set();
+  const unique = [];
+  for (const file of merged) {
+    const key = file?.name || (typeof file === 'string' ? file : null);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    unique.push(file);
+  }
+  return unique;
+}
+
 function resolveEmojiText(text) {
   if (typeof text !== 'string') return '';
   return typeof emojis.resolveText === 'function' ? emojis.resolveText(text) : text;
@@ -33,6 +77,7 @@ function resolveAccentColor(color) {
 
 function createContainer({
   color = null,
+  topImageUrl = null,
   title = '',
   subtitle = '',
   sections = [],
@@ -54,7 +99,21 @@ function createContainer({
 
   let hasBlock = false;
 
+  if (topImageUrl && isValidMediaUrl(topImageUrl)) {
+    container.addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(
+        new MediaGalleryItemBuilder().setURL(String(topImageUrl).trim())
+      )
+    );
+    hasBlock = true;
+  }
+
   if (title) {
+    if (hasBlock) {
+      container.addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      );
+    }
     const resolvedTitle = resolveEmojiText(theme.truncate(title, 240));
     const resolvedSub = subtitle ? resolveEmojiText(theme.truncate(subtitle, 600)) : '';
     const headerContent = resolvedSub ? `### ${resolvedTitle}\n${resolvedSub}` : `### ${resolvedTitle}`;
@@ -85,7 +144,7 @@ function createContainer({
     hasBlock = true;
   });
 
-  if (imageUrl && /^https?:\/\/\S+$/i.test(String(imageUrl).trim())) {
+  if (imageUrl && isValidMediaUrl(imageUrl)) {
     if (hasBlock) {
       container.addSeparatorComponents(
         new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
@@ -128,9 +187,14 @@ function createContainer({
 }
 
 function withOutsideRows(container, actionRows = []) {
+  const carriedFiles = extractAttachedFiles(container);
   const base = Array.isArray(container) ? container.filter(Boolean) : [container];
   const validRows = Array.isArray(actionRows) ? actionRows.filter(Boolean) : [];
-  return validRows.length > 0 ? [...base, ...validRows] : base.length === 1 ? base[0] : base;
+  const result = validRows.length > 0 ? [...base, ...validRows] : base.length === 1 ? base[0] : base;
+  if (carriedFiles.length > 0) {
+    attachFiles(result, carriedFiles);
+  }
+  return result;
 }
 
 function makeRedirectRow(url, label = 'Acessar', emojiKey = null) {
@@ -186,7 +250,8 @@ function buildFileComponents(list, files = []) {
 
 function buildV2Payload(containers, { ephemeral = false, files = [], allowedMentions = undefined } = {}) {
   const list = Array.isArray(containers) ? [...containers] : [containers];
-  const fileComponents = buildFileComponents(list, files);
+  const finalFiles = mergeUniqueFiles(extractAttachedFiles(containers), files);
+  const fileComponents = buildFileComponents(list, finalFiles);
   const flags = ephemeral
     ? MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral
     : MessageFlags.IsComponentsV2;
@@ -196,8 +261,8 @@ function buildV2Payload(containers, { ephemeral = false, files = [], allowedMent
     flags,
   };
 
-  if (files && files.length > 0) {
-    payload.files = files;
+  if (finalFiles.length > 0) {
+    payload.files = finalFiles;
   }
 
   if (allowedMentions !== undefined) {
@@ -209,12 +274,13 @@ function buildV2Payload(containers, { ephemeral = false, files = [], allowedMent
 
 function buildV2UpdatePayload(containers, { files = [], allowedMentions = undefined } = {}) {
   const list = Array.isArray(containers) ? [...containers] : [containers];
-  const fileComponents = buildFileComponents(list, files);
+  const finalFiles = mergeUniqueFiles(extractAttachedFiles(containers), files);
+  const fileComponents = buildFileComponents(list, finalFiles);
   const payload = {
     components: [...list, ...fileComponents],
   };
-  if (files && files.length > 0) {
-    payload.files = files;
+  if (finalFiles.length > 0) {
+    payload.files = finalFiles;
   }
   if (allowedMentions !== undefined) {
     payload.allowedMentions = allowedMentions;
@@ -278,6 +344,8 @@ function buildStatusPayload({
 }
 
 module.exports = {
+  attachFiles,
+  extractAttachedFiles,
   createContainer,
   withOutsideRows,
   makeRedirectRow,
