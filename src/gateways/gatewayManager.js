@@ -4,19 +4,31 @@ const PushinPayGateway = require('./pushinpay');
 const MercadoPagoGateway = require('./mercadopago');
 const EfiGateway = require('./efi');
 const AsaasGateway = require('./asaas');
+const AbacatePayGateway = require('./abacatepay');
+const PagBankGateway = require('./pagbank');
+const WooviGateway = require('./woovi');
+const InterGateway = require('./inter');
 
 const GATEWAY_CLASSES = {
   pushinpay: PushinPayGateway,
   mercadopago: MercadoPagoGateway,
   efi: EfiGateway,
   asaas: AsaasGateway,
+  abacatepay: AbacatePayGateway,
+  pagbank: PagBankGateway,
+  woovi: WooviGateway,
+  inter: InterGateway,
 };
 
 const GATEWAY_LABELS = {
   pushinpay: 'PushinPay',
   mercadopago: 'Mercado Pago',
-  efi: 'Efi Bank (Gerencianet)',
+  efi: 'Efí Bank (Gerencianet)',
   asaas: 'Asaas',
+  abacatepay: 'AbacatePay',
+  pagbank: 'PagBank',
+  woovi: 'Woovi (OpenPix)',
+  inter: 'Banco Inter (PJ)',
 };
 
 function getSupportedGateways() {
