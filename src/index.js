@@ -28,6 +28,8 @@ const salesService = require('./modules/salesService');
 const cartHandler = require('./modules/cartHandler');
 const ticketService = require('./modules/ticketService');
 const medDefense = require('./modules/medDefense');
+const customizerService = require('./modules/customizerService');
+const modService = require('./modules/modService');
 const { handlePanelInteraction } = require('./handlers/panelHandler');
 
 validateEnv();
@@ -55,12 +57,13 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildModeration,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.DirectMessages,
     ...(emojiIntent ? [emojiIntent] : []),
   ],
-  partials: [Partials.Channel, Partials.Message, Partials.User],
+  partials: [Partials.Channel, Partials.Message, Partials.User, Partials.GuildMember],
 });
 
 client.commands = new Collection();
@@ -195,6 +198,8 @@ async function handleQuickDossierInteractions(interaction) {
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`[BOT] Online como ${readyClient.user.tag} (${readyClient.user.id})`);
 
+  customizerService.applySavedBotPresence(readyClient);
+
   try {
     const syncedCount = await emojis.syncFromClient(readyClient, { force: true });
     console.log(`[EMOJIS] ${syncedCount} emoji(s) sincronizado(s) automaticamente.`);
@@ -226,6 +231,8 @@ client.once(Events.ClientReady, async (readyClient) => {
   await ticketService.syncTicketScheduleAnnouncement(readyClient, { force: false }).catch((err) => {
     console.warn('[TICKET-HOURS] Aviso na checagem inicial de expediente:', err.message);
   });
+
+  modService.startModSchedulers(readyClient);
 });
 
 for (const ev of [Events.GuildEmojiCreate, Events.GuildEmojiUpdate, Events.GuildEmojiDelete]) {
@@ -234,9 +241,35 @@ for (const ev of [Events.GuildEmojiCreate, Events.GuildEmojiUpdate, Events.Guild
   });
 }
 
+// Eventos de Moderação (Logs, Autorole, Anti-Link e Sticky Messages)
+client.on(Events.GuildMemberAdd, (member) => {
+  modService.handleGuildMemberAdd(member).catch((err) => console.warn('[MOD] GuildMemberAdd:', err.message));
+});
+
+client.on(Events.GuildMemberRemove, (member) => {
+  modService.handleGuildMemberRemove(member).catch((err) => console.warn('[MOD] GuildMemberRemove:', err.message));
+});
+
+client.on(Events.GuildMemberUpdate, (oldMember, newMember) => {
+  modService.handleGuildMemberUpdate(oldMember, newMember).catch((err) => console.warn('[MOD] GuildMemberUpdate:', err.message));
+});
+
+client.on(Events.GuildBanAdd, (ban) => {
+  modService.handleGuildBanAdd(ban).catch((err) => console.warn('[MOD] GuildBanAdd:', err.message));
+});
+
+client.on(Events.GuildBanRemove, (ban) => {
+  modService.handleGuildBanRemove(ban).catch((err) => console.warn('[MOD] GuildBanRemove:', err.message));
+});
+
+client.on(Events.MessageDelete, (message) => {
+  modService.handleMessageDelete(message).catch((err) => console.warn('[MOD] MessageDelete:', err.message));
+});
+
 client.on(Events.MessageCreate, (message) => {
   if (!message.guild || message.author?.bot) return;
   ticketService.recordTicketMessageActivity(message.channelId);
+  modService.handleMessageCreate(message).catch((err) => console.warn('[MOD] MessageCreate:', err.message));
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -286,6 +319,7 @@ async function gracefulShutdown(signal) {
   stopPaymentPoller();
   stopTicketInactivityJob();
   stopAutoBackupJob();
+  modService.stopModSchedulers();
   await stopWebhookServer();
   try {
     client.destroy();
