@@ -1550,13 +1550,23 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_gw_webhooks') {
-    const webhookBase = env.publicBaseUrl || 'https://SUA-URL-RAILWAY';
+    const rawBase = String(env.publicBaseUrl || '').trim().replace(/\/+$/, '');
+    const webhookBase = rawBase
+      ? /^https?:\/\//i.test(rawBase)
+        ? rawBase
+        : `https://${rawBase}`
+      : 'https://SUA-URL-RAILWAY';
+
     const webhookText = [
       'Cole a URL correspondente no painel do gateway:',
       `**PushinPay:** ${webhookBase}/webhooks/pushinpay?secret=SEU_WEBHOOK_SECRET`,
       `**Mercado Pago:** ${webhookBase}/webhooks/mercadopago?secret=SEU_WEBHOOK_SECRET`,
       `**Efí Bank:** ${webhookBase}/webhooks/efi?secret=SEU_WEBHOOK_SECRET`,
       `**Asaas:** ${webhookBase}/webhooks/asaas?secret=SEU_WEBHOOK_SECRET`,
+      `**AbacatePay:** ${webhookBase}/webhooks/abacatepay?secret=SEU_WEBHOOK_SECRET`,
+      `**PagBank:** ${webhookBase}/webhooks/pagbank?secret=SEU_WEBHOOK_SECRET`,
+      `**Woovi (OpenPix):** ${webhookBase}/webhooks/woovi?secret=SEU_WEBHOOK_SECRET`,
+      `**Banco Inter (PJ):** ${webhookBase}/webhooks/inter?secret=SEU_WEBHOOK_SECRET`,
     ].join('\n');
 
     await interaction.reply(
@@ -1590,33 +1600,129 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isStringSelectMenu() && customId === 'panel_gw_config') {
     const gw = interaction.values[0];
+    const savedCreds = gatewayManager.getGatewayCredentials(gw)?.credentials || {};
     const modal = new ModalBuilder()
       .setCustomId(`panel_modal_gw:${gw}`)
-      .setTitle(`Configurar ${gatewayManager.getGatewayLabel(gw)}`);
+      .setTitle(theme.truncate(`Configurar ${gatewayManager.getGatewayLabel(gw)}`, 45));
 
     if (gw === 'pushinpay') {
       modal.addComponents(
         makeTextInput({ customId: 'token', label: 'Bearer Token PushinPay', required: true }),
-        makeTextInput({ customId: 'base_url', label: 'Base URL (opcional)', placeholder: 'https://api.pushinpay.com.br/api' })
+        makeTextInput({
+          customId: 'base_url',
+          label: 'Base URL (opcional)',
+          placeholder: 'https://api.pushinpay.com.br/api',
+          value: savedCreds.base_url || '',
+        })
       );
     } else if (gw === 'mercadopago') {
       modal.addComponents(
         makeTextInput({ customId: 'access_token', label: 'Access Token (Produção)', required: true }),
-        makeTextInput({ customId: 'default_payer_email', label: 'E-mail padrão do pagador (opcional)', value: 'cliente@loja.com' })
+        makeTextInput({
+          customId: 'default_payer_email',
+          label: 'E-mail padrão do pagador (opcional)',
+          value: savedCreds.default_payer_email || 'cliente@loja.com',
+        })
       );
     } else if (gw === 'efi') {
       modal.addComponents(
         makeTextInput({ customId: 'client_id', label: 'Client ID Efí Bank', required: true }),
         makeTextInput({ customId: 'client_secret', label: 'Client Secret Efí Bank', required: true }),
-        makeTextInput({ customId: 'pix_key', label: 'Chave Pix cadastrada na Efí', required: true }),
+        makeTextInput({
+          customId: 'pix_key',
+          label: 'Chave Pix cadastrada na Efí',
+          value: savedCreds.pix_key || '',
+          required: true,
+        }),
         makeTextInput({ customId: 'cert_p12_base64', label: 'Certificado .p12 em Base64', style: TextInputStyle.Paragraph, required: true }),
         makeTextInput({ customId: 'cert_passphrase', label: 'Senha do Certificado (opcional)' })
       );
     } else if (gw === 'asaas') {
       modal.addComponents(
         makeTextInput({ customId: 'api_key', label: 'API Key Asaas', required: true }),
-        makeTextInput({ customId: 'default_customer_id', label: 'Customer ID padrão (opcional)' }),
-        makeTextInput({ customId: 'sandbox', label: 'Modo Sandbox? (true ou false)', value: 'false' })
+        makeTextInput({
+          customId: 'default_customer_id',
+          label: 'Customer ID padrão (opcional)',
+          value: savedCreds.default_customer_id || '',
+        }),
+        makeTextInput({
+          customId: 'sandbox',
+          label: 'Modo Sandbox? (true ou false)',
+          value: savedCreds.sandbox ? 'true' : 'false',
+        })
+      );
+    } else if (gw === 'abacatepay') {
+      modal.addComponents(
+        makeTextInput({ customId: 'api_key', label: 'API Key AbacatePay', required: true }),
+        makeTextInput({
+          customId: 'webhook_secret',
+          label: 'Webhook Secret (opcional)',
+          placeholder: 'Vazio = usa WEBHOOK_SECRET do bot',
+        }),
+        makeTextInput({
+          customId: 'base_url',
+          label: 'Base URL (opcional)',
+          placeholder: 'https://api.abacatepay.com',
+          value: savedCreds.base_url || '',
+        })
+      );
+    } else if (gw === 'pagbank') {
+      modal.addComponents(
+        makeTextInput({ customId: 'token', label: 'Token PagBank (Produção ou Sandbox)', required: true }),
+        makeTextInput({
+          customId: 'default_payer_tax_id',
+          label: 'CPF/CNPJ padrão do pagador',
+          placeholder: 'Apenas números (não use o próprio CPF)',
+          value: savedCreds.default_payer_tax_id || '',
+          required: true,
+        }),
+        makeTextInput({
+          customId: 'default_payer_email',
+          label: 'E-mail padrão do pagador (opcional)',
+          value: savedCreds.default_payer_email || 'cliente@loja.com',
+        }),
+        makeTextInput({
+          customId: 'sandbox',
+          label: 'Modo Sandbox? (true ou false)',
+          value: savedCreds.sandbox ? 'true' : 'false',
+        })
+      );
+    } else if (gw === 'woovi') {
+      modal.addComponents(
+        makeTextInput({ customId: 'app_id', label: 'AppID Woovi (OpenPix)', required: true }),
+        makeTextInput({
+          customId: 'webhook_secret',
+          label: 'Webhook Secret / Auth (opcional)',
+          placeholder: 'Vazio = usa WEBHOOK_SECRET do bot',
+        }),
+        makeTextInput({
+          customId: 'sandbox',
+          label: 'Modo Sandbox? (true ou false)',
+          value: savedCreds.sandbox ? 'true' : 'false',
+        })
+      );
+    } else if (gw === 'inter') {
+      modal.addComponents(
+        makeTextInput({ customId: 'client_id', label: 'Client ID Banco Inter', required: true }),
+        makeTextInput({ customId: 'client_secret', label: 'Client Secret Banco Inter', required: true }),
+        makeTextInput({
+          customId: 'pix_key',
+          label: 'Chave Pix cadastrada no Inter',
+          value: savedCreds.pix_key || '',
+          required: true,
+        }),
+        makeTextInput({
+          customId: 'cert_crt',
+          label: 'Certificado (.crt) PEM ou Base64',
+          style: TextInputStyle.Paragraph,
+          required: true,
+        }),
+        makeTextInput({
+          customId: 'cert_key',
+          label: 'Chave Privada (.key) PEM ou Base64',
+          style: TextInputStyle.Paragraph,
+          required: true,
+        })
       );
     }
 
@@ -1631,6 +1737,9 @@ async function handlePanelInteraction(interaction) {
       const val = field.value.trim();
       if (key === 'sandbox') {
         creds[key] = val.toLowerCase() === 'true';
+      } else if (key === 'default_payer_tax_id') {
+        const digits = val.replace(/\D/g, '');
+        if (digits) creds[key] = digits;
       } else if (val) {
         creds[key] = val;
       }
