@@ -8,7 +8,14 @@ let serverInstance = null;
 function startWebhookServer({ client, onPaymentConfirmed }) {
   const app = express();
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true }));
 
   app.get('/health', (_req, res) => {
