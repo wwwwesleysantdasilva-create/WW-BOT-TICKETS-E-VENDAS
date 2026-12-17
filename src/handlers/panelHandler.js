@@ -31,12 +31,14 @@ const { env, paths } = require('../config/env');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
 const {
+  attachFiles,
   createContainer,
   withOutsideRows,
   buildV2Payload,
   buildV2UpdatePayload,
   buildStatusPayload,
 } = require('../ui/containerHelper');
+const panelDashboard = require('../ui/panelDashboard');
 const { ensureAdmin } = require('../utils/permissions');
 const { translateError } = require('../utils/errorTranslator');
 const gatewayManager = require('../gateways/gatewayManager');
@@ -252,6 +254,15 @@ function isInteractionMessageV2(interaction) {
   return Boolean(interaction.message?.flags?.has(MessageFlags.IsComponentsV2));
 }
 
+async function getDashSafe(tab) {
+  try {
+    return await panelDashboard.renderDashboardAttachment(tab);
+  } catch (err) {
+    console.error(`[PanelDashboard] Erro ao gerar aba ${tab}:`, err.message);
+    return null;
+  }
+}
+
 async function respondPanelView(interaction, viewOrData, { alreadyDeferred = false } = {}) {
   const isWrapped =
     viewOrData &&
@@ -270,7 +281,7 @@ async function respondPanelView(interaction, viewOrData, { alreadyDeferred = fal
 
   if (canUpdateInPlace && msgIsV2 === isV2) {
     const updateData = isV2 ? buildV2UpdatePayload(payload) : { ...payload };
-    if (hasAttachments) {
+    if (hasAttachments || (Array.isArray(updateData.files) && updateData.files.length > 0)) {
       updateData.attachments = [];
     }
     if (alreadyDeferred) {
@@ -444,9 +455,9 @@ async function autoCreateServerChannels(guild) {
   return summary;
 }
 
-// -------------------- VIEWS DO PAINEL (SELECT MENUS -> 2 BOTOES POR LINHA) --------------------
+// -------------------- VIEWS DO PAINEL (DASHBOARD LIQUID GLASS) --------------------
 
-function buildHomeView() {
+function assembleHomeView(dash = null) {
   const db = getDb();
   const storeName = getSetting('store_name', 'WW SENSI');
   const activeGw = gatewayManager.getActiveGatewayName();
@@ -483,15 +494,29 @@ function buildHomeView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.store} Painel — ${storeName}`,
     sections: [overview],
     footer: `Volume ${paths.dataDir}`,
   });
 
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
   return withOutsideRows(container, outsideRows);
 }
 
-function buildBankView() {
+// Mantido síncrono para compatibilidade direta com /painel (usa cache em RAM)
+function buildHomeView() {
+  const dash = panelDashboard.getCachedDashboardAttachment('home');
+  return assembleHomeView(dash);
+}
+
+async function buildHomeViewAsync() {
+  const dash = await getDashSafe('home');
+  return assembleHomeView(dash);
+}
+
+async function buildBankView() {
+  const dash = await getDashSafe('bank');
   const list = gatewayManager.listConfiguredGateways();
   const active = gatewayManager.getActiveGatewayName();
   const rawFallback = gatewayManager.getFallbackGatewayName();
@@ -553,10 +578,13 @@ function buildBankView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.gateways} Banco — Gateways Pix`,
     sections: [lines],
     footer: 'Credenciais criptografadas em AES-256-GCM.',
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(configSelect),
@@ -570,7 +598,8 @@ function buildBankView() {
   ]);
 }
 
-function buildEcommerceView() {
+async function buildEcommerceView() {
+  const dash = await getDashSafe('ecommerce');
   const products = salesService.listProducts(true);
   const coupons = salesService.listCoupons();
   const activeCoupons = coupons.filter((c) => c.is_active).length;
@@ -616,18 +645,21 @@ function buildEcommerceView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('product_panel', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.store} E-commerce`,
     sections: [summary],
     footer: `${products.length} produto(s) ativo(s) • ${activeCoupons} cupom(ns) ativo(s)`,
   });
 
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
   return withOutsideRows(container, outsideRows);
 }
 
-function buildProductDetailViewData(productId) {
+// Exceção preservada: exibe a prévia real do produto sem sobrepor o banner da dashboard
+async function buildProductDetailViewData(productId) {
   ensureProductCartDescriptionColumn();
   const product = salesService.getProductWithVariations(productId);
-  if (!product || !product.is_active) return { isV2: true, payload: buildEcommerceView() };
+  if (!product || !product.is_active) return { isV2: true, payload: await buildEcommerceView() };
 
   const isPublished = Boolean(product.panel_channel_id && product.panel_message_id);
   const autoDeliveryOn =
@@ -678,7 +710,6 @@ function buildProductDetailViewData(productId) {
     ])
   );
 
-  // Modo Embed Clássico: mostra o Embed Clássico REAL logo acima dos botões de edição
   if (customizerService.getProductDisplayMode() === 'CLASSIC' && typeof cartHandler.buildProductPanelPayload === 'function') {
     const classic = cartHandler.buildProductPanelPayload(product, { preview: true });
     const embed = classic.embeds?.[0]
@@ -713,10 +744,11 @@ function buildProductDetailViewData(productId) {
   };
 }
 
-function buildProductColorViewData(productId) {
+// Exceção preservada: edição de cor mostra a prévia real do produto
+async function buildProductColorViewData(productId) {
   ensureProductCartDescriptionColumn();
   const product = salesService.getProductWithVariations(productId);
-  if (!product || !product.is_active) return { isV2: true, payload: buildEcommerceView() };
+  if (!product || !product.is_active) return { isV2: true, payload: await buildEcommerceView() };
 
   const currentRaw = product.accent_color || 'DEFAULT';
 
@@ -774,10 +806,11 @@ function buildProductColorViewData(productId) {
   };
 }
 
-function buildProductPublishSelectView(productId, currentChannelId) {
+async function buildProductPublishSelectView(productId, currentChannelId) {
   const product = salesService.getProductWithVariations(productId);
   if (!product) return buildEcommerceView();
 
+  const dash = await getDashSafe('ecommerce');
   const desc = `Selecione o canal onde a vitrine de **${product.name}** será publicada.\nCanal atual: <#${currentChannelId}>`;
 
   const channelSelect = new ChannelSelectMenuBuilder()
@@ -787,9 +820,12 @@ function buildProductPublishSelectView(productId, currentChannelId) {
 
   const container = createContainer({
     color: customizerService.getAccentColor('product_panel', null),
+    topImageUrl: dash?.url || null,
     title: `${UI_EMOJI.ok} Publicar — ${product.name}`,
     sections: [desc],
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(channelSelect),
@@ -800,9 +836,11 @@ function buildProductPublishSelectView(productId, currentChannelId) {
   ]);
 }
 
-function buildVariationDetailView(variationId) {
+async function buildVariationDetailView(variationId) {
   const v = salesService.getVariationById(variationId);
   if (!v || !v.is_active) return buildEcommerceView();
+
+  const dash = await getDashSafe('ecommerce');
 
   const infoText = [
     `**Variação:** #${v.id} ${v.name}`,
@@ -847,10 +885,13 @@ function buildVariationDetailView(variationId) {
 
   const container = createContainer({
     color: customizerService.getAccentColor('product_panel', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.stock} Variação — ${v.name}`,
     sections,
     footer: `Produto #${v.product_id} | Alterações sincronizam automaticamente.`,
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(roleSelect),
@@ -858,7 +899,8 @@ function buildVariationDetailView(variationId) {
   ]);
 }
 
-function buildCouponsView() {
+async function buildCouponsView() {
+  const dash = await getDashSafe('ecommerce');
   const coupons = salesService.listCoupons();
   const productsMap = new Map(salesService.listProducts(false).map((p) => [Number(p.id), p.name]));
 
@@ -910,14 +952,17 @@ function buildCouponsView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.coupons} Cupons — E-commerce`,
     sections: [text],
   });
 
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
   return withOutsideRows(container, outsideRows);
 }
 
-function buildCouponCreateView(selectedProductId = null) {
+async function buildCouponCreateView(selectedProductId = null) {
+  const dash = await getDashSafe('ecommerce');
   const products = salesService.listProducts(true);
   const selectedProd = selectedProductId
     ? products.find((p) => Number(p.id) === Number(selectedProductId))
@@ -952,9 +997,12 @@ function buildCouponCreateView(selectedProductId = null) {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.coupons} Novo Cupom de Desconto`,
     sections: [infoText],
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(prodSelect),
@@ -966,7 +1014,8 @@ function buildCouponCreateView(selectedProductId = null) {
   ]);
 }
 
-function buildTicketHoursView() {
+async function buildTicketHoursView() {
+  const dash = await getDashSafe('tickets');
   const cfg = ticketService.getTicketHoursConfig();
   const hoursPreview = ticketService.buildTicketHoursBlock();
 
@@ -986,10 +1035,13 @@ function buildTicketHoursView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('ticket_panel', null),
+    topImageUrl: dash?.url || null,
     title: `${UI_EMOJI.clock} Horários e Expediente`,
     sections: [statusLines, `**Prévia na Embed**\n${hoursPreview}`],
     footer: 'Quando o expediente vira, o bot apaga o aviso anterior e posta um novo.',
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(channelSelect),
@@ -1030,7 +1082,7 @@ function buildTicketHoursView() {
   ]);
 }
 
-function buildTicketsView(options = {}) {
+async function buildTicketsView(options = {}) {
   const mode = typeof options === 'string' ? options : options?.mode || null;
   const categories = ticketService.getTicketCategories();
   const panelCh = getSetting('ticket_panel_channel_id', '');
@@ -1076,6 +1128,7 @@ function buildTicketsView(options = {}) {
     return withOutsideRows(previewList[0], [...previewList.slice(1), ...rows]);
   }
 
+  // Prévia real do embed de tickets (preservada sem sobrepor imagem)
   const sampleContainer = ticketService.buildTicketPanelContainer({ preview: true });
   const outsideRows = [];
 
@@ -1191,7 +1244,8 @@ function buildTicketsView(options = {}) {
   return withOutsideRows(sampleContainer, outsideRows);
 }
 
-function buildTicketPublishSelectView(currentChannelId) {
+async function buildTicketPublishSelectView(currentChannelId) {
+  const dash = await getDashSafe('tickets');
   const desc = `Selecione o canal para enviar o **Painel de Tickets**.\nCanal atual: <#${currentChannelId}>`;
 
   const channelSelect = new ChannelSelectMenuBuilder()
@@ -1201,9 +1255,12 @@ function buildTicketPublishSelectView(currentChannelId) {
 
   const container = createContainer({
     color: customizerService.getAccentColor('ticket_panel', null),
+    topImageUrl: dash?.url || null,
     title: `${UI_EMOJI.ok} Publicar Painel de Tickets`,
     sections: [desc],
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(channelSelect),
@@ -1216,7 +1273,8 @@ function buildTicketPublishSelectView(currentChannelId) {
 
 // ---- CONFIGURACOES (REGRAS + CANAIS E CARGOS NO MESMO AMBIENTE) ----
 
-function buildConfigView() {
+async function buildConfigView() {
+  const dash = await getDashSafe('config');
   const requireEmail = getSettingBool('require_email', false);
   const storeName = getSetting('store_name', 'WW SENSI');
   const pixExp = getSettingNumber('pix_expiration_minutes', 15);
@@ -1255,9 +1313,12 @@ function buildConfigView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${UI_EMOJI.config} Configurações`,
     sections: [rulesSection, channelsSection],
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(
     container,
@@ -1278,7 +1339,8 @@ function buildConfigView() {
   );
 }
 
-function buildChannelsMainSelectView() {
+async function buildChannelsMainSelectView() {
+  const dash = await getDashSafe('config');
   const fmtCh = (key) => {
     const val = getSetting(key, '');
     return val ? `<#${val}>` : 'Não definido';
@@ -1313,9 +1375,12 @@ function buildChannelsMainSelectView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.roles} Canais e Logs (1/2)`,
     sections: [lines],
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(selCartCat),
@@ -1329,7 +1394,8 @@ function buildChannelsMainSelectView() {
   ]);
 }
 
-function buildChannelsLogs2SelectView() {
+async function buildChannelsLogs2SelectView() {
+  const dash = await getDashSafe('config');
   const fmtCh = (key) => {
     const val = getSetting(key, '');
     return val ? `<#${val}>` : 'Não definido';
@@ -1364,9 +1430,12 @@ function buildChannelsLogs2SelectView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.audit} Canais e Logs (2/2)`,
     sections: [lines],
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(selLogTickets),
@@ -1380,7 +1449,8 @@ function buildChannelsLogs2SelectView() {
   ]);
 }
 
-function buildRolesSelectView() {
+async function buildRolesSelectView() {
+  const dash = await getDashSafe('config');
   const staffRoles = getSettingJson('staff_role_ids', []);
   const adminRoles = getSettingJson('admin_role_ids', []);
 
@@ -1403,9 +1473,12 @@ function buildRolesSelectView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.roles} Cargos Staff e Admin`,
     sections: [lines],
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(staffSelect),
@@ -1418,7 +1491,8 @@ function buildRolesSelectView() {
   ]);
 }
 
-function buildStatusView() {
+async function buildStatusView() {
+  const dash = await getDashSafe('status');
   const db = getDb();
   const revToday = db
     .prepare("SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND date(paid_at) = date('now')")
@@ -1456,9 +1530,12 @@ function buildStatusView() {
 
   const container = createContainer({
     color: customizerService.getAccentColor('global', null),
+    topImageUrl: dash?.url || null,
     title: `${emojis.ranking} Status — Financeiro e Sistema`,
     sections: [finText, sysText],
   });
+
+  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(
     container,
@@ -1469,8 +1546,9 @@ function buildStatusView() {
   );
 }
 
-function buildCustomizarView() {
-  return customizerService.buildCustomizerHomeView();
+async function buildCustomizarView() {
+  const view = await customizerService.buildCustomizerHomeView();
+  return panelDashboard.injectDashboardIntoView(view, 'customizar');
 }
 
 // -------------------- ROTEADOR DE INTERACOES DO PAINEL --------------------
@@ -1505,12 +1583,25 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId.startsWith('panel_nav:')) {
     const view = customId.split(':')[1];
     if (view === 'test') {
-      await respondPanelView(interaction, testHandler.buildTestView(interaction.user.id));
+      const testView = await panelDashboard.injectDashboardIntoView(
+        testHandler.buildTestView(interaction.user.id),
+        'test'
+      );
+      await respondPanelView(interaction, testView);
+      return true;
+    }
+
+    if (view === 'mod') {
+      const modView = await panelDashboard.injectDashboardIntoView(
+        modService.buildModHomeView(),
+        'mod'
+      );
+      await respondPanelView(interaction, modView);
       return true;
     }
 
     const map = {
-      home: buildHomeView,
+      home: buildHomeViewAsync,
       bank: buildBankView,
       gateways: buildBankView,
       ecommerce: buildEcommerceView,
@@ -1523,10 +1614,9 @@ async function handlePanelInteraction(interaction) {
       status: buildStatusView,
       stats: buildStatusView,
       customizar: buildCustomizarView,
-      mod: modService.buildModHomeView,
     };
-    const builder = map[view] || buildHomeView;
-    await respondPanelView(interaction, builder());
+    const builder = map[view] || buildHomeViewAsync;
+    await respondPanelView(interaction, await builder());
     return true;
   }
 
@@ -1537,7 +1627,7 @@ async function handlePanelInteraction(interaction) {
     if (gatewayManager.getFallbackGatewayName() === selected) {
       gatewayManager.setFallbackGateway('');
     }
-    await respondPanelView(interaction, buildBankView());
+    await respondPanelView(interaction, await buildBankView());
     return true;
   }
 
@@ -1545,7 +1635,7 @@ async function handlePanelInteraction(interaction) {
     const val = interaction.values[0];
     const active = gatewayManager.getActiveGatewayName();
     gatewayManager.setFallbackGateway(val === 'NONE' || val === active ? '' : val);
-    await respondPanelView(interaction, buildBankView());
+    await respondPanelView(interaction, await buildBankView());
     return true;
   }
 
@@ -1745,7 +1835,7 @@ async function handlePanelInteraction(interaction) {
       }
     }
     gatewayManager.saveGatewayCredentials(gw, creds, true);
-    await respondPanelView(interaction, buildBankView());
+    await respondPanelView(interaction, await buildBankView());
     return true;
   }
 
@@ -1777,31 +1867,31 @@ async function handlePanelInteraction(interaction) {
       previewUrl: interaction.fields.getTextInputValue('preview_url') || null,
     });
     getDb().prepare('UPDATE products SET cart_description = ? WHERE id = ?').run(cartDescription, prod.id);
-    await respondPanelView(interaction, buildProductDetailViewData(prod.id));
+    await respondPanelView(interaction, await buildProductDetailViewData(prod.id));
     return true;
   }
 
   if (interaction.isStringSelectMenu() && customId === 'panel_prod_manage') {
-    await respondPanelView(interaction, buildProductDetailViewData(Number(interaction.values[0])));
+    await respondPanelView(interaction, await buildProductDetailViewData(Number(interaction.values[0])));
     return true;
   }
 
   if (interaction.isButton() && customId.startsWith('panel_prod_back:')) {
     const prodId = Number(customId.split(':')[1]);
-    await respondPanelView(interaction, buildProductDetailViewData(prodId));
+    await respondPanelView(interaction, await buildProductDetailViewData(prodId));
     return true;
   }
 
   if (interaction.isButton() && customId.startsWith('panel_var_back:')) {
     const varId = Number(customId.split(':')[1]);
-    await respondPanelView(interaction, buildVariationDetailView(varId));
+    await respondPanelView(interaction, await buildVariationDetailView(varId));
     return true;
   }
 
-  // ---- COR LATERAL DO PRODUTO (SELETOR DE CORES PRONTAS + HEX EM TEMPO REAL) ----
+  // ---- COR LATERAL DO PRODUTO ----
   if (interaction.isButton() && customId.startsWith('panel_prod_color:')) {
     const prodId = Number(customId.split(':')[1]);
-    await respondPanelView(interaction, buildProductColorViewData(prodId));
+    await respondPanelView(interaction, await buildProductColorViewData(prodId));
     return true;
   }
 
@@ -1810,7 +1900,7 @@ async function handlePanelInteraction(interaction) {
     const picked = interaction.values[0];
     const savedVal = picked === 'DEFAULT' ? null : picked;
     salesService.updateProduct(prodId, { accent_color: savedVal });
-    await respondPanelView(interaction, buildProductColorViewData(prodId));
+    await respondPanelView(interaction, await buildProductColorViewData(prodId));
     cartHandler.refreshProductPanel(interaction.client, prodId).catch(() => {});
     return true;
   }
@@ -1853,7 +1943,7 @@ async function handlePanelInteraction(interaction) {
 
     const savedVal = norm === 'DEFAULT' ? null : norm;
     salesService.updateProduct(prodId, { accent_color: savedVal });
-    await respondPanelView(interaction, buildProductColorViewData(prodId));
+    await respondPanelView(interaction, await buildProductColorViewData(prodId));
     cartHandler.refreshProductPanel(interaction.client, prodId).catch(() => {});
     return true;
   }
@@ -1864,7 +1954,7 @@ async function handlePanelInteraction(interaction) {
     if (!prod) return true;
     const current = prod.auto_delivery === undefined || prod.auto_delivery === null ? true : Boolean(prod.auto_delivery);
     salesService.updateProduct(prodId, { auto_delivery: !current });
-    await respondPanelView(interaction, buildProductDetailViewData(prodId));
+    await respondPanelView(interaction, await buildProductDetailViewData(prodId));
     cartHandler.refreshProductPanel(interaction.client, prodId).catch(() => {});
     return true;
   }
@@ -1933,7 +2023,7 @@ async function handlePanelInteraction(interaction) {
     });
     getDb().prepare('UPDATE products SET cart_description = ? WHERE id = ?').run(cartDescription, prodId);
 
-    await respondPanelView(interaction, buildProductDetailViewData(prodId));
+    await respondPanelView(interaction, await buildProductDetailViewData(prodId));
     cartHandler.refreshProductPanel(interaction.client, prodId).catch(() => {});
     return true;
   }
@@ -1949,13 +2039,13 @@ async function handlePanelInteraction(interaction) {
       }
     }
     salesService.deleteProduct(prodId);
-    await respondPanelView(interaction, buildEcommerceView());
+    await respondPanelView(interaction, await buildEcommerceView());
     return true;
   }
 
   if (interaction.isButton() && customId.startsWith('panel_prod_publish:')) {
     const prodId = Number(customId.split(':')[1]);
-    await respondPanelView(interaction, buildProductPublishSelectView(prodId, interaction.channelId));
+    await respondPanelView(interaction, await buildProductPublishSelectView(prodId, interaction.channelId));
     return true;
   }
 
@@ -1965,7 +2055,7 @@ async function handlePanelInteraction(interaction) {
     try {
       const sentMsg = await cartHandler.publishProductPanel(interaction.client, prodId, chId);
       const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
-      await respondPanelView(interaction, buildProductDetailViewData(prodId));
+      await respondPanelView(interaction, await buildProductDetailViewData(prodId));
       await interaction.followUp(
         buildStatusPayload({
           type: 'success',
@@ -1995,7 +2085,7 @@ async function handlePanelInteraction(interaction) {
     try {
       const sentMsg = await cartHandler.publishProductPanel(interaction.client, prodId, chId);
       const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
-      await respondPanelView(interaction, buildProductDetailViewData(prodId));
+      await respondPanelView(interaction, await buildProductDetailViewData(prodId));
       await interaction.followUp(
         buildStatusPayload({
           type: 'success',
@@ -2071,14 +2161,14 @@ async function handlePanelInteraction(interaction) {
       roleId: null,
       description: varDesc,
     });
-    await respondPanelView(interaction, buildVariationDetailView(created.id));
+    await respondPanelView(interaction, await buildVariationDetailView(created.id));
     cartHandler.refreshProductPanel(interaction.client, prodId).catch(() => {});
     return true;
   }
 
   if (interaction.isStringSelectMenu() && customId.startsWith('panel_var_manage:')) {
     const varId = Number(interaction.values[0]);
-    await respondPanelView(interaction, buildVariationDetailView(varId));
+    await respondPanelView(interaction, await buildVariationDetailView(varId));
     return true;
   }
 
@@ -2130,7 +2220,7 @@ async function handlePanelInteraction(interaction) {
       low_stock_alert: Number.isFinite(alertRaw) && alertRaw >= 0 ? Math.round(alertRaw) : current.low_stock_alert,
     });
 
-    await respondPanelView(interaction, buildVariationDetailView(varId));
+    await respondPanelView(interaction, await buildVariationDetailView(varId));
     cartHandler.refreshProductPanel(interaction.client, updated.product_id).catch(() => {});
     return true;
   }
@@ -2139,7 +2229,7 @@ async function handlePanelInteraction(interaction) {
     const varId = Number(customId.split(':')[1]);
     const roleId = interaction.values[0];
     const v = salesService.updateVariation(varId, { role_id: roleId });
-    await respondPanelView(interaction, buildVariationDetailView(varId));
+    await respondPanelView(interaction, await buildVariationDetailView(varId));
     if (v) cartHandler.refreshProductPanel(interaction.client, v.product_id).catch(() => {});
     return true;
   }
@@ -2147,7 +2237,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId.startsWith('panel_var_role_clear:')) {
     const varId = Number(customId.split(':')[1]);
     const v = salesService.updateVariation(varId, { role_id: null });
-    await respondPanelView(interaction, buildVariationDetailView(varId));
+    await respondPanelView(interaction, await buildVariationDetailView(varId));
     if (v) cartHandler.refreshProductPanel(interaction.client, v.product_id).catch(() => {});
     return true;
   }
@@ -2155,7 +2245,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId.startsWith('panel_var_delete:')) {
     const [, prodId, varId] = customId.split(':');
     salesService.deleteVariation(Number(varId));
-    await respondPanelView(interaction, buildProductDetailViewData(Number(prodId)));
+    await respondPanelView(interaction, await buildProductDetailViewData(Number(prodId)));
     cartHandler.refreshProductPanel(interaction.client, Number(prodId)).catch(() => {});
     return true;
   }
@@ -2179,7 +2269,7 @@ async function handlePanelInteraction(interaction) {
     const varId = Number(customId.split(':')[1]);
     salesService.addUnitStock(varId, interaction.fields.getTextInputValue('lines'));
     const v = salesService.getVariationById(varId);
-    await respondPanelView(interaction, buildVariationDetailView(varId));
+    await respondPanelView(interaction, await buildVariationDetailView(varId));
     if (v) cartHandler.refreshProductPanel(interaction.client, v.product_id).catch(() => {});
     return true;
   }
@@ -2204,7 +2294,7 @@ async function handlePanelInteraction(interaction) {
     const varId = Number(customId.split(':')[1]);
     const removed = salesService.clearAvailableUnitStock(varId);
     const v = salesService.getVariationById(varId);
-    await respondPanelView(interaction, buildVariationDetailView(varId));
+    await respondPanelView(interaction, await buildVariationDetailView(varId));
     if (v) cartHandler.refreshProductPanel(interaction.client, v.product_id).catch(() => {});
     await interaction.followUp(
       buildStatusPayload({
@@ -2248,21 +2338,21 @@ async function handlePanelInteraction(interaction) {
       fixed_content: interaction.fields.getTextInputValue('fixed_content'),
       max_sales: Number.isFinite(maxSales) && maxSales > 0 ? maxSales : null,
     });
-    await respondPanelView(interaction, buildVariationDetailView(varId));
+    await respondPanelView(interaction, await buildVariationDetailView(varId));
     cartHandler.refreshProductPanel(interaction.client, v.product_id).catch(() => {});
     return true;
   }
 
   // ---- CUPONS ----
   if (interaction.isButton() && customId === 'panel_coupon_create') {
-    await respondPanelView(interaction, buildCouponCreateView(null));
+    await respondPanelView(interaction, await buildCouponCreateView(null));
     return true;
   }
 
   if (interaction.isStringSelectMenu() && customId === 'panel_coupon_pick_prod') {
     const picked = interaction.values[0];
     const prodId = picked === 'GLOBAL' ? null : Number(picked);
-    await respondPanelView(interaction, buildCouponCreateView(prodId));
+    await respondPanelView(interaction, await buildCouponCreateView(prodId));
     return true;
   }
 
@@ -2329,7 +2419,7 @@ async function handlePanelInteraction(interaction) {
       productId,
     });
 
-    await respondPanelView(interaction, buildCouponsView());
+    await respondPanelView(interaction, await buildCouponsView());
     return true;
   }
 
@@ -2337,13 +2427,13 @@ async function handlePanelInteraction(interaction) {
     const [op, code] = interaction.values[0].split(':');
     if (op === 'DELETE') salesService.deleteCoupon(code);
     else salesService.toggleCoupon(code);
-    await respondPanelView(interaction, buildCouponsView());
+    await respondPanelView(interaction, await buildCouponsView());
     return true;
   }
 
-  // ---- TICKETS (EMBED PÚBLICA, TICKET ABERTO, CATEGORIAS E HORÁRIOS — TEMPO REAL) ----
+  // ---- TICKETS ----
   if (interaction.isButton() && customId === 'panel_tkt_edit_embed') {
-    await respondPanelView(interaction, buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
     return true;
   }
 
@@ -2390,7 +2480,7 @@ async function handlePanelInteraction(interaction) {
     setSetting('ticket_panel_banner_url', bannerUrl);
     setSetting('ticket_panel_footer', footer);
 
-    await respondPanelView(interaction, buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
     if (typeof ticketService.refreshTicketPanel === 'function') {
       ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     }
@@ -2400,7 +2490,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId === 'panel_tkt_toggle_cats') {
     const next = !ticketService.getTicketPanelShowCategories();
     setSetting('ticket_panel_show_categories', next ? 'true' : 'false');
-    await respondPanelView(interaction, buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2408,7 +2498,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId === 'panel_tkt_toggle_hours') {
     const next = !ticketService.getTicketHoursConfig().enabled;
     setSetting('ticket_hours_enabled', next ? 'true' : 'false');
-    await respondPanelView(interaction, buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2419,27 +2509,27 @@ async function handlePanelInteraction(interaction) {
       setSetting('ticket_panel_banner_position', pickedPos);
       ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     }
-    await respondPanelView(interaction, buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
     return true;
   }
 
-  // ---- TICKET ABERTO (PRÉVIA REAL + EDIÇÃO AO VIVO) ----
+  // ---- TICKET ABERTO ----
   if (interaction.isButton() && customId === 'panel_tkt_edit_open') {
-    await respondPanelView(interaction, buildTicketsView({ mode: 'open_ticket' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket' }));
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_open_toggle_how') {
     const next = !ticketService.getTicketOpenShowHowItWorks();
     setSetting('ticket_open_show_how_it_works', next ? 'true' : 'false');
-    await respondPanelView(interaction, buildTicketsView({ mode: 'open_ticket' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket' }));
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_open_toggle_purchase') {
     const next = !ticketService.getTicketOpenDetectPurchase();
     setSetting('ticket_open_detect_purchase', next ? 'true' : 'false');
-    await respondPanelView(interaction, buildTicketsView({ mode: 'open_ticket' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket' }));
     return true;
   }
 
@@ -2491,27 +2581,27 @@ async function handlePanelInteraction(interaction) {
     setSetting('ticket_open_banner_url', bannerUrl);
     setSetting('ticket_open_footer', footer);
 
-    await respondPanelView(interaction, buildTicketsView({ mode: 'open_ticket' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket' }));
     return true;
   }
 
   // ---- HORÁRIOS E EXPEDIENTE ----
   if (interaction.isButton() && customId === 'panel_tkt_hours_menu') {
-    await respondPanelView(interaction, buildTicketsView({ mode: 'hours' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'hours' }));
     return true;
   }
 
   if (interaction.isChannelSelectMenu() && customId === 'panel_tkt_hours_channel') {
     const chId = interaction.values[0];
     setSetting('ticket_hours_announce_channel_id', chId);
-    await respondPanelView(interaction, buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView());
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_hours_toggle_embed') {
     const next = !ticketService.getTicketHoursConfig().enabled;
     setSetting('ticket_hours_enabled', next ? 'true' : 'false');
-    await respondPanelView(interaction, buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView());
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2519,7 +2609,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId === 'panel_tkt_hours_toggle_block') {
     const next = !ticketService.getTicketHoursConfig().blockOutside;
     setSetting('ticket_hours_block_outside', next ? 'true' : 'false');
-    await respondPanelView(interaction, buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView());
     return true;
   }
 
@@ -2529,7 +2619,7 @@ async function handlePanelInteraction(interaction) {
     if (next) {
       ticketService.syncTicketScheduleAnnouncement(interaction.client, { force: false }).catch(() => {});
     }
-    await respondPanelView(interaction, buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView());
     return true;
   }
 
@@ -2601,14 +2691,14 @@ async function handlePanelInteraction(interaction) {
     setSetting('ticket_hours_end', endNorm);
     setSetting('ticket_hours_weekend', weekendText);
 
-    await respondPanelView(interaction, buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView());
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
 
   // ---- CATEGORIAS DE TICKET ----
   if (interaction.isButton() && customId === 'panel_tkt_manage_cats') {
-    await respondPanelView(interaction, buildTicketsView({ mode: 'cats' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats' }));
     return true;
   }
 
@@ -2643,7 +2733,7 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_publish') {
-    await respondPanelView(interaction, buildTicketPublishSelectView(interaction.channelId));
+    await respondPanelView(interaction, await buildTicketPublishSelectView(interaction.channelId));
     return true;
   }
 
@@ -2651,7 +2741,7 @@ async function handlePanelInteraction(interaction) {
     const chId = interaction.values[0];
     const sentMsg = await ticketService.publishTicketPanel(interaction.client, chId);
     const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
-    await respondPanelView(interaction, buildTicketsView());
+    await respondPanelView(interaction, await buildTicketsView());
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
@@ -2668,7 +2758,7 @@ async function handlePanelInteraction(interaction) {
     const chId = interaction.channelId;
     const sentMsg = await ticketService.publishTicketPanel(interaction.client, chId);
     const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
-    await respondPanelView(interaction, buildTicketsView());
+    await respondPanelView(interaction, await buildTicketsView());
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
@@ -2699,7 +2789,7 @@ async function handlePanelInteraction(interaction) {
     learnEmojisFromFields(label, description, emoji);
 
     ticketService.upsertTicketCategory({ label, description, emoji });
-    await respondPanelView(interaction, buildTicketsView({ mode: 'cats' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats' }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2739,7 +2829,7 @@ async function handlePanelInteraction(interaction) {
     learnEmojisFromFields(label, description, emoji);
 
     ticketService.upsertTicketCategory({ key, label, description, emoji });
-    await respondPanelView(interaction, buildTicketsView({ mode: 'cats' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats' }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2747,19 +2837,19 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isStringSelectMenu() && customId === 'panel_tkt_cat_pick_delete') {
     const key = interaction.values[0];
     ticketService.removeTicketCategoryByKey(key);
-    await respondPanelView(interaction, buildTicketsView({ mode: 'cats' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats' }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
 
   // ---- CONFIGURACOES (CANAIS, CARGOS E REGRAS) ----
   if (interaction.isButton() && customId === 'panel_ch_cats') {
-    await respondPanelView(interaction, buildChannelsMainSelectView());
+    await respondPanelView(interaction, await buildChannelsMainSelectView());
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_ch_logs2') {
-    await respondPanelView(interaction, buildChannelsLogs2SelectView());
+    await respondPanelView(interaction, await buildChannelsLogs2SelectView());
     return true;
   }
 
@@ -2767,7 +2857,7 @@ async function handlePanelInteraction(interaction) {
     const [, screen, settingKey] = customId.split(':');
     const selectedId = interaction.values[0];
     setSetting(settingKey, selectedId);
-    const nextView = screen === 'logs2' ? buildChannelsLogs2SelectView() : buildChannelsMainSelectView();
+    const nextView = screen === 'logs2' ? await buildChannelsLogs2SelectView() : await buildChannelsMainSelectView();
     await respondPanelView(interaction, nextView);
     return true;
   }
@@ -2802,7 +2892,7 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_ch_roles') {
-    await respondPanelView(interaction, buildRolesSelectView());
+    await respondPanelView(interaction, await buildRolesSelectView());
     return true;
   }
 
@@ -2811,7 +2901,7 @@ async function handlePanelInteraction(interaction) {
     const roleIds = interaction.values;
     if (target === 'staff') setSetting('staff_role_ids', roleIds);
     else if (target === 'admin') setSetting('admin_role_ids', roleIds);
-    await respondPanelView(interaction, buildRolesSelectView());
+    await respondPanelView(interaction, await buildRolesSelectView());
     return true;
   }
 
@@ -2819,14 +2909,14 @@ async function handlePanelInteraction(interaction) {
     const target = customId.split(':')[1];
     if (target === 'staff') setSetting('staff_role_ids', []);
     else if (target === 'admin') setSetting('admin_role_ids', []);
-    await respondPanelView(interaction, buildRolesSelectView());
+    await respondPanelView(interaction, await buildRolesSelectView());
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_rule_toggle_email') {
     const current = getSettingBool('require_email', false);
     setSetting('require_email', current ? 'false' : 'true');
-    await respondPanelView(interaction, buildConfigView());
+    await respondPanelView(interaction, await buildConfigView());
     return true;
   }
 
@@ -2849,7 +2939,7 @@ async function handlePanelInteraction(interaction) {
       const n = Number(interaction.fields.getTextInputValue(k));
       if (Number.isFinite(n) && n >= 0) setSetting(k, String(Math.round(n)));
     }
-    await respondPanelView(interaction, buildConfigView());
+    await respondPanelView(interaction, await buildConfigView());
     return true;
   }
 
@@ -2875,5 +2965,6 @@ async function handlePanelInteraction(interaction) {
 
 module.exports = {
   buildHomeView,
+  buildHomeViewAsync,
   handlePanelInteraction,
 };
