@@ -489,14 +489,17 @@ function buildProductPanelParts(product, { preview = false } = {}) {
 
   if (variations.length === 1) {
     const v = variations[0];
-    priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${UI_EMOJI.delivered}  Restam** ${formatShortStock(v)}\n-# Clique em Comprar`;
+    const isOutOfStock = v.stock.available <= 0;
+    const hintLine = isOutOfStock ? '-# Produto esgotado no momento' : '-# Clique em Comprar';
+
+    priceStockContent = `**${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` **|** **${UI_EMOJI.delivered} Restam** \`${formatShortStock(v)}\`\n${hintLine}`;
 
     const rowButtons = [
       makeButton({
         customId: preview ? `buy_open_preview:${product.id}:${v.id}` : `buy_open:${product.id}:${v.id}`,
-        label: 'Comprar',
+        label: isOutOfStock ? 'Esgotado' : 'Comprar',
         style: ButtonStyle.Secondary,
-        disabled: !preview && v.stock.available <= 0,
+        disabled: !preview && isOutOfStock,
       }),
     ];
 
@@ -512,20 +515,28 @@ function buildProductPanelParts(product, { preview = false } = {}) {
 
     actionRows.push(new ActionRowBuilder().addComponents(rowButtons));
   } else if (variations.length > 1) {
+    const allOutOfStock = variations.every((v) => v.stock.available <= 0);
     const lines = variations.map(
       (v) =>
-        `**${v.name}** — **${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` | **${UI_EMOJI.delivered} Restam** ${formatShortStock(v)}`
+        `**${v.name}** — **${emojis.price} Valor** \`${theme.formatCurrency(v.price_cents)}\` **|** **${UI_EMOJI.delivered} Restam** \`${formatShortStock(v)}\``
     );
-    priceStockContent = `${lines.join('\n')}\n-# Selecione uma opção abaixo para comprar`;
+    const hintLine = allOutOfStock
+      ? '-# Todas as opções estão esgotadas no momento'
+      : '-# Selecione uma opção abaixo para comprar';
+
+    priceStockContent = `${lines.join('\n')}\n${hintLine}`;
 
     const select = new StringSelectMenuBuilder()
       .setCustomId(preview ? `buy_select_preview:${product.id}` : `buy_select:${product.id}`)
-      .setPlaceholder('Selecione a opção desejada para comprar')
+      .setPlaceholder(allOutOfStock ? 'Opções esgotadas no momento' : 'Selecione a opção desejada para comprar')
+      .setDisabled(!preview && allOutOfStock)
       .addOptions(
         variations.slice(0, 25).map((v) =>
           new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
-            .setDescription(theme.truncate(`Restam: ${formatShortStock(v)}`, 95))
+            .setDescription(
+              v.stock.available <= 0 ? 'Esgotado' : theme.truncate(`Restam: ${formatShortStock(v)}`, 95)
+            )
             .setValue(String(v.id))
         )
       );
@@ -543,7 +554,7 @@ function buildProductPanelParts(product, { preview = false } = {}) {
       );
     }
   } else {
-    priceStockContent = `**${emojis.price} Valor** Em breve | **${UI_EMOJI.delivered}  Restam** 0\n-# Em breve disponível`;
+    priceStockContent = `**${emojis.price} Valor** \`Em breve\` **|** **${UI_EMOJI.delivered} Restam** \`0\`\n-# Em breve disponível`;
   }
 
   return { descContent, priceStockContent, actionRows };
@@ -834,7 +845,7 @@ function buildPaymentMethodsComponents(order) {
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        `**Itens** \`${totalQty}\`  |  **Total** \`${theme.formatCurrency(order.amount_net_cents)}\`\n### Produtos Selecionados\n${theme.truncate(productsLines, 1500)}`
+        `**Itens** \`${totalQty}\`  **|**  **Total** \`${theme.formatCurrency(order.amount_net_cents)}\`\n### Produtos Selecionados\n${theme.truncate(productsLines, 1500)}`
       )
     );
 
