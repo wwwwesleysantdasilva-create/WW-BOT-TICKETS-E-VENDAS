@@ -35,6 +35,7 @@ const { isStaff, ensureStaff } = require('../utils/permissions');
 const dataCross = require('./dataCross');
 const { logEvent } = require('./auditService');
 const { generateChannelTranscript } = require('../utils/transcriptGenerator');
+const customizerService = require('./customizerService');
 
 const DEFAULT_TICKET_CATEGORIES = [
   { key: 'suporte', label: 'Suporte Técnico', description: 'Ajuda com produtos adquiridos e configuração.', emoji: '' },
@@ -583,7 +584,7 @@ async function syncTicketScheduleAnnouncement(client, { force = false } = {}) {
       }`;
 
   const container = buildStandardContainer({
-    accentColor: isOpen ? theme.colors.success : theme.colors.danger,
+    accentColor: customizerService.getAccentColor('ticket_panel', isOpen ? theme.colors.success : theme.colors.danger),
     header,
     sections: [buildTicketHoursBlock()],
     thumbnailUrl: guildIconUrl,
@@ -684,6 +685,10 @@ function buildTicketPanelContainer({ preview = false } = {}) {
 
   const categories = getTicketCategories();
   const container = new ContainerBuilder();
+  const panelAccent = customizerService.getAccentColor('ticket_panel', null);
+  if (panelAccent !== null) {
+    container.setAccentColor(panelAccent);
+  }
 
   if (bannerUrl && bannerPos === 'top') {
     container.addMediaGalleryComponents(buildBannerGalleryBlock(bannerUrl));
@@ -805,15 +810,30 @@ async function refreshTicketPanel(client, { strict = false } = {}) {
   }
 }
 
-// -------------------- FEEDBACK DE AVALIAÇÃO NA DM (LAYOUT DO PRINT) --------------------
+// -------------------- FEEDBACK DE AVALIAÇÃO NA DM (CUSTOMIZÁVEL + LAYOUT DO PRINT) --------------------
 
 function buildTicketRatingDmContainer({ ticket, serverName = null, preview = false } = {}) {
-  const resolvedServerName = String(serverName || getSetting('store_name', 'WW SENSI')).trim();
-  const starEmojiRaw = getEmoji('75645star', RATING_STAR_FALLBACK);
+  const cfg = customizerService.getFeedbackDmConfig();
+  const resolvedServerName = String(serverName || cfg.storeName || 'WW SENSI').trim();
+
+  const replaceVars = (str) =>
+    emojis.resolveText(
+      String(str || '')
+        .replace(/\{category\}/gi, ticket.category_label || 'Suporte')
+        .replace(/\{server\}/gi, resolvedServerName)
+        .replace(/\{ticket_id\}/gi, ticket.ticket_id || 'TKT-0001')
+    );
+
+  const rawTitle = replaceVars(cfg.title || '⭐ Avalie seu atendimento').trim();
+  const formattedTitle = rawTitle.startsWith('###') ? rawTitle : `### ${rawTitle}`;
+  const resolvedBody = replaceVars(cfg.body);
+  const resolvedFooter = replaceVars(cfg.footer).trim();
+
+  const starEmojiRaw = String(cfg.starEmoji || getEmoji('star', RATING_STAR_FALLBACK)).trim();
   if (typeof emojis.learnFromText === 'function') {
     emojis.learnFromText(starEmojiRaw);
   }
-  const starComponentEmoji = safeComponentEmoji(starEmojiRaw);
+  const starComponentEmoji = safeComponentEmoji(starEmojiRaw) || safeComponentEmoji(RATING_STAR_FALLBACK);
 
   const rateRow = new ActionRowBuilder().addComponents(
     [1, 2, 3, 4, 5].map((star) => {
@@ -831,26 +851,29 @@ function buildTicketRatingDmContainer({ ticket, serverName = null, preview = fal
     })
   );
 
-  return new ContainerBuilder()
+  const container = new ContainerBuilder();
+  const feedbackAccent = customizerService.getAccentColor('feedback_dm', null);
+  if (feedbackAccent !== null) {
+    container.setAccentColor(feedbackAccent);
+  }
+
+  container
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        [
-          '### ⭐ Avalie seu atendimento',
-          '',
-          `Seu ticket de **${ticket.category_label}** em **${resolvedServerName}** foi encerrado.`,
-          'Como foi o atendimento? Escolha uma nota de **1 a 5 estrelas.**',
-        ].join('\n')
+        resolvedBody ? `${formattedTitle}\n\n${resolvedBody}` : formattedTitle
       )
     )
     .addSeparatorComponents(
       new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
     )
-    .addActionRowComponents(rateRow)
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        '-# Depois de escolher a nota você pode deixar um comentário (opcional).'
-      )
-    );
+    .addActionRowComponents(rateRow);
+
+  if (resolvedFooter) {
+    const formattedFooter = resolvedFooter.startsWith('-#') ? resolvedFooter : `-# ${resolvedFooter}`;
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(formattedFooter));
+  }
+
+  return container;
 }
 
 // -------------------- PAINEL VISUAL DE DETECÇÃO DE COMPRAS (COM MINIATURA DO PRODUTO) --------------------
@@ -860,7 +883,11 @@ function buildPurchaseDetectionComponents(ticket, orders, { guildId = null, guil
   const stockEmojiStr = getEmoji('stock', '<:package1:1571125254733041725>');
   const displayOrders = orders.slice(0, 4);
 
-  const container = new ContainerBuilder().addTextDisplayComponents(
+  const container = new ContainerBuilder();
+  const accent = customizerService.getAccentColor('ticket_open', null);
+  if (accent !== null) container.setAccentColor(accent);
+
+  container.addTextDisplayComponents(
     new TextDisplayBuilder().setContent(
       `### ${stockEmojiStr} Compras Detectadas\n-# Encontramos produto(s) adquirido(s) na sua conta. Se o atendimento for sobre algum deles, selecione abaixo:`
     )
@@ -1052,7 +1079,7 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
   }
 
   const container = new ContainerBuilder();
-  const accent = statusColorMap[ticket.status];
+  const accent = customizerService.getAccentColor('ticket_open', statusColorMap[ticket.status] ?? null);
   if (accent !== null && accent !== undefined) {
     container.setAccentColor(resolveAccentColor(accent));
   }
@@ -1120,7 +1147,7 @@ function buildTicketControlComponents(ticket, { preview = false, outsideHours = 
       opt('Status: Aguardando Staff', 'Alterar status do atendimento para aguardando equipe', 'STATUS:WAITING_STAFF', 'clock'),
       opt('Status: Em Atendimento', 'Alterar status do atendimento para em andamento', 'STATUS:CLAIMED', 'check'),
       opt('Status: Aguardando Cliente', 'Alterar status do atendimento para aguardando resposta', 'STATUS:WAITING_CUSTOMER', 'chats'),
-      opt('Renomear Tópico (Staff)', 'Definir um nome personalizado para este canal', 'RENAME_THREAD', 'config'),
+      opt('Renomear Tópico (Staff)', 'Definir um nome personalizado para este canal', 'RENAME_THREAD', 'edit'),
       opt('Transferir Atendimento (Staff)', 'Passar este ticket para outro membro da equipe', 'TRANSFER_CLAIM', 'members'),
       opt('Prévia do Transcript (Staff)', 'Baixar histórico atual em HTML sem fechar o ticket', 'SEND_TRANSCRIPT', 'link')
     );
@@ -1308,7 +1335,7 @@ function buildTicketMembersManageView(ticket) {
     .setMaxValues(5);
 
   const container = buildStandardContainer({
-    accentColor: null,
+    accentColor: customizerService.getAccentColor('ticket_open', null),
     header: `### ${getEmoji('members', '<:gratian_membros:1582748448258523167>')} Gerenciar Membros\nSelecione abaixo quem você deseja adicionar ou remover deste tópico.`,
     sections: [`**Informações:**\n-# Protocolo: \`#${ticket.ticket_id}\`\n-# Titular: <@${ticket.discord_id}>`],
     footer: `${getEmoji('shield')} Seleção nativa sem precisar digitar IDs.`,
@@ -1551,7 +1578,7 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
         : [];
 
       const logContainer = buildStandardContainer({
-        accentColor: null,
+        accentColor: customizerService.getAccentColor('logs_tickets', null),
         header: `### ${getEmoji('tickets')} Ticket Encerrado\nRegistro completo e transcript visual anexado em HTML.`,
         sections: [
           [
@@ -1572,7 +1599,8 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
     }
   }
 
-  if (userObj) {
+  const fbCfg = customizerService.getFeedbackDmConfig();
+  if (userObj && fbCfg.enabled) {
     try {
       const dmContainer = buildTicketRatingDmContainer({
         ticket,
@@ -1746,7 +1774,7 @@ async function handleTicketInteraction(interaction) {
         .setMaxValues(1);
 
       const container = buildStandardContainer({
-        accentColor: null,
+        accentColor: customizerService.getAccentColor('ticket_open', null),
         header: `### ${getEmoji('members')} Transferir Atendimento\nSelecione abaixo o membro da equipe que assumirá este chamado.`,
         sections: [`**Ticket:**\n-# Protocolo: \`#${ticket.ticket_id}\`\n-# Categoria: ${ticket.category_label}`],
         footer: `${shieldEmoji} ${storeName}`,
@@ -1998,7 +2026,7 @@ async function handleTicketInteraction(interaction) {
         const guildIconUrl = interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
 
         const dmContainer = buildStandardContainer({
-          accentColor: theme.colors.warning,
+          accentColor: customizerService.getAccentColor('ticket_open', theme.colors.warning),
           header: `### ${getEmoji('notify')} Sua Resposta é Aguardada\nA equipe respondeu no seu atendimento e aguarda seu retorno.`,
           sections: [
             [
@@ -2213,14 +2241,15 @@ async function handleTicketInteraction(interaction) {
       if (ratingsChannelId) {
         const ch = await interaction.client.channels.fetch(ratingsChannelId).catch(() => null);
         if (ch && ch.isTextBased()) {
-          const starEmojiRaw = getEmoji('75645star', RATING_STAR_FALLBACK);
+          const fbCfg = customizerService.getFeedbackDmConfig();
+          const starEmojiRaw = String(fbCfg.starEmoji || getEmoji('star', RATING_STAR_FALLBACK)).trim();
           const starsVisual = `${starEmojiRaw} `.repeat(stars).trim();
           const buyerAvatarUrl = interaction.user?.displayAvatarURL?.({ extension: 'png', size: 256 }) || null;
           const ratingColor =
             stars >= 4 ? theme.colors.success : stars === 3 ? theme.colors.warning : theme.colors.danger;
 
           const logContainer = buildStandardContainer({
-            accentColor: ratingColor,
+            accentColor: customizerService.getAccentColor('logs_tickets', ratingColor),
             header: `### ⭐ Nova Avaliação — ${stars}/5\n${starsVisual}`,
             sections: [
               [
