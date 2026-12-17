@@ -23,8 +23,8 @@ const customizerService = require('../modules/customizerService');
 const pkg = require('../../package.json');
 
 const BOT_VERSION = pkg?.version ? `v${pkg.version}` : 'v1.0.0';
-const CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 40;
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 50;
 const renderCache = new Map();
 const inFlight = new Map();
 
@@ -109,7 +109,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         label: 'VENDAS HOJE',
         value: theme.formatCurrency(today.total || 0),
         sub: `${today.cnt || 0} pedido(s) aprovado(s)`,
-        sub2: `E-mail no Pix: ${requireEmail ? 'Ativado' : 'Desativado'}`,
+        sub2: `E-mail Pix: ${requireEmail ? 'Ativado' : 'Desativado'}`,
       },
       {
         label: 'BANCO ATIVO',
@@ -316,7 +316,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
       {
         label: 'TEMPOS & REGRAS',
         value: `${pixExp}m / ${cartClose}m`,
-        sub: `E-mail Pix: ${requireEmail ? 'ON' : 'OFF'} • Conta: ${minAge}d`,
+        sub: `E-mail: ${requireEmail ? 'ON' : 'OFF'} • Conta: ${minAge}d`,
         sub2: `Ticket inativo: ${idleHours}h`,
       },
       {
@@ -405,11 +405,11 @@ function collectDashboardData(rawTab = 'home', options = {}) {
 }
 
 function buildDashboardSvg(data) {
-  // ViewBox lógico 960x360 renderizado em 2x Retina (1920x720)
+  // 1280x480 nativo em 72 DPI (nítido no celular e ~9x mais leve que 4K)
   const vbW = 960;
   const vbH = 360;
-  const outW = 1920;
-  const outH = 720;
+  const outW = 1280;
+  const outH = 480;
 
   const pillX = 44;
   const pillY = 60;
@@ -431,8 +431,8 @@ function buildDashboardSvg(data) {
     return getTabIconSvg(t.icon, iconX, iconY, t.key === data.tab);
   }).join('');
 
-  const cardY = 154;
-  const cardH = 144;
+  const cardY = 152;
+  const cardH = 148;
   const cardW = 276;
   const cardGap = 22;
   const cardStartX = 44;
@@ -442,7 +442,7 @@ function buildDashboardSvg(data) {
     .map((card, idx) => {
       const cx = cardStartX + idx * (cardW + cardGap);
       const valText = cleanSvgText(card.value, 22);
-      const valSize = valText.length > 16 ? 19 : valText.length > 12 ? 22 : 26;
+      const valSize = valText.length > 16 ? 19.5 : valText.length > 12 ? 22.5 : 26.5;
       const hasSub2 = Boolean(card.sub2 && String(card.sub2).trim());
 
       return `
@@ -451,23 +451,23 @@ function buildDashboardSvg(data) {
                 fill="url(#glassCardFill)" stroke="url(#glassCardStroke)" stroke-width="1.2"/>
           <line x1="${cx + 22}" y1="${cardY + 1.2}" x2="${cx + cardW - 22}" y2="${cardY + 1.2}"
                 stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
-          <text x="${cx + 22}" y="${cardY + 32}" fill="#8E8E98" font-size="11.2" font-weight="700"
-                letter-spacing="1.25" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
+          <text x="${cx + 22}" y="${cardY + 32}" fill="#A1A1AA" font-size="11.5" font-weight="700"
+                letter-spacing="1.2" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${cleanSvgText(card.label, 24)}
           </text>
           <text x="${cx + 22}" y="${cardY + 74}" fill="#FFFFFF" font-size="${valSize}" font-weight="700"
                 font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${valText}
           </text>
-          <text x="${cx + 22}" y="${cardY + (hasSub2 ? 105 : 112)}" fill="#B4B4BE" font-size="12.5" font-weight="500"
+          <text x="${cx + 22}" y="${cardY + (hasSub2 ? 105 : 114)}" fill="#D4D4DC" font-size="13.2" font-weight="500"
                 font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(card.sub || '', 34)}
+            ${cleanSvgText(card.sub || '', 32)}
           </text>
           ${
             hasSub2
-              ? `<text x="${cx + 22}" y="${cardY + 125}" fill="#71717A" font-size="11.5" font-weight="500"
+              ? `<text x="${cx + 22}" y="${cardY + 128}" fill="#9494A1" font-size="12.2" font-weight="500"
                        font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
-                   ${cleanSvgText(card.sub2, 36)}
+                   ${cleanSvgText(card.sub2, 34)}
                  </text>`
               : ''
           }
@@ -480,7 +480,6 @@ function buildDashboardSvg(data) {
 <svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${vbW} ${vbH}"
      shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
-    <!-- Fundo obsidiana mais escuro (preto profundo -> grafite escuro) -->
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#020203"/>
       <stop offset="52%" stop-color="#07080B"/>
@@ -538,54 +537,46 @@ function buildDashboardSvg(data) {
     </linearGradient>
   </defs>
 
-  <!-- Base escura -->
   <rect x="0" y="0" width="${vbW}" height="${vbH}" rx="26" fill="url(#bgGrad)"/>
   <rect x="0" y="0" width="${vbW}" height="${vbH}" rx="26" fill="url(#ambientTopRight)"/>
   <rect x="0" y="0" width="${vbW}" height="${vbH}" rx="26" fill="url(#ambientActive)"/>
   <rect x="1" y="1" width="${vbW - 2}" height="${vbH - 2}" rx="25" fill="none" stroke="url(#outerStroke)" stroke-width="1.2"/>
 
-  <!-- Topo -->
   <circle cx="54" cy="33" r="4.5" fill="#22C55E"/>
   <text x="68" y="38" fill="#FAFAFA" font-size="14.5" font-weight="700" letter-spacing="1.1"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
     WW BOT
   </text>
-  <text x="148" y="38" fill="#71717A" font-size="12.5" font-weight="600" letter-spacing="0.85"
+  <text x="148" y="38" fill="#8A8A96" font-size="12.5" font-weight="600" letter-spacing="0.85"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
     • ${cleanSvgText(data.subtitle, 34)}
   </text>
 
-  <rect x="748" y="19" width="168" height="27" rx="13.5" fill="rgba(255,255,255,0.055)" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
-  <text x="832" y="37" text-anchor="middle" fill="#E4E4E7" font-size="11.2" font-weight="700" letter-spacing="1.2"
+  <rect x="748" y="19" width="168" height="27" rx="13.5" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
+  <text x="832" y="37" text-anchor="middle" fill="#F4F4F5" font-size="11.5" font-weight="700" letter-spacing="1.2"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.tabLabel, 18)}
   </text>
 
-  <!-- Barra Liquid Glass -->
   <rect x="${pillX}" y="${pillY}" width="${pillW}" height="${pillH}" rx="37"
         fill="url(#pillFill)" stroke="url(#pillStroke)" stroke-width="1.35"/>
   <line x1="${pillX + 44}" y1="${pillY + 1.2}" x2="${pillX + pillW - 44}" y2="${pillY + 1.2}"
         stroke="rgba(255,255,255,0.38)" stroke-width="1"/>
 
-  <!-- Lente da aba ativa -->
   <rect x="${activePillX}" y="${activePillY}" width="${activePillW}" height="${activePillH}" rx="29"
         fill="url(#activePillFill)" stroke="url(#activePillStroke)" stroke-width="1.2"/>
   <line x1="${activePillX + 20}" y1="${activePillY + 1.2}" x2="${activePillX + activePillW - 20}" y2="${activePillY + 1.2}"
         stroke="rgba(255,255,255,0.55)" stroke-width="0.9"/>
 
-  <!-- Ícones -->
   ${navIconsSvg}
-
-  <!-- Cards da Dashboard -->
   ${cardsSvg}
 
-  <!-- Rodapé -->
-  <line x1="44" y1="318" x2="916" y2="318" stroke="rgba(255,255,255,0.075)" stroke-width="1"/>
-  <text x="44" y="341" fill="#A1A1AA" font-size="12" font-weight="600" letter-spacing="0.6"
+  <line x1="44" y1="319" x2="916" y2="319" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+  <text x="44" y="342" fill="#A1A1AA" font-size="12.2" font-weight="600" letter-spacing="0.6"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
     WW BOT • ${cleanSvgText(data.version, 16)}
   </text>
-  <text x="916" y="341" text-anchor="end" fill="#63636E" font-size="11.8" font-weight="600" letter-spacing="0.6"
+  <text x="916" y="342" text-anchor="end" fill="#7A7A86" font-size="12" font-weight="600" letter-spacing="0.6"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.footerRight, 34)}
   </text>
@@ -611,7 +602,7 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   const cached = renderCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) {
     cached.expiresAt = Date.now() + CACHE_TTL_MS;
-    const fileName = `ww-dash-${data.tab}-${hash}.png`;
+    const fileName = `ww-dash-${data.tab}-${hash}.webp`;
     return {
       fileName,
       url: `attachment://${fileName}`,
@@ -622,8 +613,8 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   let bufferPromise = inFlight.get(cacheKey);
   if (!bufferPromise) {
     const svg = buildDashboardSvg(data);
-    bufferPromise = sharp(Buffer.from(svg), { density: 144 })
-      .png({ compressionLevel: 6, adaptiveFiltering: true })
+    bufferPromise = sharp(Buffer.from(svg))
+      .webp({ quality: 90, effort: 2 })
       .toBuffer()
       .then((buffer) => {
         renderCache.set(cacheKey, {
@@ -632,7 +623,6 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
           buffer,
           expiresAt: Date.now() + CACHE_TTL_MS,
         });
-        // Mantém também um ponteiro rápido para o /painel síncrono
         if (!options.cards && !options.subtitle && !options.badge) {
           renderCache.set(`latest:${data.tab}`, {
             tab: data.tab,
@@ -651,7 +641,7 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   }
 
   const buffer = await bufferPromise;
-  const fileName = `ww-dash-${data.tab}-${hash}.png`;
+  const fileName = `ww-dash-${data.tab}-${hash}.webp`;
   return {
     fileName,
     url: `attachment://${fileName}`,
@@ -659,7 +649,6 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   };
 }
 
-// Versão síncrona para o /painel inicial via cache pré-aquecido
 function getCachedDashboardAttachment(tab = 'home') {
   const safeTab = TABS.some((t) => t.key === tab) ? tab : 'home';
   const cached = renderCache.get(`latest:${safeTab}`);
@@ -667,7 +656,7 @@ function getCachedDashboardAttachment(tab = 'home') {
   renderDashboardAttachment(safeTab).catch(() => {});
 
   if (!cached?.buffer) return null;
-  const fileName = `ww-dash-${safeTab}-${cached.hash}.png`;
+  const fileName = `ww-dash-${safeTab}-${cached.hash}.webp`;
   return {
     fileName,
     url: `attachment://${fileName}`,
@@ -675,7 +664,6 @@ function getCachedDashboardAttachment(tab = 'home') {
   };
 }
 
-// Monta a view pura: somente MediaGallery (imagem crua) + botões/menus, sem Container
 function buildRawDashboardView(dash, actionRows = []) {
   const validRows = (Array.isArray(actionRows) ? actionRows : [actionRows]).filter(Boolean);
   if (!dash?.url) return validRows;
@@ -691,7 +679,6 @@ function buildRawDashboardView(dash, actionRows = []) {
   return components;
 }
 
-// Converte views externas (Customizar, Mod, Testar) para imagem crua + botões, preservando prévias
 async function replaceContainerWithRawDashboard(viewOrData, tab, options = {}) {
   if (!viewOrData) return viewOrData;
 
@@ -713,7 +700,6 @@ async function replaceContainerWithRawDashboard(viewOrData, tab, options = {}) {
 
     const serialized = JSON.stringify(typeof first.toJSON === 'function' ? first.toJSON() : first);
     if (serialized.includes('"type":12')) {
-      // Já possui mídia/prévia própria — não substitui
       return viewOrData;
     }
 
@@ -749,16 +735,16 @@ function invalidateDashboardCache(tab = null) {
   }
 }
 
-async function warmDashboardCache(tabs = ['home']) {
+async function warmDashboardCache(tabs = TABS.map((t) => t.key)) {
   for (const t of tabs) {
     await renderDashboardAttachment(t).catch(() => {});
   }
 }
 
-// Pré-aquece a Home logo no boot
+// Pré-aquece todas as abas principais logo após o boot
 setTimeout(() => {
-  warmDashboardCache(['home']).catch(() => {});
-}, 600).unref();
+  warmDashboardCache().catch(() => {});
+}, 800).unref();
 
 module.exports = {
   renderDashboardAttachment,
