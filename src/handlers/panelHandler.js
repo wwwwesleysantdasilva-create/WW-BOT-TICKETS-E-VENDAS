@@ -13,6 +13,9 @@ const {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  TextDisplayBuilder,
 } = require('discord.js');
 const {
   getDb,
@@ -38,12 +41,17 @@ const gatewayManager = require('../gateways/gatewayManager');
 const salesService = require('../modules/salesService');
 const cartHandler = require('../modules/cartHandler');
 const ticketService = require('../modules/ticketService');
+const customizerService = require('../modules/customizerService');
+const modService = require('../modules/modService');
 const testHandler = require('./testHandler');
 const { runBackupNow } = require('../jobs/autoBackup');
 
 const UI_EMOJI = {
   get ok() {
     return emojis.publish || emojis.check || '<:v_:1543470056304807938>';
+  },
+  get edit() {
+    return emojis.edit || '<:lapis:1582899627244523620>';
   },
   get loading() {
     return emojis.loading || '<a:loading:1562856824267472906>';
@@ -63,6 +71,9 @@ const UI_EMOJI = {
   get clock() {
     return emojis.clock || '<:n_relogio:1571124790289244231>';
   },
+  get mod() {
+    return emojis.mod || emojis.hammer || '<:martelo_StorM:1530945837046435850>';
+  },
 };
 
 const BANNER_POSITIONS = ['top', 'middle', 'bottom'];
@@ -79,6 +90,9 @@ function ensureProductCartDescriptionColumn() {
   const cols = db.prepare('PRAGMA table_info(products)').all().map((c) => c.name);
   if (!cols.includes('cart_description')) {
     db.exec('ALTER TABLE products ADD COLUMN cart_description TEXT');
+  }
+  if (!cols.includes('accent_color')) {
+    db.exec('ALTER TABLE products ADD COLUMN accent_color TEXT');
   }
   productCartColChecked = true;
 }
@@ -112,7 +126,7 @@ function safeEmoji(input) {
     };
   }
 
-  if (trimmed.length <= 8 && /[^\x00-\x7F]/.test(trimmed)) {
+  if (trimmed.length <= 14 && /[^\x00-\x7F]/.test(trimmed)) {
     return { name: trimmed };
   }
 
@@ -218,6 +232,9 @@ const CHANNEL_SETTING_LABELS = {
   log_security_channel_id: 'Log de Segurança / Antifraude',
   log_med_channel_id: 'Log de Defesa MED',
   log_ratings_channel_id: 'Log de Avaliações',
+  log_mod_join_leave_channel_id: 'Log de Entradas e Saídas',
+  log_mod_punishments_channel_id: 'Log de Punições',
+  log_mod_messages_channel_id: 'Log de Mensagens Apagadas',
 };
 
 async function autoCreateServerChannels(guild) {
@@ -289,12 +306,15 @@ async function autoCreateServerChannels(guild) {
   }
 
   const logDefs = [
-    ['log_sales_channel_id', '📦・log-vendas'],
-    ['log_stock_channel_id', '🔑・log-estoque'],
-    ['log_tickets_channel_id', '🎫・log-tickets'],
-    ['log_security_channel_id', '🛡️・log-antifraude'],
-    ['log_med_channel_id', '⚖️・log-defesa-med'],
-    ['log_ratings_channel_id', '⭐・log-avaliacoes'],
+    ['log_sales_channel_id', '📑・log-vendas'],
+    ['log_stock_channel_id', '📑・log-estoque'],
+    ['log_tickets_channel_id', '📑・log-tickets'],
+    ['log_security_channel_id', '📑・log-antifraude'],
+    ['log_med_channel_id', '📑・log-defesa-med'],
+    ['log_ratings_channel_id', '📑・log-avaliacoes'],
+    ['log_mod_join_leave_channel_id', '📑・log-entradas-saidas'],
+    ['log_mod_punishments_channel_id', '📑・log-punicoes'],
+    ['log_mod_messages_channel_id', '📑・log-mensagens'],
   ];
 
   for (const [settingKey, channelName] of logDefs) {
@@ -348,14 +368,15 @@ function buildHomeView() {
     makeButton({ customId: 'panel_nav:ecommerce', label: 'E-commerce', emoji: emojis.store, style: ButtonStyle.Success }),
     makeButton({ customId: 'panel_nav:tickets', label: 'Tickets', emoji: emojis.tickets, style: ButtonStyle.Success }),
     makeButton({ customId: 'panel_nav:bank', label: 'Banco', emoji: emojis.gateways, style: ButtonStyle.Primary }),
-    makeButton({ customId: 'panel_nav:status', label: 'Status', emoji: emojis.ranking, style: ButtonStyle.Primary }),
+    makeButton({ customId: 'panel_nav:mod', label: 'Moderador', emoji: UI_EMOJI.mod, style: ButtonStyle.Primary }),
+    makeButton({ customId: 'panel_nav:status', label: 'Status', emoji: emojis.ranking, style: ButtonStyle.Secondary }),
     makeButton({ customId: 'panel_nav:config', label: 'Configurações', emoji: UI_EMOJI.config, style: ButtonStyle.Secondary }),
-    makeButton({ customId: 'panel_nav:customizar', label: 'Customizar', emoji: emojis.idea, style: ButtonStyle.Secondary }),
+    makeButton({ customId: 'panel_nav:customizar', label: 'Customizar', emoji: UI_EMOJI.edit, style: ButtonStyle.Secondary }),
     makeButton({ customId: 'panel_nav:test', label: 'Testar', emoji: emojis.audit, style: ButtonStyle.Secondary }),
   ]);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${emojis.store} Painel — ${storeName}`,
     sections: [overview],
     footer: `Volume ${paths.dataDir}`,
@@ -425,7 +446,7 @@ function buildBankView() {
     ]);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${emojis.gateways} Banco — Gateways Pix`,
     sections: [lines],
     footer: 'Credenciais criptografadas em AES-256-GCM.',
@@ -488,7 +509,7 @@ function buildEcommerceView() {
   );
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('product_panel', null),
     title: `${emojis.store} E-commerce`,
     sections: [summary],
     footer: `${products.length} produto(s) ativo(s) • ${activeCoupons} cupom(ns) ativo(s)`,
@@ -508,25 +529,24 @@ function buildProductDetailView(productId) {
       ? true
       : Boolean(product.auto_delivery);
 
-  const infoText = [
-    `**ID:** #${product.id}`,
-    `**Nome:** ${product.name}`,
-    `**Entrega Automática:** ${autoDeliveryOn ? 'Ativada' : 'Desativada'}`,
-    `**Banner:** ${product.banner_url ? 'Configurado' : 'Nenhum'}`,
-    `**Preview:** ${product.preview_url ? (product.preview_url.toUpperCase() === 'OFF' ? 'Oculta (OFF)' : 'Configurada') : 'Não definida'}`,
-    `**Revisão do Carrinho:** ${product.cart_description ? 'Personalizada' : 'Mesma da vitrine'}`,
-    `**Vitrine:** ${product.panel_channel_id ? `<#${product.panel_channel_id}>` : 'Não publicada'}`,
-    `**Descrição:** ${theme.truncate(product.description.replace(/\n+/g, ' '), 150)}`,
+  const metaLine = [
+    `-# **Produto #${product.id}** • Vitrine: ${product.panel_channel_id ? `<#${product.panel_channel_id}>` : 'Rascunho'} • Variações: **${product.variations.length}**`,
+    `-# Entrega Auto: **${autoDeliveryOn ? 'ON' : 'OFF'}** • Cor Lateral: ${product.accent_color ? `\`${product.accent_color}\`` : 'Padrão'}`,
   ].join('\n');
 
-  const varsText = product.variations.length
-    ? product.variations
-        .map(
-          (v) =>
-            `${emojis.arrow} **#${v.id} ${v.name}** — \`${theme.formatCurrency(v.price_cents)}\` • ${v.stock_type} • ${v.stock.label}`
-        )
-        .join('\n')
-    : 'Nenhuma variação cadastrada.';
+  let previewContainer;
+  if (typeof cartHandler.buildProductPanelContainer === 'function') {
+    previewContainer = cartHandler.buildProductPanelContainer(product, { preview: true });
+    previewContainer
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(metaLine));
+  } else {
+    previewContainer = createContainer({
+      color: customizerService.getAccentColor('product_panel', null),
+      title: `${emojis.products} Produto #${product.id} — ${product.name}`,
+      sections: [metaLine],
+    });
+  }
 
   const outsideRows = [];
   if (product.variations.length > 0) {
@@ -551,6 +571,8 @@ function buildProductDetailView(productId) {
     ...pairRows([
       makeButton({ customId: `panel_var_create:${product.id}`, label: 'Nova Variação', emoji: emojis.order, style: ButtonStyle.Success }),
       makeButton({ customId: `panel_prod_publish:${product.id}`, label: 'Publicar Vitrine', emoji: UI_EMOJI.ok, style: ButtonStyle.Primary }),
+      makeButton({ customId: `panel_prod_edit:${product.id}`, label: 'Editar Produto', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+      makeButton({ customId: `panel_prod_color:${product.id}`, label: 'Cor Lateral', emoji: UI_EMOJI.edit, style: ButtonStyle.Secondary }),
       makeButton({
         customId: `panel_prod_sync:${product.id}`,
         label: 'Sincronizar',
@@ -558,7 +580,6 @@ function buildProductDetailView(productId) {
         style: ButtonStyle.Secondary,
         disabled: !isPublished,
       }),
-      makeButton({ customId: `panel_prod_edit:${product.id}`, label: 'Editar Produto', emoji: UI_EMOJI.config, style: ButtonStyle.Secondary }),
       makeButton({
         customId: `panel_prod_toggle_auto:${product.id}`,
         label: `Entrega Auto: ${autoDeliveryOn ? 'ON' : 'OFF'}`,
@@ -570,13 +591,7 @@ function buildProductDetailView(productId) {
     ])
   );
 
-  const container = createContainer({
-    color: null,
-    title: `${emojis.products} Produto #${product.id} — ${product.name}`,
-    sections: [infoText, `**Variações**\n${varsText}`],
-  });
-
-  return withOutsideRows(container, outsideRows);
+  return withOutsideRows(previewContainer, outsideRows);
 }
 
 function buildProductPublishSelectView(productId, currentChannelId) {
@@ -591,7 +606,7 @@ function buildProductPublishSelectView(productId, currentChannelId) {
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('product_panel', null),
     title: `${UI_EMOJI.ok} Publicar — ${product.name}`,
     sections: [desc],
   });
@@ -636,22 +651,22 @@ function buildVariationDetailView(variationId) {
       ? [
           makeButton({ customId: `panel_stock_add:${v.id}`, label: 'Abastecer', emoji: emojis.stock, style: ButtonStyle.Success }),
           makeButton({ customId: `panel_stock_peek:${v.id}`, label: 'Ver Estoque', emoji: emojis.audit, style: ButtonStyle.Secondary }),
-          makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: emojis.price, style: ButtonStyle.Primary }),
+          makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
           makeCancelButton(`panel_stock_clear:${v.id}`, 'Limpar Estoque'),
           makeButton({ customId: `panel_var_role_clear:${v.id}`, label: 'Remover Cargo', emoji: emojis.roles, style: ButtonStyle.Secondary, disabled: !v.role_id }),
           makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
           makeBackButton(`panel_prod_back:${v.product_id}`),
         ]
       : [
-          makeButton({ customId: `panel_stock_fixed:${v.id}`, label: 'Editar Entrega Fixa', emoji: emojis.stock, style: ButtonStyle.Success }),
-          makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: emojis.price, style: ButtonStyle.Primary }),
+          makeButton({ customId: `panel_stock_fixed:${v.id}`, label: 'Editar Entrega Fixa', emoji: UI_EMOJI.edit, style: ButtonStyle.Success }),
+          makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
           makeButton({ customId: `panel_var_role_clear:${v.id}`, label: 'Remover Cargo', emoji: emojis.roles, style: ButtonStyle.Secondary, disabled: !v.role_id }),
           makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
           makeBackButton(`panel_prod_back:${v.product_id}`),
         ];
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('product_panel', null),
     title: `${emojis.stock} Variação — ${v.name}`,
     sections,
     footer: `Produto #${v.product_id} | Alterações sincronizam automaticamente.`,
@@ -714,7 +729,7 @@ function buildCouponsView() {
   );
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${emojis.coupons} Cupons — E-commerce`,
     sections: [text],
   });
@@ -756,7 +771,7 @@ function buildCouponCreateView(selectedProductId = null) {
     ]);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${emojis.coupons} Novo Cupom de Desconto`,
     sections: [infoText],
   });
@@ -790,7 +805,7 @@ function buildTicketHoursView() {
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('ticket_panel', null),
     title: `${UI_EMOJI.clock} Horários e Expediente`,
     sections: [statusLines, `**Prévia na Embed**\n${hoursPreview}`],
     footer: 'Quando o expediente vira, o bot apaga o aviso anterior e posta um novo.',
@@ -808,7 +823,7 @@ function buildTicketHoursView() {
       makeButton({
         customId: 'panel_tkt_hours_edit_modal',
         label: 'Editar Horários',
-        emoji: UI_EMOJI.clock,
+        emoji: UI_EMOJI.edit,
         style: ButtonStyle.Primary,
       }),
       makeButton({
@@ -860,7 +875,7 @@ function buildTicketsView(options = {}) {
       makeButton({
         customId: 'panel_tkt_open_edit_modal',
         label: 'Textos e Banner',
-        emoji: emojis.idea,
+        emoji: UI_EMOJI.edit,
         style: ButtonStyle.Primary,
       }),
       makeButton({
@@ -905,7 +920,7 @@ function buildTicketsView(options = {}) {
         makeButton({
           customId: 'panel_tkt_edit_embed_modal',
           label: 'Textos e Banner',
-          emoji: emojis.idea,
+          emoji: UI_EMOJI.edit,
           style: ButtonStyle.Primary,
         }),
         makeButton({
@@ -978,9 +993,9 @@ function buildTicketsView(options = {}) {
   outsideRows.push(
     ...pairRows([
       makeButton({ customId: 'panel_tkt_publish', label: 'Publicar', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
-      makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', emoji: emojis.idea, style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_tkt_edit_open', label: 'Editar Ticket Aberto', emoji: UI_EMOJI.config, style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_tkt_manage_cats', label: 'Editar Categoria', emoji: emojis.products, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_edit_embed', label: 'Editar Embed', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_edit_open', label: 'Editar Ticket Aberto', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_tkt_manage_cats', label: 'Editar Categoria', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_tkt_hours_menu', label: 'Horários', emoji: UI_EMOJI.clock, style: ButtonStyle.Secondary }),
       makeButton({
         customId: 'panel_tkt_sync',
@@ -1005,7 +1020,7 @@ function buildTicketPublishSelectView(currentChannelId) {
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('ticket_panel', null),
     title: `${UI_EMOJI.ok} Publicar Painel de Tickets`,
     sections: [desc],
   });
@@ -1059,7 +1074,7 @@ function buildConfigView() {
   ].join('\n');
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${UI_EMOJI.config} Configurações`,
     sections: [rulesSection, channelsSection],
   });
@@ -1073,7 +1088,7 @@ function buildConfigView() {
         emoji: requireEmail ? UI_EMOJI.ok : emojis.error,
         style: requireEmail ? ButtonStyle.Success : ButtonStyle.Secondary,
       }),
-      makeButton({ customId: 'panel_rule_edit', label: 'Editar Tempos', emoji: UI_EMOJI.clock, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_rule_edit', label: 'Editar Tempos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
       makeButton({ customId: 'panel_ch_cats', label: 'Logs (1/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
       makeButton({ customId: 'panel_ch_logs2', label: 'Logs (2/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
       makeButton({ customId: 'panel_ch_roles', label: 'Cargos', emoji: emojis.roles, style: ButtonStyle.Secondary }),
@@ -1117,7 +1132,7 @@ function buildChannelsMainSelectView() {
     .setChannelTypes([ChannelType.GuildText]);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${emojis.roles} Canais e Logs (1/2)`,
     sections: [lines],
   });
@@ -1168,7 +1183,7 @@ function buildChannelsLogs2SelectView() {
     .setChannelTypes([ChannelType.GuildText]);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${emojis.audit} Canais e Logs (2/2)`,
     sections: [lines],
   });
@@ -1207,7 +1222,7 @@ function buildRolesSelectView() {
     .setMaxValues(10);
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${emojis.roles} Cargos Staff e Admin`,
     sections: [lines],
   });
@@ -1260,7 +1275,7 @@ function buildStatusView() {
   ].join('\n');
 
   const container = createContainer({
-    color: null,
+    color: customizerService.getAccentColor('global', null),
     title: `${emojis.ranking} Status — Financeiro e Sistema`,
     sections: [finText, sysText],
   });
@@ -1275,14 +1290,7 @@ function buildStatusView() {
 }
 
 function buildCustomizarView() {
-  const container = createContainer({
-    color: null,
-    title: `${emojis.idea} Customizar`,
-    sections: ['Espaço reservado para personalização visual do bot (cores, textos, identidade e ajustes extras).'],
-    footer: 'Em breve adicionaremos as opções aqui.',
-  });
-
-  return withOutsideRows(container, backRow('panel_nav:home'));
+  return customizerService.buildCustomizerHomeView();
 }
 
 // -------------------- ROTEADOR DE INTERACOES DO PAINEL --------------------
@@ -1301,6 +1309,16 @@ async function handlePanelInteraction(interaction) {
   // Central de Testes
   if (customId.startsWith('panel_test_')) {
     return testHandler.handleTestInteraction(interaction);
+  }
+
+  // Aba Customizar
+  if (customId.startsWith('panel_cust_')) {
+    return customizerService.handleCustomizerInteraction(interaction);
+  }
+
+  // Aba Moderador
+  if (customId.startsWith('panel_mod_')) {
+    return modService.handleModInteraction(interaction);
   }
 
   // Navegacao principal
@@ -1325,6 +1343,7 @@ async function handlePanelInteraction(interaction) {
       status: buildStatusView,
       stats: buildStatusView,
       customizar: buildCustomizarView,
+      mod: modService.buildModHomeView,
     };
     const builder = map[view] || buildHomeView;
     await interaction.update(buildV2UpdatePayload(builder()));
@@ -1534,6 +1553,62 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId.startsWith('panel_var_back:')) {
     const varId = Number(customId.split(':')[1]);
     await interaction.update(buildV2UpdatePayload(buildVariationDetailView(varId)));
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_prod_color:')) {
+    const prodId = Number(customId.split(':')[1]);
+    const prod = salesService.getProductWithVariations(prodId);
+    if (!prod) return true;
+    const modal = new ModalBuilder()
+      .setCustomId(`panel_modal_prod_color:${prodId}`)
+      .setTitle(`Cor Lateral — #${prodId}`);
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('accent_color')
+          .setLabel('Cor HEX (#D4AF37), OFF (sem cor) ou DEFAULT')
+          .setPlaceholder('#D4AF37')
+          .setValue(prod.accent_color || '')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+      )
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId.startsWith('panel_modal_prod_color:')) {
+    const prodId = Number(customId.split(':')[1]);
+    const raw = interaction.fields.getTextInputValue('accent_color').trim();
+    const norm = raw ? customizerService.normalizeHexColor(raw) : 'DEFAULT';
+    if (!norm) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${emojis.error} Cor Inválida`,
+          message: 'Informe um código HEX válido (ex: `#D4AF37`), `OFF` ou deixe vazio para usar o padrão.',
+          actionRows: backRow(`panel_prod_back:${prodId}`),
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    const savedVal = norm === 'DEFAULT' ? null : norm;
+    salesService.updateProduct(prodId, { accent_color: savedVal });
+    const synced = await cartHandler.refreshProductPanel(interaction.client, prodId);
+    const url = synced ? buildDiscordLink(interaction.guildId, synced.channelId, synced.messageId) : null;
+
+    await interaction.reply(
+      buildStatusPayload({
+        type: 'success',
+        title: `${UI_EMOJI.ok} Cor Lateral Atualizada`,
+        message: `Cor do produto #${prodId} definida para **${savedVal || 'Padrão'}**.`,
+        actionRows: backWithRedirectRow(`panel_prod_back:${prodId}`, url, 'Ir para a vitrine'),
+        ephemeral: true,
+      })
+    );
     return true;
   }
 
@@ -2698,7 +2773,7 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_ch_auto_create') {
-    await replyLoading(interaction, 'Criando categorias e canais de logs...');
+    await replyLoading(interaction, 'Criando categorias e canais de logs (📑)...');
     try {
       const summary = await autoCreateServerChannels(interaction.guild);
       await finishLoading(
