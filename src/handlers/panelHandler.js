@@ -31,7 +31,6 @@ const { env, paths } = require('../config/env');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
 const {
-  attachFiles,
   createContainer,
   withOutsideRows,
   buildV2Payload,
@@ -254,13 +253,42 @@ function isInteractionMessageV2(interaction) {
   return Boolean(interaction.message?.flags?.has(MessageFlags.IsComponentsV2));
 }
 
-async function getDashSafe(tab) {
+function resolveChannelLabel(guild, channelId) {
+  if (!channelId) return 'Não definido';
+  const ch = guild?.channels?.cache?.get(channelId);
+  return ch ? `#${ch.name}` : `ID ${String(channelId).slice(-6)}`;
+}
+
+function resolveRolesLabel(guild, roleIds = []) {
+  if (!Array.isArray(roleIds) || roleIds.length === 0) return 'Nenhum';
+  const names = roleIds
+    .map((id) => {
+      const role = guild?.roles?.cache?.get(id);
+      return role ? `@${role.name}` : null;
+    })
+    .filter(Boolean);
+  if (names.length === 0) return `${roleIds.length} cargo(s)`;
+  return names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : '');
+}
+
+async function getDashSafe(tab, options = {}) {
   try {
-    return await panelDashboard.renderDashboardAttachment(tab);
+    return await panelDashboard.renderDashboardAttachment(tab, options);
   } catch (err) {
     console.error(`[PanelDashboard] Erro ao gerar aba ${tab}:`, err.message);
     return null;
   }
+}
+
+function buildRawOrFallback(dash, outsideRows, fallbackTitle = 'Painel WW BOT') {
+  if (dash?.url) {
+    return panelDashboard.buildRawDashboardView(dash, outsideRows);
+  }
+  const fallback = createContainer({
+    color: customizerService.getAccentColor('global', null),
+    title: fallbackTitle,
+  });
+  return withOutsideRows(fallback, outsideRows);
 }
 
 async function respondPanelView(interaction, viewOrData, { alreadyDeferred = false } = {}) {
@@ -455,33 +483,10 @@ async function autoCreateServerChannels(guild) {
   return summary;
 }
 
-// -------------------- VIEWS DO PAINEL (DASHBOARD LIQUID GLASS) --------------------
+// -------------------- VIEWS DO PAINEL (IMAGEM CRUA LIQUID GLASS + BOTÕES) --------------------
 
-function assembleHomeView(dash = null) {
-  const db = getDb();
-  const storeName = getSetting('store_name', 'WW SENSI');
-  const activeGw = gatewayManager.getActiveGatewayName();
-  const rawFallback = gatewayManager.getFallbackGatewayName();
-  const fallbackGw = rawFallback && rawFallback !== activeGw ? rawFallback : '';
-  const requireEmail = getSettingBool('require_email', false);
-
-  const productsCount = db.prepare('SELECT COUNT(*) AS cnt FROM products WHERE is_active = 1').get().cnt;
-  const couponsCount = db.prepare('SELECT COUNT(*) AS cnt FROM coupons WHERE is_active = 1').get().cnt;
-  const todayRevenue = db
-    .prepare(
-      "SELECT COALESCE(SUM(amount_net_cents), 0) AS total, COUNT(*) AS cnt FROM orders WHERE status IN ('PAID', 'DELIVERED') AND date(paid_at) = date('now')"
-    )
-    .get();
-
-  const overview = [
-    `**Loja:** ${storeName}`,
-    `**Banco Ativo:** ${gatewayManager.getGatewayLabel(activeGw)}${fallbackGw ? ` • Fallback: ${gatewayManager.getGatewayLabel(fallbackGw)}` : ''}`,
-    `**E-mail no Pix:** ${requireEmail ? 'Ativado' : 'Desativado'}`,
-    `**E-commerce:** ${productsCount} produto(s) • ${couponsCount} cupom(ns)`,
-    `**Vendas Hoje:** \`${theme.formatCurrency(todayRevenue.total)}\` (${todayRevenue.cnt} pedido(s))`,
-  ].join('\n');
-
-  const outsideRows = pairRows([
+function getHomeRows() {
+  return pairRows([
     makeButton({ customId: 'panel_nav:ecommerce', label: 'E-commerce', emoji: emojis.store, style: ButtonStyle.Success }),
     makeButton({ customId: 'panel_nav:tickets', label: 'Tickets', emoji: emojis.tickets, style: ButtonStyle.Success }),
     makeButton({ customId: 'panel_nav:bank', label: 'Banco', emoji: emojis.gateways, style: ButtonStyle.Primary }),
@@ -491,28 +496,17 @@ function assembleHomeView(dash = null) {
     makeButton({ customId: 'panel_nav:customizar', label: 'Customizar', emoji: UI_EMOJI.edit, style: ButtonStyle.Secondary }),
     makeButton({ customId: 'panel_nav:test', label: 'Testar', emoji: emojis.audit, style: ButtonStyle.Secondary }),
   ]);
-
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.store} Painel — ${storeName}`,
-    sections: [overview],
-    footer: `Volume ${paths.dataDir}`,
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-  return withOutsideRows(container, outsideRows);
 }
 
 // Mantido síncrono para compatibilidade direta com /painel (usa cache em RAM)
 function buildHomeView() {
   const dash = panelDashboard.getCachedDashboardAttachment('home');
-  return assembleHomeView(dash);
+  return buildRawOrFallback(dash, getHomeRows(), `${emojis.store} Painel — ${getSetting('store_name', 'WW SENSI')}`);
 }
 
 async function buildHomeViewAsync() {
   const dash = await getDashSafe('home');
-  return assembleHomeView(dash);
+  return buildRawOrFallback(dash, getHomeRows(), `${emojis.store} Painel — ${getSetting('store_name', 'WW SENSI')}`);
 }
 
 async function buildBankView() {
@@ -521,17 +515,6 @@ async function buildBankView() {
   const active = gatewayManager.getActiveGatewayName();
   const rawFallback = gatewayManager.getFallbackGatewayName();
   const fallback = rawFallback && rawFallback !== active ? rawFallback : '';
-
-  const lines = list
-    .map((g) => {
-      const tags = [];
-      if (g.name === active) tags.push('Ativo');
-      if (g.name === fallback) tags.push('Fallback');
-      const status = g.configured ? 'Configurado' : 'Pendente';
-      const suffix = tags.length ? ` • ${tags.join(' / ')}` : '';
-      return `${emojis.arrow} **${g.label}** — ${status}${suffix}`;
-    })
-    .join('\n');
 
   const configSelect = new StringSelectMenuBuilder()
     .setCustomId('panel_gw_config')
@@ -576,17 +559,7 @@ async function buildBankView() {
       ),
     ]);
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.gateways} Banco — Gateways Pix`,
-    sections: [lines],
-    footer: 'Credenciais criptografadas em AES-256-GCM.',
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(container, [
+  const controls = [
     new ActionRowBuilder().addComponents(configSelect),
     new ActionRowBuilder().addComponents(activeSelect),
     new ActionRowBuilder().addComponents(fallbackSelect),
@@ -595,27 +568,16 @@ async function buildBankView() {
       makeButton({ customId: 'panel_gw_webhooks', label: 'Webhooks', emoji: emojis.link, style: ButtonStyle.Primary }),
       makeBackButton('panel_nav:home'),
     ]),
-  ]);
+  ];
+
+  return buildRawOrFallback(dash, controls, `${emojis.gateways} Banco — Gateways Pix`);
 }
 
 async function buildEcommerceView() {
   const dash = await getDashSafe('ecommerce');
   const products = salesService.listProducts(true);
-  const coupons = salesService.listCoupons();
-  const activeCoupons = coupons.filter((c) => c.is_active).length;
 
-  const summary = products.length
-    ? products
-        .slice(0, 15)
-        .map((p) => {
-          const full = salesService.getProductWithVariations(p.id);
-          const pub = p.panel_channel_id ? 'Publicado' : 'Rascunho';
-          return `${emojis.arrow} **#${p.id} ${theme.truncate(p.name, 30)}** — ${full.variations.length} var. • ${pub}`;
-        })
-        .join('\n')
-    : 'Nenhum produto cadastrado. Clique em **Novo Produto** abaixo.';
-
-  const outsideRows = [];
+  const controls = [];
 
   if (products.length > 0) {
     const select = new StringSelectMenuBuilder()
@@ -623,19 +585,21 @@ async function buildEcommerceView() {
       .setPlaceholder('Selecionar produto para gerenciar')
       .addOptions(
         products.slice(0, 25).map((p) => {
+          const full = salesService.getProductWithVariations(p.id);
+          const pub = p.panel_channel_id ? 'Publicado' : 'Rascunho';
           const opt = new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`#${p.id} — ${p.name}`, 95))
-            .setDescription(theme.truncate(p.description, 95))
+            .setDescription(theme.truncate(`${full.variations.length} var. • ${pub} | ${p.description}`, 95))
             .setValue(String(p.id));
           const em = safeEmoji(emojis.products);
           if (em) opt.setEmoji(em);
           return opt;
         })
       );
-    outsideRows.push(new ActionRowBuilder().addComponents(select));
+    controls.push(new ActionRowBuilder().addComponents(select));
   }
 
-  outsideRows.push(
+  controls.push(
     ...pairRows([
       makeButton({ customId: 'panel_prod_create', label: 'Novo Produto', emoji: UI_EMOJI.add, style: ButtonStyle.Success }),
       makeButton({ customId: 'panel_nav:coupons', label: 'Cupons', emoji: emojis.coupons, style: ButtonStyle.Primary }),
@@ -643,19 +607,10 @@ async function buildEcommerceView() {
     ])
   );
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('product_panel', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.store} E-commerce`,
-    sections: [summary],
-    footer: `${products.length} produto(s) ativo(s) • ${activeCoupons} cupom(ns) ativo(s)`,
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-  return withOutsideRows(container, outsideRows);
+  return buildRawOrFallback(dash, controls, `${emojis.store} E-commerce`);
 }
 
-// Exceção preservada: exibe a prévia real do produto sem sobrepor o banner da dashboard
+// EXCEÇÃO PRESERVADA: exibe a prévia real do produto com controles de edição
 async function buildProductDetailViewData(productId) {
   ensureProductCartDescriptionColumn();
   const product = salesService.getProductWithVariations(productId);
@@ -744,7 +699,7 @@ async function buildProductDetailViewData(productId) {
   };
 }
 
-// Exceção preservada: edição de cor mostra a prévia real do produto
+// EXCEÇÃO PRESERVADA: edição de cor exibe a prévia real do produto
 async function buildProductColorViewData(productId) {
   ensureProductCartDescriptionColumn();
   const product = salesService.getProductWithVariations(productId);
@@ -806,41 +761,53 @@ async function buildProductColorViewData(productId) {
   };
 }
 
-async function buildProductPublishSelectView(productId, currentChannelId) {
+async function buildProductPublishSelectView(productId, currentChannelId, guild = null) {
   const product = salesService.getProductWithVariations(productId);
   if (!product) return buildEcommerceView();
 
-  const dash = await getDashSafe('ecommerce');
-  const desc = `Selecione o canal onde a vitrine de **${product.name}** será publicada.\nCanal atual: <#${currentChannelId}>`;
+  const dash = await getDashSafe('ecommerce', {
+    subtitle: 'PUBLICAR VITRINE',
+    badge: 'PUBLICAR',
+    cards: [
+      {
+        label: 'PRODUTO SELECIONADO',
+        value: product.name,
+        sub: `ID #${product.id} • ${product.variations.length} variação(ões)`,
+      },
+      {
+        label: 'CANAL ATUAL',
+        value: resolveChannelLabel(guild, currentChannelId),
+        sub: 'Clique em Publicar Aqui',
+        sub2: 'ou escolha outro canal abaixo',
+      },
+      {
+        label: 'VITRINE ATUAL',
+        value: product.panel_channel_id ? resolveChannelLabel(guild, product.panel_channel_id) : 'Rascunho',
+        sub: product.panel_channel_id ? 'Já publicada no servidor' : 'Ainda não publicada',
+      },
+    ],
+  });
 
   const channelSelect = new ChannelSelectMenuBuilder()
     .setCustomId(`panel_sel_prod_publish:${product.id}`)
     .setPlaceholder('Selecionar canal da vitrine')
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('product_panel', null),
-    topImageUrl: dash?.url || null,
-    title: `${UI_EMOJI.ok} Publicar — ${product.name}`,
-    sections: [desc],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(container, [
+  const controls = [
     new ActionRowBuilder().addComponents(channelSelect),
     ...pairRows([
       makeButton({ customId: `panel_prod_publish_here:${product.id}`, label: 'Publicar Aqui', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
       makeBackButton(`panel_prod_back:${product.id}`),
     ]),
-  ]);
+  ];
+
+  return buildRawOrFallback(dash, controls, `${UI_EMOJI.ok} Publicar — ${product.name}`);
 }
 
+// EXCEÇÃO PRESERVADA: área de edição de variação do produto (mostra entrega fixa, preço, estoque e cargo)
 async function buildVariationDetailView(variationId) {
   const v = salesService.getVariationById(variationId);
   if (!v || !v.is_active) return buildEcommerceView();
-
-  const dash = await getDashSafe('ecommerce');
 
   const infoText = [
     `**Variação:** #${v.id} ${v.name}`,
@@ -885,13 +852,10 @@ async function buildVariationDetailView(variationId) {
 
   const container = createContainer({
     color: customizerService.getAccentColor('product_panel', null),
-    topImageUrl: dash?.url || null,
     title: `${emojis.stock} Variação — ${v.name}`,
     sections,
     footer: `Produto #${v.product_id} | Alterações sincronizam automaticamente.`,
   });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
 
   return withOutsideRows(container, [
     new ActionRowBuilder().addComponents(roleSelect),
@@ -900,33 +864,51 @@ async function buildVariationDetailView(variationId) {
 }
 
 async function buildCouponsView() {
-  const dash = await getDashSafe('ecommerce');
   const coupons = salesService.listCoupons();
-  const productsMap = new Map(salesService.listProducts(false).map((p) => [Number(p.id), p.name]));
+  const activeCount = coupons.filter((c) => c.is_active).length;
+  const totalUses = coupons.reduce((acc, c) => acc + (Number(c.uses_count) || 0), 0);
+  const topCoupon = coupons[0] || null;
 
-  const text = coupons.length
-    ? coupons
-        .slice(0, 15)
-        .map((c) => {
-          const val =
-            c.discount_type === 'PERCENT'
-              ? `${c.discount_value}%`
-              : `\`${theme.formatCurrency(c.discount_value)}\``;
-          const scope = c.product_id ? productsMap.get(Number(c.product_id)) || `Produto #${c.product_id}` : 'Global';
-          return `${emojis.arrow} **${c.code}** — ${val} • ${scope} • Usos: ${c.uses_count}/${c.max_uses || '∞'} • ${c.is_active ? 'Ativo' : 'Inativo'}`;
-        })
-        .join('\n')
-    : 'Nenhum cupom cadastrado.';
+  const dash = await getDashSafe('ecommerce', {
+    subtitle: 'GESTÃO DE CUPONS',
+    badge: 'CUPONS',
+    cards: [
+      {
+        label: 'CUPONS ATIVOS',
+        value: `${activeCount} / ${coupons.length}`,
+        sub: `${totalUses} uso(s) no total`,
+        sub2: 'Selecione abaixo para gerenciar',
+      },
+      {
+        label: 'ÚLTIMO CUPOM',
+        value: topCoupon ? topCoupon.code : 'Nenhum',
+        sub: topCoupon
+          ? topCoupon.discount_type === 'PERCENT'
+            ? `${topCoupon.discount_value}% de desconto`
+            : `${theme.formatCurrency(topCoupon.discount_value)} de desconto`
+          : 'Clique em Novo Cupom',
+        sub2: topCoupon ? `Usos: ${topCoupon.uses_count}/${topCoupon.max_uses || 'ilimitado'}` : '',
+      },
+      {
+        label: 'AÇÕES RÁPIDAS',
+        value: 'Global / Produto',
+        sub: 'Crie em % ou R$ fixo',
+        sub2: 'Ative, pause ou exclua',
+      },
+    ],
+  });
 
-  const outsideRows = [];
+  const controls = [];
   if (coupons.length > 0) {
     const toggleSel = new StringSelectMenuBuilder()
       .setCustomId('panel_coupon_action')
       .setPlaceholder('Ativar, desativar ou excluir cupom')
       .addOptions(
         coupons.slice(0, 12).flatMap((c) => {
+          const val = c.discount_type === 'PERCENT' ? `${c.discount_value}%` : theme.formatCurrency(c.discount_value);
           const optToggle = new StringSelectMenuOptionBuilder()
-            .setLabel(theme.truncate(`${c.is_active ? 'Desativar' : 'Ativar'} ${c.code}`, 95))
+            .setLabel(theme.truncate(`${c.is_active ? 'Desativar' : 'Ativar'} ${c.code} (${val})`, 95))
+            .setDescription(`Usos: ${c.uses_count}/${c.max_uses || '∞'} • ${c.is_active ? 'Ativo' : 'Inativo'}`)
             .setValue(`TOGGLE:${c.code}`);
           const emCoupon = safeEmoji(emojis.coupons);
           if (emCoupon) optToggle.setEmoji(emCoupon);
@@ -940,29 +922,20 @@ async function buildCouponsView() {
           return [optToggle, optDel];
         })
       );
-    outsideRows.push(new ActionRowBuilder().addComponents(toggleSel));
+    controls.push(new ActionRowBuilder().addComponents(toggleSel));
   }
 
-  outsideRows.push(
+  controls.push(
     ...pairRows([
       makeButton({ customId: 'panel_coupon_create', label: 'Novo Cupom', emoji: UI_EMOJI.add, style: ButtonStyle.Success }),
       makeBackButton('panel_nav:ecommerce'),
     ])
   );
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.coupons} Cupons — E-commerce`,
-    sections: [text],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-  return withOutsideRows(container, outsideRows);
+  return buildRawOrFallback(dash, controls, `${emojis.coupons} Cupons — E-commerce`);
 }
 
 async function buildCouponCreateView(selectedProductId = null) {
-  const dash = await getDashSafe('ecommerce');
   const products = salesService.listProducts(true);
   const selectedProd = selectedProductId
     ? products.find((p) => Number(p.id) === Number(selectedProductId))
@@ -970,12 +943,29 @@ async function buildCouponCreateView(selectedProductId = null) {
 
   const targetKey = selectedProd ? String(selectedProd.id) : 'GLOBAL';
 
-  const infoText = [
-    '**Passo 1:** Selecione abaixo em qual produto o cupom será válido (ou deixe em **Todos os Produtos**).',
-    '**Passo 2:** Escolha se o desconto será em **Porcentagem (%)** ou **Valor Fixo (R$)**.',
-    '',
-    `**Validade selecionada:** ${selectedProd ? selectedProd.name : 'Todos os Produtos (Global)'}`,
-  ].join('\n');
+  const dash = await getDashSafe('ecommerce', {
+    subtitle: 'NOVO CUPOM DE DESCONTO',
+    badge: 'NOVO CUPOM',
+    cards: [
+      {
+        label: 'PASSO 1 • ESCOPO',
+        value: selectedProd ? selectedProd.name : 'Global (Todos)',
+        sub: selectedProd ? `Somente produto #${selectedProd.id}` : 'Válido em toda a loja',
+      },
+      {
+        label: 'PASSO 2 • TIPO',
+        value: '% ou R$ Fixo',
+        sub: 'Escolha nos botões abaixo',
+        sub2: 'Abre formulário do código',
+      },
+      {
+        label: 'LIMITES',
+        value: 'Por Loja & Cliente',
+        sub: 'Configure usos máximos',
+        sub2: 'Padrão: 1 uso por usuário',
+      },
+    ],
+  });
 
   const prodSelect = new StringSelectMenuBuilder()
     .setCustomId('panel_coupon_pick_prod')
@@ -995,55 +985,52 @@ async function buildCouponCreateView(selectedProductId = null) {
       ),
     ]);
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.coupons} Novo Cupom de Desconto`,
-    sections: [infoText],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(container, [
+  const controls = [
     new ActionRowBuilder().addComponents(prodSelect),
     ...pairRows([
       makeButton({ customId: `panel_coupon_open_modal:PERCENT:${targetKey}`, label: 'Desconto em %', emoji: UI_EMOJI.add, style: ButtonStyle.Success }),
       makeButton({ customId: `panel_coupon_open_modal:FIXED:${targetKey}`, label: 'Desconto em R$', emoji: UI_EMOJI.add, style: ButtonStyle.Primary }),
       makeBackButton('panel_nav:coupons'),
     ]),
-  ]);
+  ];
+
+  return buildRawOrFallback(dash, controls, `${emojis.coupons} Novo Cupom`);
 }
 
-async function buildTicketHoursView() {
-  const dash = await getDashSafe('tickets');
+async function buildTicketHoursView(guild = null) {
   const cfg = ticketService.getTicketHoursConfig();
-  const hoursPreview = ticketService.buildTicketHoursBlock();
 
-  const statusLines = [
-    `**Exibir na Embed:** ${cfg.enabled ? 'Ativado' : 'Desativado'}`,
-    `**Expediente (Seg a Sex):** \`${cfg.start}\` às \`${cfg.end}\` *(Horário de Brasília)*`,
-    `**Finais de Semana:** \`${cfg.weekend}\``,
-    `**Fora do Horário:** ${cfg.blockOutside ? 'Bloquear abertura de tickets' : 'Permitir abertura normalmente'}`,
-    `**Avisos Automáticos:** ${cfg.announceEnabled ? 'Ativado' : 'Desativado'}`,
-    `**Canal de Avisos:** ${cfg.announceChannelId ? `<#${cfg.announceChannelId}>` : 'Não definido'}`,
-  ].join('\n');
+  const dash = await getDashSafe('tickets', {
+    subtitle: 'HORÁRIOS E EXPEDIENTE',
+    badge: 'EXPEDIENTE',
+    cards: [
+      {
+        label: 'SEG A SEX (BRT)',
+        value: `${cfg.start} - ${cfg.end}`,
+        sub: `FDS: ${cfg.weekend}`,
+        sub2: `Exibir na embed: ${cfg.enabled ? 'ON' : 'OFF'}`,
+      },
+      {
+        label: 'FORA DO HORÁRIO',
+        value: cfg.blockOutside ? 'Bloquear' : 'Permitir',
+        sub: cfg.blockOutside ? 'Impede novos tickets' : 'Abre normalmente',
+        sub2: 'Regra aplicada ao vivo',
+      },
+      {
+        label: 'AVISOS AUTOMÁTICOS',
+        value: cfg.announceEnabled ? 'Ativado' : 'Desativado',
+        sub: `Canal: ${resolveChannelLabel(guild, cfg.announceChannelId)}`,
+        sub2: 'Troca Online / Indisponível',
+      },
+    ],
+  });
 
   const channelSelect = new ChannelSelectMenuBuilder()
     .setCustomId('panel_tkt_hours_channel')
     .setPlaceholder('Selecionar canal de anúncios (Online / Indisponível)')
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('ticket_panel', null),
-    topImageUrl: dash?.url || null,
-    title: `${UI_EMOJI.clock} Horários e Expediente`,
-    sections: [statusLines, `**Prévia na Embed**\n${hoursPreview}`],
-    footer: 'Quando o expediente vira, o bot apaga o aviso anterior e posta um novo.',
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(container, [
+  const controls = [
     new ActionRowBuilder().addComponents(channelSelect),
     ...pairRows([
       makeButton({
@@ -1079,11 +1066,15 @@ async function buildTicketHoursView() {
       }),
       makeBackButton('panel_nav:tickets'),
     ]),
-  ]);
+  ];
+
+  return buildRawOrFallback(dash, controls, `${UI_EMOJI.clock} Horários e Expediente`);
 }
 
+// EXCEÇÃO PRESERVADA: exibe a prévia real do painel de tickets e ticket aberto
 async function buildTicketsView(options = {}) {
   const mode = typeof options === 'string' ? options : options?.mode || null;
+  const guild = typeof options === 'object' ? options?.guild || null : null;
   const categories = ticketService.getTicketCategories();
   const panelCh = getSetting('ticket_panel_channel_id', '');
   const panelMsg = getSetting('ticket_panel_message_id', '');
@@ -1092,7 +1083,7 @@ async function buildTicketsView(options = {}) {
   const hoursCfg = ticketService.getTicketHoursConfig();
 
   if (mode === 'hours') {
-    return buildTicketHoursView();
+    return buildTicketHoursView(guild);
   }
 
   if (mode === 'open_ticket') {
@@ -1128,7 +1119,6 @@ async function buildTicketsView(options = {}) {
     return withOutsideRows(previewList[0], [...previewList.slice(1), ...rows]);
   }
 
-  // Prévia real do embed de tickets (preservada sem sobrepor imagem)
   const sampleContainer = ticketService.buildTicketPanelContainer({ preview: true });
   const outsideRows = [];
 
@@ -1244,114 +1234,101 @@ async function buildTicketsView(options = {}) {
   return withOutsideRows(sampleContainer, outsideRows);
 }
 
-async function buildTicketPublishSelectView(currentChannelId) {
-  const dash = await getDashSafe('tickets');
-  const desc = `Selecione o canal para enviar o **Painel de Tickets**.\nCanal atual: <#${currentChannelId}>`;
+async function buildTicketPublishSelectView(currentChannelId, guild = null) {
+  const panelCh = getSetting('ticket_panel_channel_id', '');
+  const categories = ticketService.getTicketCategories();
+
+  const dash = await getDashSafe('tickets', {
+    subtitle: 'PUBLICAR PAINEL DE TICKETS',
+    badge: 'PUBLICAR',
+    cards: [
+      {
+        label: 'CANAL ATUAL',
+        value: resolveChannelLabel(guild, currentChannelId),
+        sub: 'Use Publicar Aqui',
+        sub2: 'ou selecione no menu abaixo',
+      },
+      {
+        label: 'PUBLICAÇÃO ATUAL',
+        value: resolveChannelLabel(guild, panelCh),
+        sub: panelCh ? 'Painel já ativo' : 'Ainda não publicado',
+      },
+      {
+        label: 'CATEGORIAS',
+        value: `${categories.length} ativa(s)`,
+        sub: 'Menu interativo pronto',
+      },
+    ],
+  });
 
   const channelSelect = new ChannelSelectMenuBuilder()
     .setCustomId('panel_sel_tkt_publish')
     .setPlaceholder('Selecionar canal do painel de tickets')
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('ticket_panel', null),
-    topImageUrl: dash?.url || null,
-    title: `${UI_EMOJI.ok} Publicar Painel de Tickets`,
-    sections: [desc],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(container, [
+  const controls = [
     new ActionRowBuilder().addComponents(channelSelect),
     ...pairRows([
       makeButton({ customId: 'panel_tkt_publish_here', label: 'Publicar Aqui', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
       makeBackButton('panel_nav:tickets'),
     ]),
-  ]);
+  ];
+
+  return buildRawOrFallback(dash, controls, `${UI_EMOJI.ok} Publicar Painel de Tickets`);
 }
 
-// ---- CONFIGURACOES (REGRAS + CANAIS E CARGOS NO MESMO AMBIENTE) ----
+// ---- CONFIGURACOES (IMAGEM CRUA + BOTÕES) ----
 
 async function buildConfigView() {
   const dash = await getDashSafe('config');
   const requireEmail = getSettingBool('require_email', false);
-  const storeName = getSetting('store_name', 'WW SENSI');
-  const pixExp = getSettingNumber('pix_expiration_minutes', 15);
-  const cartClose = getSettingNumber('cart_close_after_delivery_minutes', 10);
-  const minAge = getSettingNumber('min_account_age_days', 7);
-  const idleHours = getSettingNumber('ticket_inactivity_hours', 24);
-  const graceHours = getSettingNumber('ticket_inactivity_grace_hours', 6);
-  const staffRoles = getSettingJson('staff_role_ids', []);
-  const adminRoles = getSettingJson('admin_role_ids', []);
 
-  const fmtCh = (key) => {
-    const val = getSetting(key, '');
-    return val ? `<#${val}>` : 'Não definido';
-  };
+  const controls = pairRows([
+    makeButton({
+      customId: 'panel_rule_toggle_email',
+      label: `E-mail: ${requireEmail ? 'ON' : 'OFF'}`,
+      emoji: requireEmail ? UI_EMOJI.ok : UI_EMOJI.cancel,
+      style: requireEmail ? ButtonStyle.Success : ButtonStyle.Secondary,
+    }),
+    makeButton({ customId: 'panel_rule_edit', label: 'Editar Tempos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+    makeButton({ customId: 'panel_ch_cats', label: 'Logs (1/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
+    makeButton({ customId: 'panel_ch_logs2', label: 'Logs (2/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
+    makeButton({ customId: 'panel_ch_roles', label: 'Cargos', emoji: emojis.roles, style: ButtonStyle.Secondary }),
+    makeButton({ customId: 'panel_ch_auto_create', label: 'Criar Canais Auto', emoji: UI_EMOJI.add, style: ButtonStyle.Success }),
+    makeBackButton('panel_nav:home'),
+  ]);
 
-  const rulesSection = [
-    '**Regras Gerais**',
-    `**Loja:** ${storeName} • **E-mail no Pix:** ${requireEmail ? 'Ativado' : 'Desativado'}`,
-    `**Expiração Pix:** ${pixExp} min • **Fecha Carrinho:** ${cartClose} min`,
-    `**Conta Mínima:** ${minAge} dia(s) • **Ticket Inativo:** ${idleHours}h (+${graceHours}h)`,
-  ].join('\n');
-
-  const channelsSection = [
-    '**Canais e Cargos**',
-    `**Carrinhos:** ${fmtCh('cart_category_id')}`,
-    `**Tickets:** ${fmtCh('ticket_category_id')}`,
-    `**Log Vendas:** ${fmtCh('log_sales_channel_id')}`,
-    `**Log Estoque:** ${fmtCh('log_stock_channel_id')}`,
-    `**Log Tickets:** ${fmtCh('log_tickets_channel_id')}`,
-    `**Log Antifraude:** ${fmtCh('log_security_channel_id')}`,
-    `**Log Defesa MED:** ${fmtCh('log_med_channel_id')}`,
-    `**Log Avaliações:** ${fmtCh('log_ratings_channel_id')}`,
-    `**Staff:** ${staffRoles.length ? staffRoles.map((r) => `<@&${r}>`).join(', ') : 'Nenhum'}`,
-    `**Admin:** ${adminRoles.length ? adminRoles.map((r) => `<@&${r}>`).join(', ') : 'Permissão Admin'}`,
-  ].join('\n');
-
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${UI_EMOJI.config} Configurações`,
-    sections: [rulesSection, channelsSection],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(
-    container,
-    pairRows([
-      makeButton({
-        customId: 'panel_rule_toggle_email',
-        label: `E-mail: ${requireEmail ? 'ON' : 'OFF'}`,
-        emoji: requireEmail ? UI_EMOJI.ok : UI_EMOJI.cancel,
-        style: requireEmail ? ButtonStyle.Success : ButtonStyle.Secondary,
-      }),
-      makeButton({ customId: 'panel_rule_edit', label: 'Editar Tempos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_ch_cats', label: 'Logs (1/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
-      makeButton({ customId: 'panel_ch_logs2', label: 'Logs (2/2)', emoji: emojis.audit, style: ButtonStyle.Secondary }),
-      makeButton({ customId: 'panel_ch_roles', label: 'Cargos', emoji: emojis.roles, style: ButtonStyle.Secondary }),
-      makeButton({ customId: 'panel_ch_auto_create', label: 'Criar Canais Auto', emoji: UI_EMOJI.add, style: ButtonStyle.Success }),
-      makeBackButton('panel_nav:home'),
-    ])
-  );
+  return buildRawOrFallback(dash, controls, `${UI_EMOJI.config} Configurações`);
 }
 
-async function buildChannelsMainSelectView() {
-  const dash = await getDashSafe('config');
-  const fmtCh = (key) => {
-    const val = getSetting(key, '');
-    return val ? `<#${val}>` : 'Não definido';
-  };
+async function buildChannelsMainSelectView(guild = null) {
+  const cartCat = resolveChannelLabel(guild, getSetting('cart_category_id', ''));
+  const tktCat = resolveChannelLabel(guild, getSetting('ticket_category_id', ''));
+  const logSales = resolveChannelLabel(guild, getSetting('log_sales_channel_id', ''));
+  const logStock = resolveChannelLabel(guild, getSetting('log_stock_channel_id', ''));
 
-  const lines = [
-    `**1. Carrinhos:** ${fmtCh('cart_category_id')}`,
-    `**2. Tickets:** ${fmtCh('ticket_category_id')}`,
-    `**3. Log Vendas:** ${fmtCh('log_sales_channel_id')}`,
-    `**4. Log Estoque:** ${fmtCh('log_stock_channel_id')}`,
-  ].join('\n');
+  const dash = await getDashSafe('config', {
+    subtitle: 'CANAIS E LOGS (1/2)',
+    badge: 'LOGS 1/2',
+    cards: [
+      {
+        label: '1 & 2 • CATEGORIAS',
+        value: cartCat,
+        sub: `Tickets: ${tktCat}`,
+        sub2: 'Categorias de carrinhos e suporte',
+      },
+      {
+        label: '3 • LOG VENDAS',
+        value: logSales,
+        sub: 'Pedidos e comprovantes Pix',
+      },
+      {
+        label: '4 • LOG ESTOQUE',
+        value: logStock,
+        sub: 'Alertas de estoque mínimo',
+      },
+    ],
+  });
 
   const selCartCat = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:main:cart_category_id')
@@ -1373,16 +1350,7 @@ async function buildChannelsMainSelectView() {
     .setPlaceholder('4. Log de Estoque')
     .setChannelTypes([ChannelType.GuildText]);
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.roles} Canais e Logs (1/2)`,
-    sections: [lines],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(container, [
+  const controls = [
     new ActionRowBuilder().addComponents(selCartCat),
     new ActionRowBuilder().addComponents(selTktCat),
     new ActionRowBuilder().addComponents(selLogSales),
@@ -1391,22 +1359,39 @@ async function buildChannelsMainSelectView() {
       makeButton({ customId: 'panel_ch_logs2', label: 'Próximo (2/2)', emoji: emojis.arrow, style: ButtonStyle.Primary }),
       makeBackButton('panel_nav:config'),
     ]),
-  ]);
+  ];
+
+  return buildRawOrFallback(dash, controls, `${emojis.roles} Canais e Logs (1/2)`);
 }
 
-async function buildChannelsLogs2SelectView() {
-  const dash = await getDashSafe('config');
-  const fmtCh = (key) => {
-    const val = getSetting(key, '');
-    return val ? `<#${val}>` : 'Não definido';
-  };
+async function buildChannelsLogs2SelectView(guild = null) {
+  const logTkt = resolveChannelLabel(guild, getSetting('log_tickets_channel_id', ''));
+  const logSec = resolveChannelLabel(guild, getSetting('log_security_channel_id', ''));
+  const logMed = resolveChannelLabel(guild, getSetting('log_med_channel_id', ''));
+  const logRat = resolveChannelLabel(guild, getSetting('log_ratings_channel_id', ''));
 
-  const lines = [
-    `**5. Log Tickets:** ${fmtCh('log_tickets_channel_id')}`,
-    `**6. Log Antifraude:** ${fmtCh('log_security_channel_id')}`,
-    `**7. Log Defesa MED:** ${fmtCh('log_med_channel_id')}`,
-    `**8. Log Avaliações:** ${fmtCh('log_ratings_channel_id')}`,
-  ].join('\n');
+  const dash = await getDashSafe('config', {
+    subtitle: 'CANAIS E LOGS (2/2)',
+    badge: 'LOGS 2/2',
+    cards: [
+      {
+        label: '5 • LOG TICKETS',
+        value: logTkt,
+        sub: `Avaliações: ${logRat}`,
+        sub2: 'Transcripts e notas de clientes',
+      },
+      {
+        label: '6 • ANTIFRAUDE',
+        value: logSec,
+        sub: 'Alertas de Blacklist e risco',
+      },
+      {
+        label: '7 • DEFESA MED',
+        value: logMed,
+        sub: 'Provas e dossiês de contestação',
+      },
+    ],
+  });
 
   const selLogTickets = new ChannelSelectMenuBuilder()
     .setCustomId('panel_ch_set:logs2:log_tickets_channel_id')
@@ -1428,16 +1413,7 @@ async function buildChannelsLogs2SelectView() {
     .setPlaceholder('8. Log Avaliações')
     .setChannelTypes([ChannelType.GuildText]);
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.audit} Canais e Logs (2/2)`,
-    sections: [lines],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(container, [
+  const controls = [
     new ActionRowBuilder().addComponents(selLogTickets),
     new ActionRowBuilder().addComponents(selLogSec),
     new ActionRowBuilder().addComponents(selLogMed),
@@ -1446,18 +1422,39 @@ async function buildChannelsLogs2SelectView() {
       makeButton({ customId: 'panel_ch_cats', label: 'Anterior (1/2)', emoji: UI_EMOJI.back, style: ButtonStyle.Primary }),
       makeBackButton('panel_nav:config'),
     ]),
-  ]);
+  ];
+
+  return buildRawOrFallback(dash, controls, `${emojis.audit} Canais e Logs (2/2)`);
 }
 
-async function buildRolesSelectView() {
-  const dash = await getDashSafe('config');
+async function buildRolesSelectView(guild = null) {
   const staffRoles = getSettingJson('staff_role_ids', []);
   const adminRoles = getSettingJson('admin_role_ids', []);
 
-  const lines = [
-    `**Staff:** ${staffRoles.length ? staffRoles.map((r) => `<@&${r}>`).join(', ') : 'Nenhum'}`,
-    `**Admin:** ${adminRoles.length ? adminRoles.map((r) => `<@&${r}>`).join(', ') : 'Apenas Permissão Admin'}`,
-  ].join('\n');
+  const dash = await getDashSafe('config', {
+    subtitle: 'CARGOS STAFF E ADMIN',
+    badge: 'CARGOS',
+    cards: [
+      {
+        label: 'CARGOS STAFF',
+        value: `${staffRoles.length} cargo(s)`,
+        sub: resolveRolesLabel(guild, staffRoles),
+        sub2: 'Acesso a tickets e atendimento',
+      },
+      {
+        label: 'CARGOS ADMIN',
+        value: adminRoles.length ? `${adminRoles.length} cargo(s)` : 'Perm. Admin',
+        sub: adminRoles.length ? resolveRolesLabel(guild, adminRoles) : 'Somente Administradores',
+        sub2: 'Acesso total ao /painel',
+      },
+      {
+        label: 'SEGURANÇA',
+        value: 'Hierarquia Ativa',
+        sub: 'Atualização imediata',
+        sub2: 'Limpe nos botões abaixo',
+      },
+    ],
+  });
 
   const staffSelect = new RoleSelectMenuBuilder()
     .setCustomId('panel_sel_roles:staff')
@@ -1471,16 +1468,7 @@ async function buildRolesSelectView() {
     .setMinValues(1)
     .setMaxValues(10);
 
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.roles} Cargos Staff e Admin`,
-    sections: [lines],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(container, [
+  const controls = [
     new ActionRowBuilder().addComponents(staffSelect),
     new ActionRowBuilder().addComponents(adminSelect),
     ...pairRows([
@@ -1488,67 +1476,25 @@ async function buildRolesSelectView() {
       makeCancelButton('panel_clear_roles:admin', 'Limpar Admin', { disabled: adminRoles.length === 0 }),
       makeBackButton('panel_nav:config'),
     ]),
-  ]);
+  ];
+
+  return buildRawOrFallback(dash, controls, `${emojis.roles} Cargos Staff e Admin`);
 }
 
 async function buildStatusView() {
   const dash = await getDashSafe('status');
-  const db = getDb();
-  const revToday = db
-    .prepare("SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND date(paid_at) = date('now')")
-    .get();
-  const rev7 = db
-    .prepare("SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND paid_at >= datetime('now', '-7 days')")
-    .get();
-  const rev30 = db
-    .prepare("SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND paid_at >= datetime('now', '-30 days')")
-    .get();
-  const revAll = db
-    .prepare("SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED')")
-    .get();
-  const medCount = db.prepare('SELECT COUNT(*) AS c FROM med_cases').get().c;
-  const ratingStats = db.prepare('SELECT AVG(rating) AS avg, COUNT(rating) AS cnt FROM tickets WHERE rating IS NOT NULL').get();
 
-  const dbSizeKb = fs.existsSync(paths.dbFile) ? (fs.statSync(paths.dbFile).size / 1024).toFixed(1) : '0';
-  const backupsCnt = fs.existsSync(paths.backupsDir) ? fs.readdirSync(paths.backupsDir).length : 0;
-  const transcriptsCnt = fs.existsSync(paths.transcriptsDir) ? fs.readdirSync(paths.transcriptsDir).length : 0;
-  const medFilesCnt = fs.existsSync(paths.medDir) ? fs.readdirSync(paths.medDir).length : 0;
+  const controls = pairRows([
+    makeButton({ customId: 'panel_backup_now', label: 'Backup Agora', emoji: emojis.audit, style: ButtonStyle.Success }),
+    makeBackButton('panel_nav:home'),
+  ]);
 
-  const finText = [
-    `**Hoje:** \`${theme.formatCurrency(revToday.t)}\` (${revToday.c} venda(s))`,
-    `**7 dias:** \`${theme.formatCurrency(rev7.t)}\` (${rev7.c} venda(s))`,
-    `**30 dias:** \`${theme.formatCurrency(rev30.t)}\` (${rev30.c} venda(s))`,
-    `**Total:** \`${theme.formatCurrency(revAll.t)}\` (${revAll.c} venda(s))`,
-    `**MEDs:** ${medCount} • **Nota Média:** ${ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(2)}/5` : 'Sem notas'}`,
-  ].join('\n');
-
-  const sysText = [
-    `**Banco:** ${dbSizeKb} KB (${paths.dataDir})`,
-    `**Arquivos:** ${backupsCnt} backups • ${transcriptsCnt} transcripts • ${medFilesCnt} MED`,
-    `**Uptime:** ${Math.floor(process.uptime() / 60)} min`,
-  ].join('\n');
-
-  const container = createContainer({
-    color: customizerService.getAccentColor('global', null),
-    topImageUrl: dash?.url || null,
-    title: `${emojis.ranking} Status — Financeiro e Sistema`,
-    sections: [finText, sysText],
-  });
-
-  if (dash?.attachment) attachFiles(container, [dash.attachment]);
-
-  return withOutsideRows(
-    container,
-    pairRows([
-      makeButton({ customId: 'panel_backup_now', label: 'Backup Agora', emoji: emojis.audit, style: ButtonStyle.Success }),
-      makeBackButton('panel_nav:home'),
-    ])
-  );
+  return buildRawOrFallback(dash, controls, `${emojis.ranking} Status — Financeiro e Sistema`);
 }
 
 async function buildCustomizarView() {
   const view = await customizerService.buildCustomizerHomeView();
-  return panelDashboard.injectDashboardIntoView(view, 'customizar');
+  return panelDashboard.replaceContainerWithRawDashboard(view, 'customizar');
 }
 
 // -------------------- ROTEADOR DE INTERACOES DO PAINEL --------------------
@@ -1583,7 +1529,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId.startsWith('panel_nav:')) {
     const view = customId.split(':')[1];
     if (view === 'test') {
-      const testView = await panelDashboard.injectDashboardIntoView(
+      const testView = await panelDashboard.replaceContainerWithRawDashboard(
         testHandler.buildTestView(interaction.user.id),
         'test'
       );
@@ -1592,7 +1538,7 @@ async function handlePanelInteraction(interaction) {
     }
 
     if (view === 'mod') {
-      const modView = await panelDashboard.injectDashboardIntoView(
+      const modView = await panelDashboard.replaceContainerWithRawDashboard(
         modService.buildModHomeView(),
         'mod'
       );
@@ -1607,7 +1553,7 @@ async function handlePanelInteraction(interaction) {
       ecommerce: buildEcommerceView,
       products: buildEcommerceView,
       coupons: buildCouponsView,
-      tickets: buildTicketsView,
+      tickets: () => buildTicketsView({ guild: interaction.guild }),
       config: buildConfigView,
       channels: buildConfigView,
       rules: buildConfigView,
@@ -2045,7 +1991,10 @@ async function handlePanelInteraction(interaction) {
 
   if (interaction.isButton() && customId.startsWith('panel_prod_publish:')) {
     const prodId = Number(customId.split(':')[1]);
-    await respondPanelView(interaction, await buildProductPublishSelectView(prodId, interaction.channelId));
+    await respondPanelView(
+      interaction,
+      await buildProductPublishSelectView(prodId, interaction.channelId, interaction.guild)
+    );
     return true;
   }
 
@@ -2433,7 +2382,7 @@ async function handlePanelInteraction(interaction) {
 
   // ---- TICKETS ----
   if (interaction.isButton() && customId === 'panel_tkt_edit_embed') {
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options', guild: interaction.guild }));
     return true;
   }
 
@@ -2480,7 +2429,7 @@ async function handlePanelInteraction(interaction) {
     setSetting('ticket_panel_banner_url', bannerUrl);
     setSetting('ticket_panel_footer', footer);
 
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options', guild: interaction.guild }));
     if (typeof ticketService.refreshTicketPanel === 'function') {
       ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     }
@@ -2490,7 +2439,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId === 'panel_tkt_toggle_cats') {
     const next = !ticketService.getTicketPanelShowCategories();
     setSetting('ticket_panel_show_categories', next ? 'true' : 'false');
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options', guild: interaction.guild }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2498,7 +2447,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId === 'panel_tkt_toggle_hours') {
     const next = !ticketService.getTicketHoursConfig().enabled;
     setSetting('ticket_hours_enabled', next ? 'true' : 'false');
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options', guild: interaction.guild }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2509,27 +2458,27 @@ async function handlePanelInteraction(interaction) {
       setSetting('ticket_panel_banner_position', pickedPos);
       ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     }
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'embed_options', guild: interaction.guild }));
     return true;
   }
 
   // ---- TICKET ABERTO ----
   if (interaction.isButton() && customId === 'panel_tkt_edit_open') {
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket', guild: interaction.guild }));
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_open_toggle_how') {
     const next = !ticketService.getTicketOpenShowHowItWorks();
     setSetting('ticket_open_show_how_it_works', next ? 'true' : 'false');
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket', guild: interaction.guild }));
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_open_toggle_purchase') {
     const next = !ticketService.getTicketOpenDetectPurchase();
     setSetting('ticket_open_detect_purchase', next ? 'true' : 'false');
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket', guild: interaction.guild }));
     return true;
   }
 
@@ -2581,27 +2530,27 @@ async function handlePanelInteraction(interaction) {
     setSetting('ticket_open_banner_url', bannerUrl);
     setSetting('ticket_open_footer', footer);
 
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'open_ticket', guild: interaction.guild }));
     return true;
   }
 
   // ---- HORÁRIOS E EXPEDIENTE ----
   if (interaction.isButton() && customId === 'panel_tkt_hours_menu') {
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'hours' }));
+    await respondPanelView(interaction, await buildTicketHoursView(interaction.guild));
     return true;
   }
 
   if (interaction.isChannelSelectMenu() && customId === 'panel_tkt_hours_channel') {
     const chId = interaction.values[0];
     setSetting('ticket_hours_announce_channel_id', chId);
-    await respondPanelView(interaction, await buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView(interaction.guild));
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_hours_toggle_embed') {
     const next = !ticketService.getTicketHoursConfig().enabled;
     setSetting('ticket_hours_enabled', next ? 'true' : 'false');
-    await respondPanelView(interaction, await buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView(interaction.guild));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2609,7 +2558,7 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isButton() && customId === 'panel_tkt_hours_toggle_block') {
     const next = !ticketService.getTicketHoursConfig().blockOutside;
     setSetting('ticket_hours_block_outside', next ? 'true' : 'false');
-    await respondPanelView(interaction, await buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView(interaction.guild));
     return true;
   }
 
@@ -2619,7 +2568,7 @@ async function handlePanelInteraction(interaction) {
     if (next) {
       ticketService.syncTicketScheduleAnnouncement(interaction.client, { force: false }).catch(() => {});
     }
-    await respondPanelView(interaction, await buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView(interaction.guild));
     return true;
   }
 
@@ -2691,14 +2640,14 @@ async function handlePanelInteraction(interaction) {
     setSetting('ticket_hours_end', endNorm);
     setSetting('ticket_hours_weekend', weekendText);
 
-    await respondPanelView(interaction, await buildTicketHoursView());
+    await respondPanelView(interaction, await buildTicketHoursView(interaction.guild));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
 
   // ---- CATEGORIAS DE TICKET ----
   if (interaction.isButton() && customId === 'panel_tkt_manage_cats') {
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats', guild: interaction.guild }));
     return true;
   }
 
@@ -2733,7 +2682,10 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_tkt_publish') {
-    await respondPanelView(interaction, await buildTicketPublishSelectView(interaction.channelId));
+    await respondPanelView(
+      interaction,
+      await buildTicketPublishSelectView(interaction.channelId, interaction.guild)
+    );
     return true;
   }
 
@@ -2741,7 +2693,7 @@ async function handlePanelInteraction(interaction) {
     const chId = interaction.values[0];
     const sentMsg = await ticketService.publishTicketPanel(interaction.client, chId);
     const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
-    await respondPanelView(interaction, await buildTicketsView());
+    await respondPanelView(interaction, await buildTicketsView({ guild: interaction.guild }));
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
@@ -2758,7 +2710,7 @@ async function handlePanelInteraction(interaction) {
     const chId = interaction.channelId;
     const sentMsg = await ticketService.publishTicketPanel(interaction.client, chId);
     const url = buildDiscordLink(interaction.guildId, chId, sentMsg?.id);
-    await respondPanelView(interaction, await buildTicketsView());
+    await respondPanelView(interaction, await buildTicketsView({ guild: interaction.guild }));
     await interaction.followUp(
       buildStatusPayload({
         type: 'success',
@@ -2789,7 +2741,7 @@ async function handlePanelInteraction(interaction) {
     learnEmojisFromFields(label, description, emoji);
 
     ticketService.upsertTicketCategory({ label, description, emoji });
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats', guild: interaction.guild }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2829,7 +2781,7 @@ async function handlePanelInteraction(interaction) {
     learnEmojisFromFields(label, description, emoji);
 
     ticketService.upsertTicketCategory({ key, label, description, emoji });
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats', guild: interaction.guild }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
@@ -2837,19 +2789,19 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isStringSelectMenu() && customId === 'panel_tkt_cat_pick_delete') {
     const key = interaction.values[0];
     ticketService.removeTicketCategoryByKey(key);
-    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats' }));
+    await respondPanelView(interaction, await buildTicketsView({ mode: 'cats', guild: interaction.guild }));
     ticketService.refreshTicketPanel(interaction.client).catch(() => {});
     return true;
   }
 
   // ---- CONFIGURACOES (CANAIS, CARGOS E REGRAS) ----
   if (interaction.isButton() && customId === 'panel_ch_cats') {
-    await respondPanelView(interaction, await buildChannelsMainSelectView());
+    await respondPanelView(interaction, await buildChannelsMainSelectView(interaction.guild));
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_ch_logs2') {
-    await respondPanelView(interaction, await buildChannelsLogs2SelectView());
+    await respondPanelView(interaction, await buildChannelsLogs2SelectView(interaction.guild));
     return true;
   }
 
@@ -2857,7 +2809,10 @@ async function handlePanelInteraction(interaction) {
     const [, screen, settingKey] = customId.split(':');
     const selectedId = interaction.values[0];
     setSetting(settingKey, selectedId);
-    const nextView = screen === 'logs2' ? await buildChannelsLogs2SelectView() : await buildChannelsMainSelectView();
+    const nextView =
+      screen === 'logs2'
+        ? await buildChannelsLogs2SelectView(interaction.guild)
+        : await buildChannelsMainSelectView(interaction.guild);
     await respondPanelView(interaction, nextView);
     return true;
   }
@@ -2892,7 +2847,7 @@ async function handlePanelInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_ch_roles') {
-    await respondPanelView(interaction, await buildRolesSelectView());
+    await respondPanelView(interaction, await buildRolesSelectView(interaction.guild));
     return true;
   }
 
@@ -2901,7 +2856,7 @@ async function handlePanelInteraction(interaction) {
     const roleIds = interaction.values;
     if (target === 'staff') setSetting('staff_role_ids', roleIds);
     else if (target === 'admin') setSetting('admin_role_ids', roleIds);
-    await respondPanelView(interaction, await buildRolesSelectView());
+    await respondPanelView(interaction, await buildRolesSelectView(interaction.guild));
     return true;
   }
 
@@ -2909,7 +2864,7 @@ async function handlePanelInteraction(interaction) {
     const target = customId.split(':')[1];
     if (target === 'staff') setSetting('staff_role_ids', []);
     else if (target === 'admin') setSetting('admin_role_ids', []);
-    await respondPanelView(interaction, await buildRolesSelectView());
+    await respondPanelView(interaction, await buildRolesSelectView(interaction.guild));
     return true;
   }
 
