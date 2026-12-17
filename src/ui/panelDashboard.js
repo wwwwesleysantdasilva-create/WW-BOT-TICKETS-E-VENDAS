@@ -5,8 +5,6 @@ const {
   AttachmentBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
-  SeparatorBuilder,
-  SeparatorSpacingSize,
 } = require('discord.js');
 const {
   getDb,
@@ -20,13 +18,13 @@ const theme = require('./theme');
 const { COMPANY_NAME } = require('./brandAssets');
 const { attachFiles } = require('./containerHelper');
 const gatewayManager = require('../gateways/gatewayManager');
-const salesService = require('../modules/salesService');
 const ticketService = require('../modules/ticketService');
 const customizerService = require('../modules/customizerService');
 const pkg = require('../../package.json');
 
 const BOT_VERSION = pkg?.version ? `v${pkg.version}` : 'v1.0.0';
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 40;
 const renderCache = new Map();
 const inFlight = new Map();
 
@@ -42,7 +40,7 @@ const TABS = [
   { key: 'test', label: 'TESTAR', icon: 'test' },
 ];
 
-function cleanSvgText(input, maxLen = 36) {
+function cleanSvgText(input, maxLen = 38) {
   const raw = String(input ?? '')
     .replace(/<a?:[a-zA-Z0-9_]+:\d+>/g, '')
     .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
@@ -59,28 +57,28 @@ function cleanSvgText(input, maxLen = 36) {
 }
 
 function getTabIconSvg(icon, x, y, active) {
-  const color = active ? '#FFFFFF' : '#A1A1AA';
-  const strokeWidth = active ? '2.1' : '1.8';
-  const opacity = active ? '1' : '0.72';
+  const color = active ? '#FFFFFF' : '#94949E';
+  const strokeWidth = active ? '2.15' : '1.75';
+  const opacity = active ? '1' : '0.68';
 
   const icons = {
     home: active
       ? `<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z" fill="${color}"/>`
       : `<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>`,
-    ecommerce: `<path d="M6 8h12l-1 12H7L6 8z" fill="${active ? 'rgba(255,255,255,0.18)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M9 8V6a3 3 0 0 1 6 0v2" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
-    tickets: `<path d="M4 9a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4V9z" fill="${active ? 'rgba(255,255,255,0.16)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M10 9v1.5M10 13.5V15" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
-    bank: `<rect x="3" y="6" width="18" height="12" rx="2.5" fill="${active ? 'rgba(255,255,255,0.16)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M3 10h18M7 14.5h4" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
-    mod: `<path d="M12 3l7 3v5.5c0 4.6-3 8-7 9.5-4-1.5-7-4.9-7-9.5V6l7-3z" fill="${active ? 'rgba(255,255,255,0.16)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M9.5 12l1.8 1.8 3.4-3.6" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
+    ecommerce: `<path d="M6 8h12l-1 12H7L6 8z" fill="${active ? 'rgba(255,255,255,0.20)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M9 8V6a3 3 0 0 1 6 0v2" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
+    tickets: `<path d="M4 9a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4V9z" fill="${active ? 'rgba(255,255,255,0.18)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M10 9v1.5M10 13.5V15" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
+    bank: `<rect x="3" y="6" width="18" height="12" rx="2.5" fill="${active ? 'rgba(255,255,255,0.18)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M3 10h18M7 14.5h4" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
+    mod: `<path d="M12 3l7 3v5.5c0 4.6-3 8-7 9.5-4-1.5-7-4.9-7-9.5V6l7-3z" fill="${active ? 'rgba(255,255,255,0.18)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M9.5 12l1.8 1.8 3.4-3.6" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
     status: `<path d="M5 19v-6M10 19V9M15 19v-4M20 19V6" fill="none" stroke="${color}" stroke-width="${active ? '2.4' : '2'}" stroke-linecap="round"/>`,
     config: `<circle cx="12" cy="12" r="3" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.18.08.38.12.58.12H21a2 2 0 1 1 0 4h-.09c-.66 0-1.26.39-1.51 1z" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round"/>`,
-    customizar: `<path d="M15.5 4.5l4 4L9 19H5v-4L15.5 4.5z" fill="${active ? 'rgba(255,255,255,0.16)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M13 7l4 4" stroke="${color}" stroke-width="${strokeWidth}"/>`,
-    test: `<circle cx="12" cy="12" r="8.5" fill="${active ? 'rgba(255,255,255,0.16)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M8.8 12.2l2.2 2.2 4.4-4.6" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
+    customizar: `<path d="M15.5 4.5l4 4L9 19H5v-4L15.5 4.5z" fill="${active ? 'rgba(255,255,255,0.18)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M13 7l4 4" stroke="${color}" stroke-width="${strokeWidth}"/>`,
+    test: `<circle cx="12" cy="12" r="8.5" fill="${active ? 'rgba(255,255,255,0.18)' : 'none'}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M8.8 12.2l2.2 2.2 4.4-4.6" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
   };
 
-  return `<g transform="translate(${x}, ${y}) scale(1.12)" opacity="${opacity}">${icons[icon] || icons.home}</g>`;
+  return `<g transform="translate(${x}, ${y}) scale(1.15)" opacity="${opacity}">${icons[icon] || icons.home}</g>`;
 }
 
-function collectDashboardData(rawTab = 'home') {
+function collectDashboardData(rawTab = 'home', options = {}) {
   const tab = TABS.some((t) => t.key === rawTab) ? rawTab : 'home';
   const db = getDb();
   const storeName = getSetting('store_name', COMPANY_NAME || 'WW SENSI');
@@ -91,8 +89,11 @@ function collectDashboardData(rawTab = 'home') {
   const fallbackLabel = fallbackGw ? gatewayManager.getGatewayLabel(fallbackGw) : 'Desativado';
 
   let cards = [];
+  let footerRight = `${storeName} • LIQUID GLASS`;
 
-  if (tab === 'home') {
+  if (Array.isArray(options.cards) && options.cards.length > 0) {
+    cards = options.cards;
+  } else if (tab === 'home') {
     const today = db
       .prepare(
         "SELECT COALESCE(SUM(amount_net_cents), 0) AS total, COUNT(*) AS cnt FROM orders WHERE status IN ('PAID', 'DELIVERED') AND date(paid_at) = date('now')"
@@ -101,25 +102,26 @@ function collectDashboardData(rawTab = 'home') {
     const productsCnt = db.prepare('SELECT COUNT(*) AS cnt FROM products WHERE is_active = 1').get().cnt;
     const couponsCnt = db.prepare('SELECT COUNT(*) AS cnt FROM coupons WHERE is_active = 1').get().cnt;
     const openTickets = db.prepare("SELECT COUNT(*) AS cnt FROM tickets WHERE status != 'CLOSED'").get().cnt;
+    const requireEmail = getSettingBool('require_email', false);
 
     cards = [
       {
         label: 'VENDAS HOJE',
         value: theme.formatCurrency(today.total || 0),
-        sub: `${today.cnt || 0} pedido(s) aprovados`,
-        accent: '#E4E4E7',
+        sub: `${today.cnt || 0} pedido(s) aprovado(s)`,
+        sub2: `E-mail no Pix: ${requireEmail ? 'Ativado' : 'Desativado'}`,
       },
       {
         label: 'BANCO ATIVO',
         value: activeLabel,
-        sub: fallbackGw ? `Fallback: ${fallbackLabel}` : 'Sem fallback ativo',
-        accent: '#D4D4D8',
+        sub: fallbackGw ? `Fallback: ${fallbackLabel}` : 'Fallback: Desativado',
+        sub2: 'Checkout Pix automático',
       },
       {
         label: 'OPERAÇÃO',
         value: `${productsCnt} produto(s)`,
-        sub: `${couponsCnt} cupom(ns) • ${openTickets} ticket(s)`,
-        accent: '#D4D4D8',
+        sub: `${couponsCnt} cupom(ns) ativo(s)`,
+        sub2: `${openTickets} ticket(s) aberto(s)`,
       },
     ];
   } else if (tab === 'ecommerce') {
@@ -139,16 +141,19 @@ function collectDashboardData(rawTab = 'home') {
         label: 'PRODUTOS ATIVOS',
         value: String(prodStats.total || 0),
         sub: `${prodStats.pub || 0} vitrine(s) publicada(s)`,
+        sub2: `${Math.max(0, (prodStats.total || 0) - (prodStats.pub || 0))} em rascunho`,
       },
       {
-        label: 'VARIAÇÕES / ESTOQUE',
+        label: 'VARIAÇÕES & ESTOQUE',
         value: `${varCnt} opç.`,
-        sub: `${stockAvail} item(ns) unitários disp.`,
+        sub: `${stockAvail} item(ns) unitários`,
+        sub2: 'Selecione abaixo para editar',
       },
       {
         label: 'CUPONS ATIVOS',
         value: String(couponStats.active || 0),
         sub: `${couponStats.uses || 0} uso(s) acumulados`,
+        sub2: 'Descontos % e valor fixo',
       },
     ];
   } else if (tab === 'bank') {
@@ -164,12 +169,14 @@ function collectDashboardData(rawTab = 'home') {
       {
         label: 'GATEWAY PRINCIPAL',
         value: activeLabel,
-        sub: 'Processando Pix da loja',
+        sub: 'Recebendo Pix da loja',
+        sub2: 'Criptografia AES-256-GCM',
       },
       {
         label: 'PLANO B (FALLBACK)',
         value: fallbackLabel,
-        sub: fallbackGw ? 'Acionamento automático' : 'Configure um reserva',
+        sub: fallbackGw ? 'Acionamento automático' : 'Nenhum reserva ativo',
+        sub2: 'Troca sem parar vendas',
       },
       {
         label: 'INTEGRAÇÕES',
@@ -177,6 +184,7 @@ function collectDashboardData(rawTab = 'home') {
         sub: lastPaid
           ? `Último Pix: ${theme.formatCurrency(lastPaid.amount_net_cents)}`
           : 'Nenhum Pix pago ainda',
+        sub2: lastPaid?.gateway ? `Via ${gatewayManager.getGatewayLabel(lastPaid.gateway)}` : 'Pronto para operar',
       },
     ];
   } else if (tab === 'tickets') {
@@ -195,16 +203,19 @@ function collectDashboardData(rawTab = 'home') {
         label: 'TICKETS ABERTOS',
         value: String(openCnt || 0),
         sub: `${claimedCnt || 0} em atendimento`,
+        sub2: 'Transcript HTML automático',
       },
       {
         label: 'AVALIAÇÃO MÉDIA',
         value: ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(2)} / 5` : 'Sem notas',
         sub: `${ratingStats.cnt || 0} avaliação(ões)`,
+        sub2: 'Feedback pós-atendimento',
       },
       {
         label: 'EXPEDIENTE',
         value: `${hoursCfg.start} - ${hoursCfg.end}`,
         sub: `Na embed: ${hoursCfg.enabled ? 'ON' : 'OFF'}`,
+        sub2: `Fora horário: ${hoursCfg.blockOutside ? 'Bloquear' : 'Permitir'}`,
       },
     ];
   } else if (tab === 'mod') {
@@ -216,20 +227,28 @@ function collectDashboardData(rawTab = 'home') {
       {
         label: 'BLACKLIST ATIVA',
         value: String(blCnt || 0),
-        sub: 'IDs, CPFs e e-mails barrados',
+        sub: 'IDs, CPFs e e-mails',
+        sub2: 'Bloqueio automático no carrinho',
       },
       {
         label: 'DEFESA MED',
         value: `${medCnt || 0} caso(s)`,
         sub: 'Dossiês registrados',
+        sub2: 'Exportação HTML + TXT',
       },
       {
         label: 'BASE MONITORADA',
-        value: `${usersCnt || 0} usuários`,
-        sub: 'Cruzamento antifraude ativo',
+        value: `${usersCnt || 0} contas`,
+        sub: 'Cruzamento antifraude',
+        sub2: 'Score de risco ativo',
       },
     ];
   } else if (tab === 'status') {
+    const revToday = db
+      .prepare(
+        "SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND date(paid_at) = date('now')"
+      )
+      .get();
     const rev7 = db
       .prepare(
         "SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND paid_at >= datetime('now', '-7 days')"
@@ -240,30 +259,44 @@ function collectDashboardData(rawTab = 'home') {
         "SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND paid_at >= datetime('now', '-30 days')"
       )
       .get();
+    const revAll = db
+      .prepare("SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED')")
+      .get();
+    const medCount = db.prepare('SELECT COUNT(*) AS c FROM med_cases').get().c;
+    const ratingStats = db
+      .prepare('SELECT AVG(rating) AS avg, COUNT(rating) AS cnt FROM tickets WHERE rating IS NOT NULL')
+      .get();
+
     const dbSizeKb = fs.existsSync(paths.dbFile)
       ? (fs.statSync(paths.dbFile).size / 1024).toFixed(1)
       : '0.0';
+    const backupsCnt = fs.existsSync(paths.backupsDir) ? fs.readdirSync(paths.backupsDir).length : 0;
 
     cards = [
       {
-        label: 'ÚLTIMOS 7 DIAS',
+        label: 'HOJE / 7 DIAS',
         value: theme.formatCurrency(rev7.t || 0),
-        sub: `${rev7.c || 0} venda(s) confirmada(s)`,
+        sub: `Hoje: ${theme.formatCurrency(revToday.t || 0)} (${revToday.c || 0})`,
+        sub2: `7 dias: ${rev7.c || 0} venda(s)`,
       },
       {
-        label: 'ÚLTIMOS 30 DIAS',
-        value: theme.formatCurrency(rev30.t || 0),
-        sub: `${rev30.c || 0} venda(s) no período`,
+        label: '30 DIAS / TOTAL',
+        value: theme.formatCurrency(revAll.t || 0),
+        sub: `30d: ${theme.formatCurrency(rev30.t || 0)} (${rev30.c || 0})`,
+        sub2: `MEDs: ${medCount} • Nota: ${ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(1)}/5` : '--'}`,
       },
       {
-        label: 'SERVIDOR RAILWAY',
+        label: 'SISTEMA RAILWAY',
         value: `${Math.floor(process.uptime() / 60)} min`,
-        sub: `SQLite: ${dbSizeKb} KB • Online`,
+        sub: `SQLite: ${dbSizeKb} KB`,
+        sub2: `${backupsCnt} backup(s) salvos`,
       },
     ];
   } else if (tab === 'config') {
     const pixExp = getSettingNumber('pix_expiration_minutes', 15);
     const cartClose = getSettingNumber('cart_close_after_delivery_minutes', 10);
+    const minAge = getSettingNumber('min_account_age_days', 7);
+    const idleHours = getSettingNumber('ticket_inactivity_hours', 24);
     const requireEmail = getSettingBool('require_email', false);
     const logKeys = [
       'cart_category_id',
@@ -281,26 +314,29 @@ function collectDashboardData(rawTab = 'home') {
 
     cards = [
       {
-        label: 'TEMPOS PIX / CARRO',
+        label: 'TEMPOS & REGRAS',
         value: `${pixExp}m / ${cartClose}m`,
-        sub: `E-mail no Pix: ${requireEmail ? 'ON' : 'OFF'}`,
+        sub: `E-mail Pix: ${requireEmail ? 'ON' : 'OFF'} • Conta: ${minAge}d`,
+        sub2: `Ticket inativo: ${idleHours}h`,
       },
       {
         label: 'CANAIS & LOGS',
         value: `${configuredLogs} / ${logKeys.length}`,
-        sub: 'Categorias e logs vinculados',
+        sub: 'Categorias e canais ativos',
+        sub2: 'Use Logs 1/2, 2/2 ou Auto',
       },
       {
-        label: 'PERMISSÕES',
+        label: 'CARGOS E ACESSO',
         value: `${staffCnt} Staff`,
-        sub: `${adminCnt} Admin(s) configurados`,
+        sub: `${adminCnt || 'Admin'} cargo(s) Admin`,
+        sub2: `Loja: ${storeName}`,
       },
     ];
   } else if (tab === 'customizar') {
-    let displayMode = 'V2';
+    let displayMode = 'Components V2';
     try {
       if (typeof customizerService.getProductDisplayMode === 'function') {
-        displayMode = customizerService.getProductDisplayMode() === 'CLASSIC' ? 'Clássico' : 'Components V2';
+        displayMode = customizerService.getProductDisplayMode() === 'CLASSIC' ? 'Embed Clássico' : 'Components V2';
       }
     } catch {}
 
@@ -316,16 +352,19 @@ function collectDashboardData(rawTab = 'home') {
         label: 'IDENTIDADE',
         value: storeName,
         sub: 'Tema Liquid Glass • Dark',
+        sub2: 'Cores globais e por módulo',
       },
       {
         label: 'MODO DE VITRINE',
         value: displayMode,
-        sub: 'Layout dos produtos no Discord',
+        sub: 'Layout dos produtos',
+        sub2: 'Alteração em tempo real',
       },
       {
         label: 'LOG PÚBLICA',
         value: pubStatus,
-        sub: 'Prova social automática',
+        sub: 'Card PNG de prova social',
+        sub2: 'Canal e textos editáveis',
       },
     ];
   } else if (tab === 'test') {
@@ -337,205 +376,240 @@ function collectDashboardData(rawTab = 'home') {
         label: 'GATEWAY ATIVO',
         value: activeLabel,
         sub: fallbackGw ? `Fallback: ${fallbackLabel}` : 'Fallback desativado',
+        sub2: 'Pronto para simular Pix',
       },
       {
         label: 'ANTIFRAUDE / MED',
         value: `${blCnt} BL • ${medCnt} MED`,
         sub: 'Registros ativos no banco',
+        sub2: 'Simulações controladas',
       },
       {
         label: 'AMBIENTE',
         value: 'Produção',
-        sub: `Node ${process.version} • Railway`,
+        sub: `Node ${process.version}`,
+        sub2: 'Railway Online',
       },
     ];
   }
 
   return {
     tab,
-    tabLabel: (TABS.find((t) => t.key === tab) || TABS[0]).label,
+    tabLabel: options.badge || (TABS.find((t) => t.key === tab) || TABS[0]).label,
+    subtitle: options.subtitle || 'PAINEL DE CONTROLE',
     storeName,
     version: BOT_VERSION,
+    footerRight: options.footerRight || footerRight,
     cards,
   };
 }
 
 function buildDashboardSvg(data) {
-  const width = 960;
-  const height = 352;
-  const pillX = 48;
-  const pillY = 62;
-  const pillW = 864;
+  // ViewBox lógico 960x360 renderizado em 2x Retina (1920x720)
+  const vbW = 960;
+  const vbH = 360;
+  const outW = 1920;
+  const outH = 720;
+
+  const pillX = 44;
+  const pillY = 60;
+  const pillW = 872;
   const pillH = 74;
-  const slotW = pillW / TABS.length; // 96px por aba
+  const slotW = pillW / TABS.length;
   const activeIdx = Math.max(0, TABS.findIndex((t) => t.key === data.tab));
   const activeCx = pillX + activeIdx * slotW + slotW / 2;
 
-  const activePillW = 84;
-  const activePillH = 60;
+  const activePillW = 82;
+  const activePillH = 58;
   const activePillX = Math.round(activeCx - activePillW / 2);
   const activePillY = pillY + Math.round((pillH - activePillH) / 2);
 
   const navIconsSvg = TABS.map((t, idx) => {
     const cx = pillX + idx * slotW + slotW / 2;
-    const iconX = Math.round(cx - 13.5);
-    const iconY = Math.round(pillY + pillH / 2 - 13.5);
+    const iconX = Math.round(cx - 13.8);
+    const iconY = Math.round(pillY + pillH / 2 - 13.8);
     return getTabIconSvg(t.icon, iconX, iconY, t.key === data.tab);
   }).join('');
 
-  const cardY = 160;
-  const cardH = 132;
-  const cardW = 274;
-  const cardGap = 21;
-  const cardStartX = 48;
+  const cardY = 154;
+  const cardH = 144;
+  const cardW = 276;
+  const cardGap = 22;
+  const cardStartX = 44;
 
   const cardsSvg = data.cards
     .slice(0, 3)
     .map((card, idx) => {
       const cx = cardStartX + idx * (cardW + cardGap);
       const valText = cleanSvgText(card.value, 22);
-      const valSize = valText.length > 15 ? 20 : valText.length > 11 ? 23 : 27;
+      const valSize = valText.length > 16 ? 19 : valText.length > 12 ? 22 : 26;
+      const hasSub2 = Boolean(card.sub2 && String(card.sub2).trim());
 
       return `
         <g>
           <rect x="${cx}" y="${cardY}" width="${cardW}" height="${cardH}" rx="20"
                 fill="url(#glassCardFill)" stroke="url(#glassCardStroke)" stroke-width="1.2"/>
-          <line x1="${cx + 22}" y1="${cardY + 1.5}" x2="${cx + cardW - 22}" y2="${cardY + 1.5}"
+          <line x1="${cx + 22}" y1="${cardY + 1.2}" x2="${cx + cardW - 22}" y2="${cardY + 1.2}"
                 stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
-          <text x="${cx + 22}" y="${cardY + 34}" fill="#9CA3AF" font-size="11.5" font-weight="700"
-                letter-spacing="1.3" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
+          <text x="${cx + 22}" y="${cardY + 32}" fill="#8E8E98" font-size="11.2" font-weight="700"
+                letter-spacing="1.25" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${cleanSvgText(card.label, 24)}
           </text>
-          <text x="${cx + 22}" y="${cardY + 78}" fill="#FAFAFA" font-size="${valSize}" font-weight="700"
+          <text x="${cx + 22}" y="${cardY + 74}" fill="#FFFFFF" font-size="${valSize}" font-weight="700"
                 font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${valText}
           </text>
-          <text x="${cx + 22}" y="${cardY + 109}" fill="#A1A1AA" font-size="12.5" font-weight="500"
+          <text x="${cx + 22}" y="${cardY + (hasSub2 ? 105 : 112)}" fill="#B4B4BE" font-size="12.5" font-weight="500"
                 font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(card.sub, 34)}
+            ${cleanSvgText(card.sub || '', 34)}
           </text>
+          ${
+            hasSub2
+              ? `<text x="${cx + 22}" y="${cardY + 125}" fill="#71717A" font-size="11.5" font-weight="500"
+                       font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
+                   ${cleanSvgText(card.sub2, 36)}
+                 </text>`
+              : ''
+          }
         </g>
       `;
     })
     .join('');
 
   return `
-<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${vbW} ${vbH}"
+     shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
+    <!-- Fundo obsidiana mais escuro (preto profundo -> grafite escuro) -->
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#060709"/>
-      <stop offset="50%" stop-color="#111318"/>
-      <stop offset="100%" stop-color="#1D2026"/>
+      <stop offset="0%" stop-color="#020203"/>
+      <stop offset="52%" stop-color="#07080B"/>
+      <stop offset="100%" stop-color="#0E1014"/>
     </linearGradient>
 
-    <radialGradient id="ambientTopRight" cx="82%" cy="14%" r="55%">
-      <stop offset="0%" stop-color="#E4E4E7" stop-opacity="0.16"/>
-      <stop offset="50%" stop-color="#71717A" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#09090B" stop-opacity="0"/>
-    </radialGradient>
-
-    <radialGradient id="ambientActive" cx="${Math.round((activeCx / width) * 100)}%" cy="28%" r="36%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
-      <stop offset="60%" stop-color="#A1A1AA" stop-opacity="0.05"/>
+    <radialGradient id="ambientTopRight" cx="84%" cy="12%" r="52%">
+      <stop offset="0%" stop-color="#D4D4D8" stop-opacity="0.09"/>
+      <stop offset="55%" stop-color="#52525B" stop-opacity="0.03"/>
       <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
     </radialGradient>
 
+    <radialGradient id="ambientActive" cx="${Math.round((activeCx / vbW) * 100)}%" cy="27%" r="30%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.13"/>
+      <stop offset="58%" stop-color="#A1A1AA" stop-opacity="0.035"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="outerStroke" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.09"/>
+    </linearGradient>
+
     <linearGradient id="pillFill" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.11"/>
-      <stop offset="45%" stop-color="#D4D4D8" stop-opacity="0.05"/>
-      <stop offset="100%" stop-color="#09090B" stop-opacity="0.22"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.085"/>
+      <stop offset="45%" stop-color="#A1A1AA" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.38"/>
     </linearGradient>
 
     <linearGradient id="pillStroke" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42"/>
-      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.18"/>
     </linearGradient>
 
     <linearGradient id="activePillFill" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26"/>
-      <stop offset="100%" stop-color="#A1A1AA" stop-opacity="0.10"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#71717A" stop-opacity="0.08"/>
     </linearGradient>
 
     <linearGradient id="activePillStroke" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.65"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.68"/>
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.14"/>
     </linearGradient>
 
     <linearGradient id="glassCardFill" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.075"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.055"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.24"/>
     </linearGradient>
 
     <linearGradient id="glassCardStroke" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
     </linearGradient>
   </defs>
 
-  <!-- Fundo escuro preto/cinza -->
-  <rect x="0" y="0" width="${width}" height="${height}" rx="26" fill="url(#bgGrad)"/>
-  <rect x="0" y="0" width="${width}" height="${height}" rx="26" fill="url(#ambientTopRight)"/>
-  <rect x="0" y="0" width="${width}" height="${height}" rx="26" fill="url(#ambientActive)"/>
-  <rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="25" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="1.2"/>
+  <!-- Base escura -->
+  <rect x="0" y="0" width="${vbW}" height="${vbH}" rx="26" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="${vbW}" height="${vbH}" rx="26" fill="url(#ambientTopRight)"/>
+  <rect x="0" y="0" width="${vbW}" height="${vbH}" rx="26" fill="url(#ambientActive)"/>
+  <rect x="1" y="1" width="${vbW - 2}" height="${vbH - 2}" rx="25" fill="none" stroke="url(#outerStroke)" stroke-width="1.2"/>
 
-  <!-- Topo discreto -->
-  <circle cx="58" cy="34" r="4.5" fill="#22C55E"/>
-  <text x="72" y="39" fill="#F4F4F5" font-size="14" font-weight="700" letter-spacing="1.1"
+  <!-- Topo -->
+  <circle cx="54" cy="33" r="4.5" fill="#22C55E"/>
+  <text x="68" y="38" fill="#FAFAFA" font-size="14.5" font-weight="700" letter-spacing="1.1"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
     WW BOT
   </text>
-  <text x="150" y="39" fill="#71717A" font-size="13" font-weight="600" letter-spacing="0.8"
+  <text x="148" y="38" fill="#71717A" font-size="12.5" font-weight="600" letter-spacing="0.85"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    • PAINEL DE CONTROLE
+    • ${cleanSvgText(data.subtitle, 34)}
   </text>
 
-  <rect x="752" y="20" width="160" height="27" rx="13.5" fill="rgba(255,255,255,0.07)" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
-  <text x="832" y="38" text-anchor="middle" fill="#E4E4E7" font-size="11.5" font-weight="700" letter-spacing="1.2"
+  <rect x="748" y="19" width="168" height="27" rx="13.5" fill="rgba(255,255,255,0.055)" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
+  <text x="832" y="37" text-anchor="middle" fill="#E4E4E7" font-size="11.2" font-weight="700" letter-spacing="1.2"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.tabLabel, 16)}
+    ${cleanSvgText(data.tabLabel, 18)}
   </text>
 
   <!-- Barra Liquid Glass -->
   <rect x="${pillX}" y="${pillY}" width="${pillW}" height="${pillH}" rx="37"
-        fill="url(#pillFill)" stroke="url(#pillStroke)" stroke-width="1.4"/>
-  <line x1="${pillX + 42}" y1="${pillY + 1.5}" x2="${pillX + pillW - 42}" y2="${pillY + 1.5}"
-        stroke="rgba(255,255,255,0.34)" stroke-width="1"/>
+        fill="url(#pillFill)" stroke="url(#pillStroke)" stroke-width="1.35"/>
+  <line x1="${pillX + 44}" y1="${pillY + 1.2}" x2="${pillX + pillW - 44}" y2="${pillY + 1.2}"
+        stroke="rgba(255,255,255,0.38)" stroke-width="1"/>
 
-  <!-- Cápsula da aba ativa -->
-  <rect x="${activePillX}" y="${activePillY}" width="${activePillW}" height="${activePillH}" rx="30"
+  <!-- Lente da aba ativa -->
+  <rect x="${activePillX}" y="${activePillY}" width="${activePillW}" height="${activePillH}" rx="29"
         fill="url(#activePillFill)" stroke="url(#activePillStroke)" stroke-width="1.2"/>
+  <line x1="${activePillX + 20}" y1="${activePillY + 1.2}" x2="${activePillX + activePillW - 20}" y2="${activePillY + 1.2}"
+        stroke="rgba(255,255,255,0.55)" stroke-width="0.9"/>
 
-  <!-- Ícones das abas -->
+  <!-- Ícones -->
   ${navIconsSvg}
 
   <!-- Cards da Dashboard -->
   ${cardsSvg}
 
   <!-- Rodapé -->
-  <line x1="48" y1="312" x2="912" y2="312" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
-  <text x="48" y="335" fill="#A1A1AA" font-size="12" font-weight="600" letter-spacing="0.6"
+  <line x1="44" y1="318" x2="916" y2="318" stroke="rgba(255,255,255,0.075)" stroke-width="1"/>
+  <text x="44" y="341" fill="#A1A1AA" font-size="12" font-weight="600" letter-spacing="0.6"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
     WW BOT • ${cleanSvgText(data.version, 16)}
   </text>
-  <text x="912" y="335" text-anchor="end" fill="#71717A" font-size="12" font-weight="600" letter-spacing="0.6"
+  <text x="916" y="341" text-anchor="end" fill="#63636E" font-size="11.8" font-weight="600" letter-spacing="0.6"
         font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.storeName, 26)} • LIQUID GLASS UI
+    ${cleanSvgText(data.footerRight, 34)}
   </text>
 </svg>
   `.trim();
 }
 
-async function renderDashboardAttachment(tab = 'home') {
-  const data = collectDashboardData(tab);
+function pruneCacheIfNeeded() {
+  if (renderCache.size <= MAX_CACHE_ENTRIES) return;
+  const oldestKey = renderCache.keys().next().value;
+  if (oldestKey) renderCache.delete(oldestKey);
+}
+
+async function renderDashboardAttachment(tab = 'home', options = {}) {
+  const data = collectDashboardData(tab, options);
   const hash = crypto
     .createHash('md5')
     .update(JSON.stringify(data))
     .digest('hex')
     .slice(0, 8);
 
-  const cached = renderCache.get(data.tab);
-  if (cached && cached.hash === hash && Date.now() < cached.expiresAt) {
+  const cacheKey = `${data.tab}:${hash}`;
+  const cached = renderCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
     cached.expiresAt = Date.now() + CACHE_TTL_MS;
     const fileName = `ww-dash-${data.tab}-${hash}.png`;
     return {
@@ -545,25 +619,35 @@ async function renderDashboardAttachment(tab = 'home') {
     };
   }
 
-  const flightKey = `${data.tab}:${hash}`;
-  let bufferPromise = inFlight.get(flightKey);
+  let bufferPromise = inFlight.get(cacheKey);
   if (!bufferPromise) {
     const svg = buildDashboardSvg(data);
-    bufferPromise = sharp(Buffer.from(svg))
-      .png({ compressionLevel: 6 })
+    bufferPromise = sharp(Buffer.from(svg), { density: 144 })
+      .png({ compressionLevel: 6, adaptiveFiltering: true })
       .toBuffer()
       .then((buffer) => {
-        renderCache.set(data.tab, {
+        renderCache.set(cacheKey, {
+          tab: data.tab,
           hash,
           buffer,
           expiresAt: Date.now() + CACHE_TTL_MS,
         });
+        // Mantém também um ponteiro rápido para o /painel síncrono
+        if (!options.cards && !options.subtitle && !options.badge) {
+          renderCache.set(`latest:${data.tab}`, {
+            tab: data.tab,
+            hash,
+            buffer,
+            expiresAt: Date.now() + CACHE_TTL_MS,
+          });
+        }
+        pruneCacheIfNeeded();
         return buffer;
       })
       .finally(() => {
-        inFlight.delete(flightKey);
+        inFlight.delete(cacheKey);
       });
-    inFlight.set(flightKey, bufferPromise);
+    inFlight.set(cacheKey, bufferPromise);
   }
 
   const buffer = await bufferPromise;
@@ -575,12 +659,11 @@ async function renderDashboardAttachment(tab = 'home') {
   };
 }
 
-// Versão síncrona (usada no /painel inicial via cache pré-aquecido)
+// Versão síncrona para o /painel inicial via cache pré-aquecido
 function getCachedDashboardAttachment(tab = 'home') {
   const safeTab = TABS.some((t) => t.key === tab) ? tab : 'home';
-  const cached = renderCache.get(safeTab);
+  const cached = renderCache.get(`latest:${safeTab}`);
 
-  // Atualiza em segundo plano para a próxima abertura já vir 100% fresca
   renderDashboardAttachment(safeTab).catch(() => {});
 
   if (!cached?.buffer) return null;
@@ -592,8 +675,24 @@ function getCachedDashboardAttachment(tab = 'home') {
   };
 }
 
-// Injeta a dashboard no topo de views externas (Customizar, Mod, Testar) sem quebrar prévias
-async function injectDashboardIntoView(viewOrData, tab) {
+// Monta a view pura: somente MediaGallery (imagem crua) + botões/menus, sem Container
+function buildRawDashboardView(dash, actionRows = []) {
+  const validRows = (Array.isArray(actionRows) ? actionRows : [actionRows]).filter(Boolean);
+  if (!dash?.url) return validRows;
+
+  const gallery = new MediaGalleryBuilder().addItems(
+    new MediaGalleryItemBuilder().setURL(dash.url)
+  );
+
+  const components = [gallery, ...validRows];
+  if (dash.attachment) {
+    attachFiles(components, [dash.attachment]);
+  }
+  return components;
+}
+
+// Converte views externas (Customizar, Mod, Testar) para imagem crua + botões, preservando prévias
+async function replaceContainerWithRawDashboard(viewOrData, tab, options = {}) {
   if (!viewOrData) return viewOrData;
 
   try {
@@ -608,36 +707,46 @@ async function injectDashboardIntoView(viewOrData, tab) {
     const list = Array.isArray(targetPayload) ? targetPayload : [targetPayload];
     const first = list[0];
 
-    if (!first || !Array.isArray(first.components) || first.data?.type !== 17) {
+    if (!first || first.data?.type !== 17) {
       return viewOrData;
     }
 
     const serialized = JSON.stringify(typeof first.toJSON === 'function' ? first.toJSON() : first);
     if (serialized.includes('"type":12')) {
-      // Já possui imagem/prévia própria — não sobrepõe
+      // Já possui mídia/prévia própria — não substitui
       return viewOrData;
     }
 
-    const dash = await renderDashboardAttachment(tab);
-    const gallery = new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL(dash.url)
-    );
-    const sep = new SeparatorBuilder()
-      .setDivider(true)
-      .setSpacing(SeparatorSpacingSize.Small);
+    const innerActionRows = Array.isArray(first.components)
+      ? first.components.filter((c) => {
+          const json = typeof c?.toJSON === 'function' ? c.toJSON() : c;
+          return json?.type === 1;
+        })
+      : [];
 
-    first.components.unshift(gallery, sep);
-    attachFiles(targetPayload, [dash.attachment]);
-    return viewOrData;
+    const allControls = [...innerActionRows, ...list.slice(1)].filter(Boolean);
+    if (allControls.length === 0) return viewOrData;
+
+    const dash = await renderDashboardAttachment(tab, options);
+    const rawView = buildRawDashboardView(dash, allControls);
+
+    return isWrapped ? { ...viewOrData, payload: rawView } : rawView;
   } catch (err) {
-    console.error('[PanelDashboard] Falha ao injetar card:', err.message);
+    console.error('[PanelDashboard] Falha ao converter view para imagem crua:', err.message);
     return viewOrData;
   }
 }
 
 function invalidateDashboardCache(tab = null) {
-  if (tab) renderCache.delete(tab);
-  else renderCache.clear();
+  if (!tab) {
+    renderCache.clear();
+    return;
+  }
+  for (const [key, val] of renderCache.entries()) {
+    if (val?.tab === tab || key === `latest:${tab}`) {
+      renderCache.delete(key);
+    }
+  }
 }
 
 async function warmDashboardCache(tabs = ['home']) {
@@ -646,15 +755,16 @@ async function warmDashboardCache(tabs = ['home']) {
   }
 }
 
-// Pré-aquece a Home logo após o boot para o /painel abrir instantâneo com o card
+// Pré-aquece a Home logo no boot
 setTimeout(() => {
   warmDashboardCache(['home']).catch(() => {});
-}, 2500).unref();
+}, 600).unref();
 
 module.exports = {
   renderDashboardAttachment,
   getCachedDashboardAttachment,
-  injectDashboardIntoView,
+  buildRawDashboardView,
+  replaceContainerWithRawDashboard,
   invalidateDashboardCache,
   warmDashboardCache,
 };
