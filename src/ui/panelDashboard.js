@@ -405,11 +405,11 @@ function collectDashboardData(rawTab = 'home', options = {}) {
 }
 
 function buildDashboardSvg(data) {
-  // 1280x480 nativo em 72 DPI (nítido no celular e ~9x mais leve que 4K)
+  // 1920x720 exato (Retina 2x sem duplicar DPI -> nítido e 4x mais leve que 4K)
   const vbW = 960;
   const vbH = 360;
-  const outW = 1280;
-  const outH = 480;
+  const outW = 1920;
+  const outH = 720;
 
   const pillX = 44;
   const pillY = 60;
@@ -602,7 +602,7 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   const cached = renderCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) {
     cached.expiresAt = Date.now() + CACHE_TTL_MS;
-    const fileName = `ww-dash-${data.tab}-${hash}.webp`;
+    const fileName = `ww-dash-${data.tab}-${hash}.png`;
     return {
       fileName,
       url: `attachment://${fileName}`,
@@ -614,7 +614,7 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   if (!bufferPromise) {
     const svg = buildDashboardSvg(data);
     bufferPromise = sharp(Buffer.from(svg))
-      .webp({ quality: 90, effort: 2 })
+      .png({ compressionLevel: 5, adaptiveFiltering: false })
       .toBuffer()
       .then((buffer) => {
         renderCache.set(cacheKey, {
@@ -641,7 +641,7 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   }
 
   const buffer = await bufferPromise;
-  const fileName = `ww-dash-${data.tab}-${hash}.webp`;
+  const fileName = `ww-dash-${data.tab}-${hash}.png`;
   return {
     fileName,
     url: `attachment://${fileName}`,
@@ -656,7 +656,7 @@ function getCachedDashboardAttachment(tab = 'home') {
   renderDashboardAttachment(safeTab).catch(() => {});
 
   if (!cached?.buffer) return null;
-  const fileName = `ww-dash-${safeTab}-${cached.hash}.webp`;
+  const fileName = `ww-dash-${safeTab}-${cached.hash}.png`;
   return {
     fileName,
     url: `attachment://${fileName}`,
@@ -741,7 +741,6 @@ async function warmDashboardCache(tabs = TABS.map((t) => t.key)) {
   }
 }
 
-// Pré-aquece todas as abas principais logo após o boot
 setTimeout(() => {
   warmDashboardCache().catch(() => {});
 }, 800).unref();
