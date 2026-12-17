@@ -2,17 +2,20 @@ const BASE_EMOJIS = {
   // Vitrine, pedidos, carrinho e estoque
   order: '<:pedidoouadicionar:1582186074254352444>',
   delivered: '<:pedidoentregue:1582187978262843422>',
+  autoDelivery: '<:package1:1571125254733041725>',
   price: '<:creditcard:1577014459505975296>',
   cart: '<:carrinho:1571124624417095740>',
   stock: '<:package1:1571125254733041725>',
   preview: '<:globe:1571125026738937916>',
   bullet: '<:emoji_115:1577166290739667077>',
   plus: '<:mais:1582405252563603526>',
+  add: '<:mais:1582405252563603526>',
   minus: '<:menos:1582405310323236905>',
   verified: '<:v_:1543470056304807938>',
   verify: '<:v_:1543470056304807938>',
   publish: '<:v_:1543470056304807938>',
   edit: '<:lapis:1582899627244523620>',
+  cancel: '<:x_:1582929244214792396>',
   star: '<:75645star:1530945292667715666>',
   qrcode: '<:imp_qrcode:1539084258805551194>',
   copy: '<:copiar:1582434671739015299>',
@@ -46,7 +49,7 @@ const BASE_EMOJIS = {
   // Gerais / status / auditoria / navegação
   check: '<:v_:1543470056304807938>',
   checkAlt: '<:Correto:1571738159694225459>',
-  error: '<:negative:1539069715413078106>',
+  error: '<:x_:1582929244214792396>',
   warn: '<:warn:1539069654922952774>',
   gatewayRules: '<:Regras_de_gateways:1562230450683117568>',
   payments: '<:Pagamentos:1571124390328803341>',
@@ -203,8 +206,7 @@ function get(keyOrName) {
   const cleanKey = raw.replace(/^:+|:+$/g, '');
   const lower = cleanKey.toLowerCase();
 
-  if (liveAccessibleByName[lower]) return liveAccessibleByName[lower];
-
+  // 1. Respeita primeiro as chaves configuradas em BASE_EMOJIS (auto-curando apenas pelo nome real do emoji dentro da tag)
   const baseVal = BASE_EMOJIS[cleanKey];
   if (typeof baseVal === 'string') {
     const m = baseVal.trim().match(TAG_REGEX);
@@ -218,6 +220,8 @@ function get(keyOrName) {
     return baseVal;
   }
 
+  // 2. Busca por nome direto de emoji acessível ao vivo, salvo no banco ou nos padrões
+  if (liveAccessibleByName[lower]) return liveAccessibleByName[lower];
   if (dynamicEmojis[lower]) return dynamicEmojis[lower];
   if (baseByEmojiName[lower]) return baseByEmojiName[lower];
 
@@ -249,9 +253,11 @@ function toComponent(input) {
   const resolved = get(rawStr) || rawStr;
   const match = resolved.trim().match(TAG_REGEX);
   if (match) {
-    return match[1] === 'a'
-      ? { id: match[3], animated: true }
-      : { id: match[3] };
+    return {
+      id: match[3],
+      name: match[2],
+      animated: match[1] === 'a',
+    };
   }
   if (resolved.length <= 14 && /[^\x00-\x7F]/.test(resolved)) {
     return { name: resolved };
