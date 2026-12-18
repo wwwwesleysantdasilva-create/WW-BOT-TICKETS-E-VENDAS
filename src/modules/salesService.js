@@ -18,6 +18,7 @@ const gatewayManager = require('../gateways/gatewayManager');
 const { logEvent } = require('./auditService');
 const dataCross = require('./dataCross');
 const customizerService = require('./customizerService');
+const telegramService = require('./telegramService');
 
 const FENCE = '`'.repeat(3);
 
@@ -210,6 +211,11 @@ function ensureExtraSchemaColumns() {
     db.exec('ALTER TABLE products ADD COLUMN accent_color TEXT');
   }
 
+  const varCols = db.prepare('PRAGMA table_info(product_variations)').all().map((c) => c.name);
+  if (!varCols.includes('telegram_group_id')) {
+    db.exec('ALTER TABLE product_variations ADD COLUMN telegram_group_id TEXT');
+  }
+
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   if (!orderCols.includes('cart_items_json')) {
     db.exec('ALTER TABLE orders ADD COLUMN cart_items_json TEXT');
@@ -335,6 +341,14 @@ function getVariationStockInfo(variation) {
   const db = getDb();
   if (!variation) return { available: 0, label: '0' };
 
+  if (variation.telegram_group_id) {
+    if (variation.max_sales && variation.max_sales > 0) {
+      const remaining = Math.max(0, variation.max_sales - Number(variation.sold_count || 0));
+      return { available: remaining, label: `${remaining}/${variation.max_sales} vaga(s) (Telegram)` };
+    }
+    return { available: 999999, label: 'Ilimitado (Telegram Auto)' };
+  }
+
   if (variation.stock_type === 'UNITARIO') {
     const row = db
       .prepare("SELECT COUNT(*) AS cnt FROM stock_items WHERE variation_id = ? AND status = 'AVAILABLE'")
@@ -378,13 +392,15 @@ function createVariation({
   maxSales = null,
   roleId = null,
   lowStockAlert = 3,
+  telegramGroupId = null,
 }) {
+  ensureExtraSchemaColumns();
   const db = getDb();
   const res = db
     .prepare(
       `INSERT INTO product_variations
-       (product_id, name, description, price_cents, stock_type, fixed_content, max_sales, role_id, low_stock_alert)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (product_id, name, description, price_cents, stock_type, fixed_content, max_sales, role_id, low_stock_alert, telegram_group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       productId,
@@ -395,19 +411,21 @@ function createVariation({
       fixedContent ? fixedContent.trim() : null,
       maxSales ? Number(maxSales) : null,
       roleId ? roleId.trim() : null,
-      Number(lowStockAlert || 3)
+      Number(lowStockAlert || 3),
+      telegramGroupId ? String(telegramGroupId).trim() : null
     );
   return db.prepare('SELECT * FROM product_variations WHERE id = ?').get(res.lastInsertRowid);
 }
 
 function updateVariation(variationId, patch = {}) {
+  ensureExtraSchemaColumns();
   const db = getDb();
   const current = db.prepare('SELECT * FROM product_variations WHERE id = ?').get(variationId);
   if (!current) throw new Error('Variação não encontrada.');
 
   db.prepare(
     `UPDATE product_variations
-     SET name = ?, description = ?, price_cents = ?, stock_type = ?, fixed_content = ?, max_sales = ?, role_id = ?, low_stock_alert = ?, is_active = ?
+     SET name = ?, description = ?, price_cents = ?, stock_type = ?, fixed_content = ?, max_sales = ?, role_id = ?, low_stock_alert = ?, telegram_group_id = ?, is_active = ?
      WHERE id = ?`
   ).run(
     patch.name ?? current.name,
@@ -418,6 +436,7 @@ function updateVariation(variationId, patch = {}) {
     patch.max_sales !== undefined ? patch.max_sales : current.max_sales,
     patch.role_id !== undefined ? patch.role_id : current.role_id,
     patch.low_stock_alert !== undefined ? patch.low_stock_alert : current.low_stock_alert,
+    patch.telegram_group_id !== undefined ? patch.telegram_group_id : (current.telegram_group_id ?? null),
     patch.is_active !== undefined ? (patch.is_active ? 1 : 0) : current.is_active,
     variationId
   );
@@ -454,6 +473,7 @@ function deleteVariation(variationId) {
 }
 
 function getVariationById(variationId) {
+  ensureExtraSchemaColumns();
   const db = getDb();
   const v = db.prepare('SELECT * FROM product_variations WHERE id = ?').get(variationId);
   if (!v) return null;
@@ -635,7 +655,8 @@ function getOrderById(orderId) {
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT o.*, p.name AS product_name, p.banner_url AS product_banner_url, v.name AS variation_name, v.stock_type, v.role_id, v.low_stock_alert, v.fixed_content
+      `SELECT o.*, p.name AS product_name, p.banner_url AS product_banner_url, p.preview_url AS product_preview_url,
+              v.name AS variation_name, v.stock_type, v.role_id, v.low_stock_alert, v.fixed_content, v.telegram_group_id
        FROM orders o
        LEFT JOIN products p ON p.id = o.product_id
        LEFT JOIN product_variations v ON v.id = o.variation_id
@@ -1016,7 +1037,7 @@ function createDeliveryApprovedContainer({
   const dateStr = theme.formatDateBR(deliveredAt).replace(/,\s*/, ' - ');
   const resolvedServerName = String(serverName || getSetting('store_name', 'WW SENSI')).trim();
 
-  const primaryBanner = String(bannerUrl || order.product_banner_url || '').trim();
+  const primaryBanner = String(bannerUrl || order.product_banner_url || order.product_preview_url || '').trim();
   const fallbackThumb = String(fallbackThumbnailUrl || '').trim();
   const resolvedThumb = /^https?:\/\//i.test(primaryBanner)
     ? primaryBanner
@@ -1132,7 +1153,7 @@ async function sendSalesLog(client, order, deliverySummary) {
       .join(', ');
 
     const guildIconUrl = channel.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
-    const rawBanner = String(order.product_banner_url || '').trim();
+    const rawBanner = String(order.product_banner_url || order.product_preview_url || '').trim();
     const productThumb = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : guildIconUrl;
     const proofShort = order.delivery_proof_hash
       ? `${String(order.delivery_proof_hash).slice(0, 24)}...`
@@ -1174,7 +1195,7 @@ async function sendStockAlertIfNeeded(client, variationId) {
   try {
     const variation = getVariationById(variationId);
     if (!variation) return;
-    if (variation.stock_type === 'FIXO' && !variation.max_sales) return;
+    if ((variation.stock_type === 'FIXO' || variation.telegram_group_id) && !variation.max_sales) return;
 
     if (variation.stock.available > variation.low_stock_alert) return;
 
@@ -1184,14 +1205,14 @@ async function sendStockAlertIfNeeded(client, variationId) {
     if (!channel || !channel.isTextBased()) return;
 
     const db = getDb();
-    const product = db.prepare('SELECT name, banner_url FROM products WHERE id = ?').get(variation.product_id);
+    const product = db.prepare('SELECT name, banner_url, preview_url FROM products WHERE id = ?').get(variation.product_id);
     const productName = product?.name || `Produto #${variation.product_id}`;
     const showVar =
       variation.name &&
       String(variation.name).trim().toLowerCase() !== String(productName).trim().toLowerCase();
 
     const guildIconUrl = channel.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
-    const rawBanner = String(product?.banner_url || '').trim();
+    const rawBanner = String(product?.banner_url || product?.preview_url || '').trim();
     const productThumb = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : guildIconUrl;
     const isZero = variation.stock.available === 0;
 
@@ -1233,7 +1254,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 
     const order = db
       .prepare(
-        `SELECT o.*, p.name AS product_name, v.name AS variation_name, v.stock_type, v.fixed_content, v.max_sales, v.sold_count, v.role_id
+        `SELECT o.*, p.name AS product_name, v.name AS variation_name, v.stock_type, v.fixed_content, v.max_sales, v.sold_count, v.role_id, v.telegram_group_id
          FROM orders o
          JOIN products p ON p.id = o.product_id
          JOIN product_variations v ON v.id = o.variation_id
@@ -1253,6 +1274,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 
     const orderItems = getOrderItems(order);
     const deliveredBlocks = [];
+    const pendingTelegramItems = [];
     const roleIds = new Set();
     const touchedVariationIds = [];
     let stockInsufficient = false;
@@ -1269,7 +1291,22 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 
       const qty = vRow.stock_type === 'FIXO' ? 1 : Math.max(1, Number(cartItem.quantity || 1));
 
-      if (vRow.stock_type === 'UNITARIO') {
+      if (vRow.telegram_group_id) {
+        if (vRow.max_sales && Number(vRow.sold_count || 0) + qty > Number(vRow.max_sales)) {
+          stockInsufficient = true;
+        } else {
+          db.prepare('UPDATE product_variations SET sold_count = sold_count + ? WHERE id = ?').run(qty, vRow.id);
+          pendingTelegramItems.push({
+            groupId: String(vRow.telegram_group_id),
+            productId: Number(cartItem.product_id),
+            variationId: Number(vRow.id),
+            productName: cartItem.product_name,
+            variationName: cartItem.variation_name,
+            quantity: qty,
+            multiItem: orderItems.length > 1,
+          });
+        }
+      } else if (vRow.stock_type === 'UNITARIO') {
         const stockRows = db
           .prepare(
             `SELECT id, content FROM stock_items
@@ -1355,6 +1392,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       orderId: order.order_id,
       stockInsufficient,
       deliveredBlocks,
+      pendingTelegramItems,
       roleIds: [...roleIds],
       touchedVariationIds: [...new Set(touchedVariationIds)],
     };
@@ -1406,9 +1444,44 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     });
   }
 
-  const deliveryText = txResult.stockInsufficient
-    ? 'Pagamento confirmado, mas o estoque de um ou mais itens esgotou no instante exato da aprovação. A equipe foi notificada para realizar sua entrega manualmente.'
-    : txResult.deliveredBlocks.join('\n\n');
+  let deliveryPending = Boolean(txResult.stockInsufficient);
+  const finalDeliveredBlocks = [...txResult.deliveredBlocks];
+
+  if (!deliveryPending && Array.isArray(txResult.pendingTelegramItems) && txResult.pendingTelegramItems.length > 0) {
+    for (const tgItem of txResult.pendingTelegramItems) {
+      const generatedLinks = [];
+      for (let i = 0; i < tgItem.quantity; i++) {
+        const created = await telegramService
+          .createOrderInviteLink({
+            groupId: tgItem.groupId,
+            orderId: order.order_id,
+            discordId: order.discord_id,
+            productId: tgItem.productId,
+            variationId: tgItem.variationId,
+            productName: tgItem.productName,
+          })
+          .catch(() => null);
+
+        if (!created?.inviteLink) {
+          deliveryPending = true;
+          break;
+        }
+        generatedLinks.push(created.inviteLink);
+      }
+
+      if (deliveryPending) break;
+
+      if (tgItem.multiItem) {
+        finalDeliveredBlocks.push(`[${tgItem.productName} - ${tgItem.variationName}]\n${generatedLinks.join('\n')}`);
+      } else {
+        finalDeliveredBlocks.push(generatedLinks.join('\n'));
+      }
+    }
+  }
+
+  const deliveryText = deliveryPending
+    ? 'Pagamento confirmado, mas não foi possível liberar o estoque/convite de um ou mais itens no instante exato da aprovação. A equipe foi notificada para realizar sua entrega manualmente.'
+    : finalDeliveredBlocks.join('\n\n');
 
   const deliveredAt = new Date().toISOString();
   const proofHash = sha256({
@@ -1431,7 +1504,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     .map((i) => `${i.quantity}x ${i.product_name}${i.variation_name ? ` (${i.variation_name})` : ''}`)
     .join(', ');
 
-  const dmDeliveryPayload = txResult.stockInsufficient
+  const dmDeliveryPayload = deliveryPending
     ? createContainer({
         color: theme.colors.warning,
         title: `${emojis.warn} Pagamento Aprovado — Entrega Pendente`,
@@ -1451,7 +1524,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
         deliveryText,
         deliveredAt,
         serverName,
-        bannerUrl: order.product_banner_url,
+        bannerUrl: order.product_banner_url || order.product_preview_url,
         fallbackThumbnailUrl: guildIconUrl,
         isCartThread: false,
       });
@@ -1484,7 +1557,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
         const cartGuildIconUrl = cartChannel.guild?.iconURL?.({ extension: 'png', size: 512 }) || guildIconUrl;
         let cartPayloadComponents;
 
-        if (txResult.stockInsufficient) {
+        if (deliveryPending) {
           const closeBtn = new ButtonBuilder()
             .setCustomId(`cart_close_delivered:${order.order_id}`)
             .setLabel('Fechar carrinho')
@@ -1515,7 +1588,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
             deliveryText,
             deliveredAt,
             serverName: cartServerName,
-            bannerUrl: order.product_banner_url,
+            bannerUrl: order.product_banner_url || order.product_preview_url,
             fallbackThumbnailUrl: cartGuildIconUrl,
             dmOk,
           });
@@ -1534,7 +1607,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 
   let roleOk = false;
   let roleStatus = 'Não configurado';
-  if (txResult.roleIds.length > 0 && !txResult.stockInsufficient) {
+  if (txResult.roleIds.length > 0 && !deliveryPending) {
     try {
       const member = guild ? await guild.members.fetch(order.discord_id).catch(() => null) : null;
       if (member) {
@@ -1566,7 +1639,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
          delivered_at = ?
      WHERE order_id = ?`
   ).run(
-    txResult.stockInsufficient ? 'PAID' : 'DELIVERED',
+    deliveryPending ? 'PAID' : 'DELIVERED',
     dmOk ? 1 : 0,
     dmMsgId,
     channelOk ? 1 : 0,
@@ -1578,7 +1651,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     order.order_id
   );
 
-  if (cartChannelRef && !txResult.stockInsufficient && typeof cartChannelRef.setName === 'function') {
+  if (cartChannelRef && !deliveryPending && typeof cartChannelRef.setName === 'function') {
     const deliveredThreadName = buildCartThreadName(
       CART_STATUS_EMOJI.DELIVERED,
       buyerUser || order.payer_name || order.discord_id,
@@ -1599,7 +1672,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       channelOk,
       channelMsgId,
       roleOk,
-      stockInsufficient: txResult.stockInsufficient,
+      stockInsufficient: deliveryPending,
       proofHash,
     },
   });
