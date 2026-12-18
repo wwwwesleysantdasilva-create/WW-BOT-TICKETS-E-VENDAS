@@ -34,16 +34,19 @@ const ASSETS_DIR = path.join(__dirname, '..', 'assets');
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const IMAGE_CACHE_TTL_MS = 15 * 60 * 1000;
+const REFRESHED_CDN_TTL_MS = 10 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 12;
 
 const renderCache = new Map();
 const inFlight = new Map();
 const remoteImageCache = new Map();
+const refreshedCdnCache = new Map();
 const heroCustomCache = new Map();
 const backdropGlassCache = new Map();
 const revTintCache = new Map();
 
 let staticAssetsPromise = null;
+let lastClientRef = null;
 
 let lastGuildMeta = {
   id: null,
@@ -234,6 +237,93 @@ const TABS = [
 ];
 
 const PT_DAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+// -------------------- DOWNLOAD RESILIENTE + AUTO-REFRESH DISCORD CDN --------------------
+
+function resolveValidImageUrl(raw) {
+  const clean = String(raw || '').trim().replace(/^<+|>+$/g, '').trim();
+  const match = clean.match(/https?:\/\/[^\s<>"'`]+/i);
+  return match ? match[0] : null;
+}
+
+function isDiscordCdnUrl(url) {
+  return /^https?:\/\/(cdn\.discordapp\.com|media\.discordapp\.net)\//i.test(String(url || '').trim());
+}
+
+function isDiscordCdnExpired(url) {
+  try {
+    const parsed = new URL(url);
+    const ex = parsed.searchParams.get('ex');
+    if (!ex) return true;
+    const expMs = parseInt(ex, 16) * 1000;
+    if (!Number.isFinite(expMs)) return true;
+    return Date.now() >= expMs - 60_000;
+  } catch {
+    return false;
+  }
+}
+
+async function refreshDiscordAttachmentUrl(client, url) {
+  const rest = client?.rest || lastClientRef?.rest;
+  if (!rest || !isDiscordCdnUrl(url)) return url;
+
+  const cached = refreshedCdnCache.get(url);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.refreshed;
+  }
+
+  try {
+    const res = await rest.post('/attachments/refresh-urls', {
+      body: { attachment_urls: [url] },
+    });
+    const refreshed = res?.refreshed_urls?.[0]?.refreshed;
+    if (refreshed) {
+      refreshedCdnCache.set(url, { refreshed, expiresAt: Date.now() + REFRESHED_CDN_TTL_MS });
+      if (refreshedCdnCache.size > 40) {
+        const firstKey = refreshedCdnCache.keys().next().value;
+        if (firstKey) refreshedCdnCache.delete(firstKey);
+      }
+      return refreshed;
+    }
+  } catch (err) {
+    console.warn('[PanelDashboard] Falha ao renovar link Discord CDN:', err.message);
+  }
+
+  return url;
+}
+
+async function downloadRemoteBuffer(url, depth = 0) {
+  try {
+    const res = await axios.get(url, {
+      responseType: 'arraybuffer',
+      timeout: 7500,
+      maxContentLength: 15 * 1024 * 1024,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      },
+    });
+
+    const contentType = String(res.headers?.['content-type'] || '').toLowerCase();
+    if (contentType.includes('text/html') && depth === 0) {
+      const html = Buffer.from(res.data).toString('utf8');
+      const ogMatch =
+        html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+        html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
+      const directUrl = ogMatch?.[1] ? resolveValidImageUrl(ogMatch[1]) : null;
+      if (directUrl && directUrl !== url) {
+        return downloadRemoteBuffer(directUrl, 1);
+      }
+      return null;
+    }
+
+    const buf = Buffer.from(res.data);
+    return buf.length > 0 ? buf : null;
+  } catch {
+    return null;
+  }
+}
 
 // -------------------- CORES, LUMINÂNCIA & CONTRASTE AUTOMÁTICO --------------------
 
@@ -543,7 +633,7 @@ async function makeRoundedBuffer(inputBuffer, width, height, radius) {
       `</svg>`
   );
 
-  return sharp(inputBuffer)
+  return sharp(inputBuffer, { failOn: 'none', pages: 1 })
     .resize(width, height, { fit: 'cover', position: 'center' })
     .ensureAlpha()
     .composite([{ input: maskSvg, blend: 'dest-in' }])
@@ -556,9 +646,11 @@ async function buildHeroAndDockFromBuffer(rawBuffer, dashTheme, isLocalDefault =
   const blurSigma =
     effect === 'clean' ? 0 : effect === 'glow' ? 12 : effect === 'liquid_glass' ? 28 : 18;
 
-  let heroPipe = sharp(rawBuffer).resize(HERO_RECT.w, HERO_RECT.h, { fit: 'cover', position: 'center' });
+  let heroPipe = sharp(rawBuffer, { failOn: 'none', pages: 1 }).resize(HERO_RECT.w, HERO_RECT.h, {
+    fit: 'cover',
+    position: 'center',
+  });
 
-  // Se for a arte local padrão (ondas de vidro), adapta automaticamente à cor do tema (All Black vira prata/obsidiana)
   if (isLocalDefault) {
     const hsl = hexToHsl(dashTheme.accentColor);
     if (hsl.s < 0.14) {
@@ -638,43 +730,58 @@ async function loadStaticAssets() {
   return staticAssetsPromise;
 }
 
-async function fetchRawRemoteImage(url) {
-  if (!url || !/^https?:\/\/\S+$/i.test(String(url).trim())) return null;
-  const cleanUrl = String(url).trim();
+async function fetchRawRemoteImage(url, client = null) {
+  const cleanUrl = resolveValidImageUrl(url);
+  if (!cleanUrl) return null;
+
   const key = `raw|${cleanUrl}`;
   const cached = remoteImageCache.get(key);
   if (cached && Date.now() < cached.expiresAt) return cached.buffer;
 
-  try {
-    const res = await axios.get(cleanUrl, {
-      responseType: 'arraybuffer',
-      timeout: 2400,
-      maxContentLength: 8 * 1024 * 1024,
-    });
-    const buffer = Buffer.from(res.data);
-    remoteImageCache.set(key, { buffer, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
-    if (remoteImageCache.size > 24) {
-      const firstKey = remoteImageCache.keys().next().value;
-      if (firstKey) remoteImageCache.delete(firstKey);
+  const activeClient = client || lastClientRef;
+  let targetUrl = cleanUrl;
+  let triedRefresh = false;
+
+  if (isDiscordCdnUrl(cleanUrl) && isDiscordCdnExpired(cleanUrl) && activeClient?.rest) {
+    targetUrl = await refreshDiscordAttachmentUrl(activeClient, cleanUrl);
+    triedRefresh = true;
+  }
+
+  let buffer = await downloadRemoteBuffer(targetUrl);
+
+  if (!buffer && !triedRefresh && isDiscordCdnUrl(cleanUrl) && activeClient?.rest) {
+    const refreshed = await refreshDiscordAttachmentUrl(activeClient, cleanUrl);
+    if (refreshed && refreshed !== targetUrl) {
+      buffer = await downloadRemoteBuffer(refreshed);
     }
-    return buffer;
-  } catch {
+  }
+
+  if (!buffer) {
+    console.warn(`[PanelDashboard] Falha ao baixar imagem remota: ${cleanUrl.slice(0, 120)}`);
     return null;
   }
+
+  remoteImageCache.set(key, { buffer, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
+  if (remoteImageCache.size > 24) {
+    const firstKey = remoteImageCache.keys().next().value;
+    if (firstKey) remoteImageCache.delete(firstKey);
+  }
+  return buffer;
 }
 
-async function fetchRoundedRemoteImage(url, width, height, radius, blurSigma = 0) {
-  if (!url || !/^https?:\/\/\S+$/i.test(String(url).trim())) return null;
-  const cleanUrl = String(url).trim();
+async function fetchRoundedRemoteImage(url, width, height, radius, blurSigma = 0, client = null) {
+  const cleanUrl = resolveValidImageUrl(url);
+  if (!cleanUrl) return null;
+
   const key = `${cleanUrl}|${width}x${height}r${radius}b${blurSigma}`;
   const cached = remoteImageCache.get(key);
   if (cached && Date.now() < cached.expiresAt) return cached.buffer;
 
-  const raw = await fetchRawRemoteImage(cleanUrl);
+  const raw = await fetchRawRemoteImage(cleanUrl, client);
   if (!raw) return null;
 
   try {
-    let pipe = sharp(raw).resize(width, height, { fit: 'cover', position: 'center' });
+    let pipe = sharp(raw, { failOn: 'none', pages: 1 }).resize(width, height, { fit: 'cover', position: 'center' });
     if (blurSigma > 0) pipe = pipe.blur(blurSigma);
     const processed = await pipe.png({ compressionLevel: 1 }).toBuffer();
     const buffer = radius > 0 ? await makeRoundedBuffer(processed, width, height, radius) : processed;
@@ -689,7 +796,7 @@ async function fetchRoundedRemoteImage(url, width, height, radius, blurSigma = 0
   }
 }
 
-async function resolveHeroLayers(assets, dashTheme) {
+async function resolveHeroLayers(assets, dashTheme, client = null) {
   const isCustom = Boolean(dashTheme.heroImageUrl);
   const cacheKey = `${dashTheme.heroImageUrl || `local:${dashTheme.accentColor}`}|${dashTheme.effect}`;
   const cached = heroCustomCache.get(cacheKey);
@@ -698,7 +805,7 @@ async function resolveHeroLayers(assets, dashTheme) {
   let sourceBuf = null;
   let usingLocal = false;
   if (isCustom) {
-    sourceBuf = await fetchRawRemoteImage(dashTheme.heroImageUrl);
+    sourceBuf = await fetchRawRemoteImage(dashTheme.heroImageUrl, client);
   }
   if (!sourceBuf && assets.heroRaw) {
     sourceBuf = assets.heroRaw;
@@ -719,12 +826,12 @@ async function resolveHeroLayers(assets, dashTheme) {
   }
 }
 
-async function resolveRevenue3dBuffer(assets, dashTheme) {
+async function resolveRevenue3dBuffer(assets, dashTheme, client = null) {
   const rawUrl = String(dashTheme.revenueImageUrl || '').trim();
   if (rawUrl.toUpperCase() === 'OFF') return null;
 
-  if (rawUrl && /^https?:\/\/\S+$/i.test(rawUrl)) {
-    return fetchRoundedRemoteImage(rawUrl, REV_IMG_RECT.w, REV_IMG_RECT.h, REV_IMG_RECT.r);
+  if (rawUrl && resolveValidImageUrl(rawUrl)) {
+    return fetchRoundedRemoteImage(rawUrl, REV_IMG_RECT.w, REV_IMG_RECT.h, REV_IMG_RECT.r, 0, client);
   }
 
   if (!assets.revRaw) return null;
@@ -740,7 +847,7 @@ async function resolveRevenue3dBuffer(assets, dashTheme) {
     const satMod = isMono ? 0.04 : 1.08;
     const brightMod = isMono ? 0.86 : 1.0;
 
-    const tinted = await sharp(assets.revRaw)
+    const tinted = await sharp(assets.revRaw, { failOn: 'none', pages: 1 })
       .resize(REV_IMG_RECT.w, REV_IMG_RECT.h, { fit: 'cover', position: 'center' })
       .modulate({ hue: hueShift, saturation: satMod, brightness: brightMod })
       .png({ compressionLevel: 1 })
@@ -758,7 +865,7 @@ async function resolveRevenue3dBuffer(assets, dashTheme) {
   }
 }
 
-async function resolveBackdropAndGlass(dashTheme) {
+async function resolveBackdropAndGlass(dashTheme, client = null) {
   const cacheKey = [
     dashTheme.bgColor,
     dashTheme.bgColor2,
@@ -779,11 +886,11 @@ async function resolveBackdropAndGlass(dashTheme) {
   let hasBgImage = false;
 
   if (dashTheme.bgImageUrl) {
-    const rawBg = await fetchRawRemoteImage(dashTheme.bgImageUrl);
+    const rawBg = await fetchRawRemoteImage(dashTheme.bgImageUrl, client);
     if (rawBg) {
       hasBgImage = true;
       const bgBlur = dashTheme.effect === 'glass' ? 6 : dashTheme.effect === 'glow' ? 3 : 0;
-      let pipe = sharp(rawBg).resize(W, H, { fit: 'cover', position: 'center' });
+      let pipe = sharp(rawBg, { failOn: 'none', pages: 1 }).resize(W, H, { fit: 'cover', position: 'center' });
       if (bgBlur > 0) pipe = pipe.blur(bgBlur);
       backdropBuf = await pipe.png({ compressionLevel: 1 }).toBuffer();
     }
@@ -802,7 +909,6 @@ async function resolveBackdropAndGlass(dashTheme) {
     const orb2Color = accIsMono ? '#FFFFFF' : bgIsLight ? '#A855F7' : '#6366F1';
     const orb2Opacity = accIsMono ? (isLiquid ? '0.09' : '0.04') : isLiquid ? '0.28' : '0.10';
 
-    // Gradiente multi-estágio cinematográfico (esfumado suave como no recibo)
     const gradSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
@@ -868,6 +974,10 @@ async function resolveBackdropAndGlass(dashTheme) {
 
 function extractGuildMeta(guild = null) {
   if (guild && typeof guild === 'object') {
+    if (guild.client?.rest) {
+      lastClientRef = guild.client;
+    }
+
     const name = typeof guild.name === 'string' && guild.name.trim() ? guild.name.trim() : null;
     const iconUrl =
       typeof guild.iconURL === 'function'
@@ -1097,7 +1207,7 @@ function getTopProductsTableRows(db) {
     const minPrice = vars.length ? Math.min(...vars.map((v) => Number(v.price_cents || 0))) : 0;
     const hasFixedUnlimited = vars.some((v) => v.stock_type === 'FIXO' && (!v.max_sales || v.max_sales <= 0));
     const totalAvail = vars.reduce((acc, v) => acc + Number(v.stock?.available || 0), 0);
-    return { p, vars, sold, minPrice, hasFixedUnlimited, totalAvail };
+    return { p: full || p, vars, sold, minPrice, hasFixedUnlimited, totalAvail };
   });
 
   enriched.sort((a, b) => b.sold - a.sold || b.p.id - a.p.id);
@@ -1126,7 +1236,7 @@ function getTopProductsTableRows(db) {
     return {
       tag: `#${item.p.id}`,
       icon: 'ecommerce',
-      bannerUrl: item.p.banner_url || null,
+      bannerUrl: resolveValidImageUrl(item.p.banner_url) || resolveValidImageUrl(item.p.preview_url) || null,
       title: item.p.name,
       subtitle: `${pluralize(item.vars.length, 'variação', 'variações')} • ${isPublished ? stockBadge : 'Rascunho'}`,
       col1: pluralize(item.sold, 'venda', 'vendas'),
@@ -1140,7 +1250,7 @@ function getTopProductsTableRows(db) {
   if (rows.length === 1) {
     const lastOrder = db
       .prepare(
-        `SELECT o.order_id, o.amount_net_cents, o.gateway, p.name AS product_name, p.banner_url
+        `SELECT o.order_id, o.amount_net_cents, o.gateway, p.name AS product_name, p.banner_url, p.preview_url
          FROM orders o
          LEFT JOIN products p ON p.id = o.product_id
          WHERE o.status IN ('PAID', 'DELIVERED')
@@ -1154,7 +1264,7 @@ function getTopProductsTableRows(db) {
       rows.push({
         tag: 'PED',
         icon: 'bank',
-        bannerUrl: lastOrder.banner_url || null,
+        bannerUrl: resolveValidImageUrl(lastOrder.banner_url) || resolveValidImageUrl(lastOrder.preview_url) || null,
         title: `Último Pedido • ${lastOrder.product_name || lastOrder.order_id}`,
         subtitle: `${lastOrder.order_id} • Via ${gwShort}`,
         col1: 'Entregue',
@@ -2423,7 +2533,6 @@ function buildOverlaySvg(data, pal, flags = {}) {
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
      shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
-    <!-- Esfumado multi-estágio horizontal (dissolve suave sem corte) -->
     <linearGradient id="heroScrimH" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="${scrimHex}" stop-opacity="0.92"/>
       <stop offset="24%" stop-color="${scrimHex}" stop-opacity="0.76"/>
@@ -2432,7 +2541,6 @@ function buildOverlaySvg(data, pal, flags = {}) {
       <stop offset="100%" stop-color="${scrimHex}" stop-opacity="0.06"/>
     </linearGradient>
 
-    <!-- Esfumado multi-estágio vertical (derrete no preto da base como no recibo) -->
     <linearGradient id="heroScrimV" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="${scrimHex}" stop-opacity="0.28"/>
       <stop offset="36%" stop-color="${scrimHex}" stop-opacity="0.10"/>
@@ -2507,7 +2615,6 @@ function buildOverlaySvg(data, pal, flags = {}) {
   }
   <circle cx="${HEADER_LOGO_RECT.x + 42}" cy="${HEADER_LOGO_RECT.y + 42}" r="6" fill="#22C55E"/>
 
-  <!-- Hero com dupla fusão suave -->
   <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroScrimH)"/>
   <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroScrimV)"/>
 
@@ -2580,18 +2687,19 @@ function pruneCacheIfNeeded() {
   }
 }
 
-async function renderDashboardBuffer(data) {
+async function renderDashboardBuffer(data, client = null) {
   const assets = await loadStaticAssets();
   const dashTheme = data.dashTheme;
   const showRevenue3d = data.rightMid?.type === 'revenue';
+  const activeClient = client || lastClientRef;
 
   const [bgData, heroLayers, revenue3dBuf, guildLogoSidebar, guildLogoHeader, ...rowBanners] = await Promise.all([
-    resolveBackdropAndGlass(dashTheme),
-    resolveHeroLayers(assets, dashTheme),
-    showRevenue3d ? resolveRevenue3dBuffer(assets, dashTheme) : Promise.resolve(null),
-    fetchRoundedRemoteImage(data.iconUrl, SIDEBAR_LOGO_RECT.w, SIDEBAR_LOGO_RECT.h, SIDEBAR_LOGO_RECT.r),
-    fetchRoundedRemoteImage(data.iconUrl, HEADER_LOGO_RECT.w, HEADER_LOGO_RECT.h, HEADER_LOGO_RECT.r),
-    ...data.tableRows.map((row) => fetchRoundedRemoteImage(row.bannerUrl, 106, 64, 14)),
+    resolveBackdropAndGlass(dashTheme, activeClient),
+    resolveHeroLayers(assets, dashTheme, activeClient),
+    showRevenue3d ? resolveRevenue3dBuffer(assets, dashTheme, activeClient) : Promise.resolve(null),
+    fetchRoundedRemoteImage(data.iconUrl, SIDEBAR_LOGO_RECT.w, SIDEBAR_LOGO_RECT.h, SIDEBAR_LOGO_RECT.r, 0, activeClient),
+    fetchRoundedRemoteImage(data.iconUrl, HEADER_LOGO_RECT.w, HEADER_LOGO_RECT.h, HEADER_LOGO_RECT.r, 0, activeClient),
+    ...data.tableRows.map((row) => fetchRoundedRemoteImage(row.bannerUrl, 106, 64, 14, 0, activeClient)),
   ]);
 
   const finalSidebarLogo = guildLogoSidebar || assets.fallbackLogoSidebar;
@@ -2652,6 +2760,11 @@ async function renderDashboardBuffer(data) {
 }
 
 async function renderDashboardAttachment(tab = 'home', options = {}) {
+  const activeClient = options.client || options.guild?.client || lastClientRef;
+  if (activeClient?.rest) {
+    lastClientRef = activeClient;
+  }
+
   const data = collectDashboardData(tab, options);
   const hash = crypto
     .createHash('md5')
@@ -2673,7 +2786,7 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
 
   let bufferPromise = inFlight.get(cacheKey);
   if (!bufferPromise) {
-    bufferPromise = renderDashboardBuffer(data)
+    bufferPromise = renderDashboardBuffer(data, activeClient)
       .then((buffer) => {
         renderCache.set(cacheKey, {
           tab: data.tab,
@@ -2798,6 +2911,7 @@ function invalidateDashboardCache(tab = null) {
     backdropGlassCache.clear();
     heroCustomCache.clear();
     revTintCache.clear();
+    remoteImageCache.clear();
     return;
   }
   for (const [key, val] of renderCache.entries()) {
