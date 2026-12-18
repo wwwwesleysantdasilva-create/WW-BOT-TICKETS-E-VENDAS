@@ -23,11 +23,47 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function getTelegramAccessLogsForOrder(order) {
+  if (!order) return [];
+  const db = getDb();
+  const seen = new Set();
+  const results = [];
+
+  const pushUnique = (row) => {
+    if (!row) return;
+    const key = `${row.invite_link}|${row.user_id}|${row.used_at}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(row);
+  };
+
+  try {
+    const byOrder = db
+      .prepare('SELECT * FROM tg_access_logs WHERE order_id = ? ORDER BY id DESC')
+      .all(order.order_id);
+    for (const r of byOrder) pushUnique(r);
+
+    const links = String(order.delivery_payload_snapshot || '').match(/https?:\/\/t\.me\/[^\s<>"'`]+/gi) || [];
+    for (const rawLink of links) {
+      const clean = rawLink.replace(/[),.;!?]+$/, '').trim();
+      const byLink = db
+        .prepare('SELECT * FROM tg_access_logs WHERE invite_link = ? ORDER BY id DESC LIMIT 1')
+        .get(clean);
+      if (byLink) pushUnique(byLink);
+    }
+  } catch {
+    // tabela ainda nao inicializada
+  }
+
+  return results;
+}
+
 const EVENT_LABELS = {
   CART_OPENED: 'Carrinho Aberto',
   PIX_GENERATED: 'Cobrança Pix Gerada',
   PAYMENT_CONFIRMED: 'Pagamento Confirmado',
   ORDER_DELIVERED: 'Entrega Digital Concluída',
+  TELEGRAM_ACCESS_REDEEMED: 'Acesso Resgatado no Telegram (Consumo Confirmado)',
   ORDER_CANCELLED: 'Pedido Cancelado',
   CART_TRANSCRIPT_SAVED: 'Transcript do Carrinho Salvo',
   BLACKLIST_ADDED: 'Bloqueio Antifraude Aplicado',
@@ -70,6 +106,13 @@ const DETAIL_KEY_LABELS = {
   medId: 'Laudo MED',
   protocol: 'Protocolo',
   quantity: 'Quantidade',
+  inviteLink: 'Link Resgatado',
+  tgUserId: 'ID Telegram',
+  tgName: 'Nome Telegram',
+  tgUsername: 'Username Telegram',
+  productName: 'Produto',
+  groupId: 'Grupo Telegram',
+  usedAt: 'Acessado em',
 };
 
 function formatAuditDetails(rawJson) {
@@ -78,7 +121,17 @@ function formatAuditDetails(rawJson) {
     const obj = JSON.parse(rawJson);
     if (!obj || typeof obj !== 'object') return escapeHtml(String(rawJson));
 
-    const ignoreKeys = new Set(['transcriptPath', 'htmlPath', 'txtPath', 'cartChannelId', 'dmMsgId', 'channelMsgId', 'stockInsufficient', 'autoBlacklist', 'embeddedTickets']);
+    const ignoreKeys = new Set([
+      'transcriptPath',
+      'htmlPath',
+      'txtPath',
+      'cartChannelId',
+      'dmMsgId',
+      'channelMsgId',
+      'stockInsufficient',
+      'autoBlacklist',
+      'embeddedTickets',
+    ]);
     const parts = [];
 
     for (const [k, v] of Object.entries(obj)) {
@@ -106,7 +159,10 @@ function sanitizeEmbeddedChatHtml(html) {
   return String(html)
     .replace(/<div class="avatar">\s*<div class="avatar-ph"><\/div>\s*<\/div>/gi, '')
     .replace(/<div class="avatar">[\s\S]*?<\/div>/gi, '')
-    .replace(/<div class="att-img">[\s\S]*?<\/div>/gi, '<div class="att-note">Anexo visual (QR Code / imagem) registrado na mensagem original.</div>');
+    .replace(
+      /<div class="att-img">[\s\S]*?<\/div>/gi,
+      '<div class="att-note">Anexo visual (QR Code / imagem) registrado na mensagem original.</div>'
+    );
 }
 
 function findOrderForMed(identifier) {
@@ -154,12 +210,30 @@ async function generateMedDefensePackage({
 
   if (autoBlacklist) {
     const blReason = `MED registrado (${medId} | Pedido ${order.order_id})`;
-    dataCross.addToBlacklist({ type: 'DISCORD_ID', value: order.discord_id, reason: blReason, addedBy: actorId, orderId: order.order_id });
+    dataCross.addToBlacklist({
+      type: 'DISCORD_ID',
+      value: order.discord_id,
+      reason: blReason,
+      addedBy: actorId,
+      orderId: order.order_id,
+    });
     if (order.payer_document) {
-      dataCross.addToBlacklist({ type: 'DOCUMENT', value: order.payer_document, reason: blReason, addedBy: actorId, orderId: order.order_id });
+      dataCross.addToBlacklist({
+        type: 'DOCUMENT',
+        value: order.payer_document,
+        reason: blReason,
+        addedBy: actorId,
+        orderId: order.order_id,
+      });
     }
     if (order.customer_email) {
-      dataCross.addToBlacklist({ type: 'EMAIL', value: order.customer_email, reason: blReason, addedBy: actorId, orderId: order.order_id });
+      dataCross.addToBlacklist({
+        type: 'EMAIL',
+        value: order.customer_email,
+        reason: blReason,
+        addedBy: actorId,
+        orderId: order.order_id,
+      });
     }
   }
 
@@ -189,6 +263,7 @@ async function generateMedDefensePackage({
   const user = db.prepare('SELECT * FROM users WHERE discord_id = ?').get(order.discord_id) || {};
   const linkedAccounts = dataCross.findLinkedAccounts(order.discord_id);
   const events = getEventsByOrder(order.order_id, 200);
+  const tgAccessLogs = getTelegramAccessLogsForOrder(order);
   const userTickets = db
     .prepare('SELECT * FROM tickets WHERE discord_id = ? ORDER BY created_at DESC LIMIT 10')
     .all(order.discord_id);
@@ -222,6 +297,25 @@ async function generateMedDefensePackage({
       </tr>`
     )
     .join('');
+
+  const tgProofHtml = tgAccessLogs.length
+    ? `<table class="kv-table">
+        ${tgAccessLogs
+          .map(
+            (tg, idx) => `
+          <tr><th>Acesso Telegram #${idx + 1}</th><td><strong>CONSUMO CONFIRMADO</strong> — Convite de uso único resgatado</td></tr>
+          <tr><th>Conta Telegram</th><td>${escapeHtml(tg.user_name)} (${escapeHtml(tg.username)}) • ID Telegram: <code>${escapeHtml(tg.user_id)}</code></td></tr>
+          <tr><th>Grupo / Produto</th><td>${escapeHtml(tg.product_name)} (Grupo ID: <code>${escapeHtml(tg.group_id)}</code>)</td></tr>
+          <tr><th>Horário Exato de Entrada</th><td><strong>${escapeHtml(tg.used_at)}</strong></td></tr>
+          <tr><th>Link Resgatado</th><td><code>${escapeHtml(tg.invite_link)}</code></td></tr>`
+          )
+          .join('')}
+       </table>`
+    : `<div class="empty-box">Nenhum resgate de link registrado no módulo de rastreamento Telegram para este pedido.</div>`;
+
+  const tgDeclAddon = tgAccessLogs.length
+    ? ` Além da entrega digital, o servidor registrou tecnicamente o <strong>acesso e consumo efetivo do produto no Telegram</strong> em <strong>${escapeHtml(tgAccessLogs[0].used_at)}</strong> pela conta <code>${escapeHtml(tgAccessLogs[0].user_name)}</code> (ID Telegram <code>${escapeHtml(tgAccessLogs[0].user_id)}</code>), encerrando integralmente qualquer alegação de não recebimento.`
+    : '';
 
   const ticketSummaryRows = userTickets
     .map(
@@ -274,10 +368,7 @@ async function generateMedDefensePackage({
     line-height: 1.5;
     -webkit-text-size-adjust: 100%;
   }
-  .page {
-    width: 100%;
-    padding: 20px 14px;
-  }
+  .page { width: 100%; padding: 20px 14px; }
   .sheet {
     width: 100%;
     max-width: 820px;
@@ -296,21 +387,8 @@ async function generateMedDefensePackage({
     margin-bottom: 20px;
     border-bottom: 2px solid #27272a;
   }
-  .brand-left {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-width: 0;
-  }
-  .brand-logo {
-    width: 56px;
-    height: 56px;
-    object-fit: contain;
-    background: transparent;
-    border: none;
-    padding: 0;
-    flex-shrink: 0;
-  }
+  .brand-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .brand-logo { width: 56px; height: 56px; object-fit: contain; flex-shrink: 0; }
   .brand-text { min-width: 0; }
   .company-name {
     font-size: 11px;
@@ -320,18 +398,8 @@ async function generateMedDefensePackage({
     color: #52525b;
     margin-bottom: 2px;
   }
-  .top h1 {
-    margin: 0 0 4px 0;
-    font-size: 18px;
-    font-weight: 700;
-    letter-spacing: -0.2px;
-    color: #18181b;
-  }
-  .top-sub {
-    font-size: 12px;
-    color: #52525b;
-    overflow-wrap: anywhere;
-  }
+  .top h1 { margin: 0 0 4px 0; font-size: 18px; font-weight: 700; letter-spacing: -0.2px; color: #18181b; }
+  .top-sub { font-size: 12px; color: #52525b; overflow-wrap: anywhere; }
   .doc-badge {
     border: 1px solid #3f3f46;
     background: #f4f4f5;
@@ -367,13 +435,7 @@ async function generateMedDefensePackage({
     margin: 24px 0 10px 0;
     border-radius: 2px;
   }
-  table {
-    width: 100%;
-    table-layout: fixed;
-    border-collapse: collapse;
-    margin-bottom: 12px;
-    font-size: 12.5px;
-  }
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 12px; font-size: 12.5px; }
   th, td {
     border: 1px solid #e4e4e7;
     padding: 8px 10px;
@@ -382,11 +444,7 @@ async function generateMedDefensePackage({
     overflow-wrap: anywhere;
     word-break: break-word;
   }
-  th {
-    background: #f4f4f5;
-    font-weight: 600;
-    color: #27272a;
-  }
+  th { background: #f4f4f5; font-weight: 600; color: #27272a; }
   .kv-table th { width: 32%; }
   .kv-table td { width: 68%; }
   .timeline-table th:nth-child(1) { width: 22%; }
@@ -408,12 +466,7 @@ async function generateMedDefensePackage({
     overflow-wrap: anywhere;
     word-break: break-word;
   }
-  .snapshot-label {
-    font-size: 12px;
-    font-weight: 600;
-    color: #27272a;
-    margin: 8px 0 4px 0;
-  }
+  .snapshot-label { font-size: 12px; font-weight: 600; color: #27272a; margin: 8px 0 4px 0; }
   pre {
     background: #fafafa;
     border: 1px solid #e4e4e7;
@@ -435,8 +488,6 @@ async function generateMedDefensePackage({
     font-size: 12.5px;
     color: #71717a;
   }
-
-  /* ---- CONVERSA ESTILO DISCORD NATIVO ---- */
   .ticket-block { margin-bottom: 18px; }
   .ticket-meta {
     font-size: 12px;
@@ -451,11 +502,7 @@ async function generateMedDefensePackage({
     print-color-adjust: exact;
   }
   .ticket-meta strong { color: #f2f3f5; }
-  .ticket-meta code {
-    background: #1e1f22;
-    border: 1px solid #3f4147;
-    color: #f2f3f5;
-  }
+  .ticket-meta code { background: #1e1f22; border: 1px solid #3f4147; color: #f2f3f5; }
   .chat-box {
     border: 1px solid #1e1f22;
     border-radius: 0 0 8px 8px;
@@ -467,116 +514,28 @@ async function generateMedDefensePackage({
   }
   .annex-cart .chat-box { border-radius: 8px; }
   .avatar { display: none !important; }
-  .chat-box .msg {
-    padding: 12px 0;
-    border-bottom: 1px solid #3f4147;
-  }
+  .chat-box .msg { padding: 12px 0; border-bottom: 1px solid #3f4147; }
   .chat-box .msg:last-child { border-bottom: none; }
   .chat-box .msg-body { width: 100%; min-width: 0; }
-  .chat-box .msg-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin-bottom: 6px;
-    font-size: 12.5px;
-  }
+  .chat-box .msg-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; font-size: 12.5px; }
   .chat-box .author { font-weight: 600; color: #f2f3f5; }
   .chat-box .author-id { font-size: 11px; color: #949ba4; font-family: monospace; }
   .chat-box .ts { font-size: 11px; color: #949ba4; margin-left: auto; }
-  .chat-box .badge.bot {
-    background: #5865f2;
-    color: #ffffff;
-    font-size: 9.5px;
-    font-weight: 700;
-    padding: 2px 5px;
-    border-radius: 3px;
-    letter-spacing: 0.3px;
-  }
-  .chat-box .msg-text, .chat-box .v2-text {
-    font-size: 12.5px;
-    color: #dbdee1;
-    margin-bottom: 6px;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
+  .chat-box .badge.bot { background: #5865f2; color: #ffffff; font-size: 9.5px; font-weight: 700; padding: 2px 5px; border-radius: 3px; }
+  .chat-box .msg-text, .chat-box .v2-text { font-size: 12.5px; color: #dbdee1; margin-bottom: 6px; overflow-wrap: anywhere; word-break: break-word; }
   .chat-box .msg-text strong, .chat-box .v2-text strong { color: #f2f3f5; }
-  .chat-box .v2-container {
-    background: #2b2d31;
-    border: 1px solid #3f4147;
-    border-left-width: 4px;
-    border-left-style: solid;
-    border-radius: 8px;
-    padding: 12px 14px;
-    margin: 6px 0;
-    overflow-wrap: anywhere;
-  }
-  .chat-box .embed {
-    background: #2b2d31;
-    border: 1px solid #3f4147;
-    border-left-width: 4px;
-    border-left-style: solid;
-    border-radius: 4px;
-    padding: 10px 12px;
-    margin: 6px 0;
-    overflow-wrap: anywhere;
-  }
-  .chat-box .embed-title, .chat-box .md-h3 {
-    font-size: 14px;
-    font-weight: 700;
-    color: #f2f3f5;
-    margin: 2px 0 6px 0;
-  }
-  .chat-box .md-sub {
-    font-size: 11.5px;
-    color: #949ba4;
-    margin-top: 6px;
-  }
-  .chat-box code, .chat-box code.inline {
-    background: #1e1f22;
-    border: 1px solid #26282c;
-    padding: 1px 5px;
-    border-radius: 4px;
-    font-size: 11.5px;
-    color: #dbdee1;
-    overflow-wrap: anywhere;
-    word-break: break-all;
-  }
-  .chat-box pre {
-    background: #232428;
-    border: 1px solid #1e1f22;
-    padding: 10px 12px;
-    border-radius: 6px;
-    color: #dbdee1;
-    margin: 6px 0;
-  }
-  .chat-box pre code {
-    background: transparent;
-    border: none;
-    padding: 0;
-  }
-  .chat-box .att-note {
-    margin-top: 6px;
-    font-size: 11.5px;
-    color: #b5bac1;
-    background: #232428;
-    border: 1px solid #3f4147;
-    padding: 6px 10px;
-    border-radius: 6px;
-    display: inline-block;
-  }
+  .chat-box .v2-container { background: #2b2d31; border: 1px solid #3f4147; border-left-width: 4px; border-left-style: solid; border-radius: 8px; padding: 12px 14px; margin: 6px 0; overflow-wrap: anywhere; }
+  .chat-box .embed { background: #2b2d31; border: 1px solid #3f4147; border-left-width: 4px; border-left-style: solid; border-radius: 4px; padding: 10px 12px; margin: 6px 0; overflow-wrap: anywhere; }
+  .chat-box .embed-title, .chat-box .md-h3 { font-size: 14px; font-weight: 700; color: #f2f3f5; margin: 2px 0 6px 0; }
+  .chat-box .md-sub { font-size: 11.5px; color: #949ba4; margin-top: 6px; }
+  .chat-box code, .chat-box code.inline { background: #1e1f22; border: 1px solid #26282c; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: #dbdee1; overflow-wrap: anywhere; word-break: break-all; }
+  .chat-box pre { background: #232428; border: 1px solid #1e1f22; padding: 10px 12px; border-radius: 6px; color: #dbdee1; margin: 6px 0; }
+  .chat-box pre code { background: transparent; border: none; padding: 0; }
+  .chat-box .att-note { margin-top: 6px; font-size: 11.5px; color: #b5bac1; background: #232428; border: 1px solid #3f4147; padding: 6px 10px; border-radius: 6px; display: inline-block; }
   .chat-box .att-file { margin-top: 5px; font-size: 12px; color: #b5bac1; }
   .chat-box .att-file a { color: #00a8fc; text-decoration: none; }
-
   .page-break { margin-top: 24px; }
-  .foot {
-    margin-top: 28px;
-    padding-top: 12px;
-    border-top: 1px solid #d4d4d8;
-    font-size: 11px;
-    color: #52525b;
-    text-align: center;
-  }
+  .foot { margin-top: 28px; padding-top: 12px; border-top: 1px solid #d4d4d8; font-size: 11px; color: #52525b; text-align: center; }
   @media (max-width: 640px) {
     .page { padding: 8px; }
     .sheet { padding: 16px 14px; border-radius: 4px; }
@@ -618,7 +577,7 @@ async function generateMedDefensePackage({
 
       <div class="decl">
         <strong>Declaração de Entrega Digital Integral (${escapeHtml(companyName)}):</strong><br>
-        A empresa <strong>${escapeHtml(companyName)}</strong> comprova, por meio dos registros bancários, criptográficos e históricos de atendimento constantes neste relatório, que a transação Pix <code>${escapeHtml(order.end_to_end_id || order.txid || order.order_id)}</code> foi liquidada e teve o bem digital entregue integralmente ao comprador em <strong>${escapeHtml(theme.formatDateBR(order.delivered_at))}</strong>, inexistindo falha operacional ou desacordo comercial.
+        A empresa <strong>${escapeHtml(companyName)}</strong> comprova, por meio dos registros bancários, criptográficos e históricos de atendimento constantes neste relatório, que a transação Pix <code>${escapeHtml(order.end_to_end_id || order.txid || order.order_id)}</code> foi liquidada e teve o bem digital entregue integralmente ao comprador em <strong>${escapeHtml(theme.formatDateBR(order.delivered_at))}</strong>, inexistindo falha operacional ou desacordo comercial.${tgDeclAddon}
         ${protocol ? `<br><strong>Protocolo da Contestação:</strong> <code>${escapeHtml(protocol)}</code>` : ''}
         <br><strong>Motivo Registrado:</strong> ${escapeHtml(reason)}
       </div>
@@ -654,13 +613,16 @@ async function generateMedDefensePackage({
       <div class="snapshot-label">Conteúdo Digital Entregue (Snapshot Auditável):</div>
       <pre>${escapeHtml(order.delivery_payload_snapshot || 'Sem snapshot registrado.')}</pre>
 
-      <h2>4. Linha do Tempo Auditável</h2>
+      <h2>4. Prova de Acesso e Consumo no Telegram</h2>
+      ${tgProofHtml}
+
+      <h2>5. Linha do Tempo Auditável</h2>
       <table class="timeline-table">
         <tr><th>Data / Hora (BRT)</th><th>Evento</th><th>Detalhamento</th></tr>
         ${timelineRows || '<tr><td colspan="3">Sem eventos registrados.</td></tr>'}
       </table>
 
-      <h2>5. Resumo de Atendimentos (Tickets)</h2>
+      <h2>6. Resumo de Atendimentos (Tickets)</h2>
       <table class="tickets-table">
         <tr><th>Ticket ID</th><th>Categoria</th><th>Status</th><th>Abertura</th></tr>
         ${ticketSummaryRows || '<tr><td colspan="4">Nenhum ticket registrado para este comprador.</td></tr>'}
@@ -705,6 +667,10 @@ async function generateMedDefensePackage({
 
   const attachments = [new AttachmentBuilder(htmlPath, { name: fileName })];
 
+  const tgSummaryLine = tgAccessLogs.length
+    ? `**Acesso Telegram:** \`CONFIRMADO\` (${tgAccessLogs[0].user_name} • ID \`${tgAccessLogs[0].user_id}\` em \`${tgAccessLogs[0].used_at}\`)`
+    : '**Acesso Telegram:** `Sem resgate registrado`';
+
   const summaryContainer = createContainer({
     color: theme.colors.danger,
     title: `${companyName} — Defesa de MED (${medId})`,
@@ -714,13 +680,14 @@ async function generateMedDefensePackage({
         `**Comprador:** <@${order.discord_id}> (\`${order.discord_id}\`)`,
         `**Pagador Pix:** \`${order.payer_name || 'N/A'}\` | **Doc:** \`${order.payer_document || 'N/A'}\``,
         `**TxID:** \`${order.txid || 'N/A'}\` | **EndToEndId:** \`${order.end_to_end_id || 'N/A'}\``,
+        tgSummaryLine,
         `**Protocolo:** \`${protocol || 'Nao informado'}\``,
         `**Blacklist Automatica:** \`${autoBlacklist ? 'APLICADA (ID + CPF/CNPJ + E-mail)' : 'NAO APLICADA'}\``,
       ].join('\n'),
       [
         '**Arquivo Unificado Anexado (pronto para PDF):**',
         `- \`${fileName}\``,
-        `- Inclui: Logo **${companyName}**, Laudo Bancario/SHA-256, Audit Trail, Carrinho (${cleanCartHtml ? 'embutido' : 'sem mensagens'}) e \`${embeddedTickets.length}\` ticket(s).`,
+        `- Inclui: Logo **${companyName}**, Laudo Bancario/SHA-256, Prova Telegram (${tgAccessLogs.length}), Audit Trail, Carrinho (${cleanCartHtml ? 'embutido' : 'sem mensagens'}) e \`${embeddedTickets.length}\` ticket(s).`,
       ].join('\n'),
     ],
     footer: `Salvo permanentemente no volume /data/med | ${nowBR}`,
@@ -748,7 +715,9 @@ function revertMedCase(medOrOrderId, actorId = 'STAFF') {
   const db = getDb();
   const q = String(medOrOrderId || '').trim();
   const medCase = db
-    .prepare('SELECT * FROM med_cases WHERE med_id = ? COLLATE NOCASE OR order_id = ? COLLATE NOCASE ORDER BY created_at DESC LIMIT 1')
+    .prepare(
+      'SELECT * FROM med_cases WHERE med_id = ? COLLATE NOCASE OR order_id = ? COLLATE NOCASE ORDER BY created_at DESC LIMIT 1'
+    )
     .get(q, q);
 
   if (!medCase) {
