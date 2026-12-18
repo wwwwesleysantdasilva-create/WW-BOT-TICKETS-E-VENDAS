@@ -46,6 +46,9 @@ const cartHandler = require('../modules/cartHandler');
 const ticketService = require('../modules/ticketService');
 const customizerService = require('../modules/customizerService');
 const modService = require('../modules/modService');
+const telegramService = require('../modules/telegramService');
+const telegramPanelHandler = require('./telegramPanelHandler');
+const genPanelHandler = require('./genPanelHandler');
 const testHandler = require('./testHandler');
 const { runBackupNow } = require('../jobs/autoBackup');
 
@@ -82,6 +85,12 @@ const UI_EMOJI = {
   },
   get mod() {
     return emojis.mod || emojis.hammer || '<:martelo_StorM:1530945837046435850>';
+  },
+  get ai() {
+    return emojis.chats || '<:chats:1582772657420771370>';
+  },
+  get telegram() {
+    return emojis.link || '🔗';
   },
 };
 
@@ -215,11 +224,11 @@ function buildDiscordLink(guildId, channelId, messageId = null) {
     : `https://discord.com/channels/${guildId}/${channelId}`;
 }
 
-function pairRows(buttons) {
+function pairRows(buttons, perRow = 2) {
   const list = buttons.filter(Boolean);
   const rows = [];
-  for (let i = 0; i < list.length; i += 2) {
-    rows.push(new ActionRowBuilder().addComponents(list.slice(i, i + 2)));
+  for (let i = 0; i < list.length; i += perRow) {
+    rows.push(new ActionRowBuilder().addComponents(list.slice(i, i + perRow)));
   }
   return rows;
 }
@@ -491,6 +500,8 @@ function getHomeRows() {
     makeButton({ customId: 'panel_nav:tickets', label: 'Tickets', emoji: emojis.tickets, style: ButtonStyle.Success }),
     makeButton({ customId: 'panel_nav:bank', label: 'Banco', emoji: emojis.payments || emojis.pix, style: ButtonStyle.Primary }),
     makeButton({ customId: 'panel_nav:mod', label: 'Moderador', emoji: UI_EMOJI.mod, style: ButtonStyle.Primary }),
+    makeButton({ customId: 'panel_nav:gen', label: 'IA (Gen)', emoji: UI_EMOJI.ai, style: ButtonStyle.Primary }),
+    makeButton({ customId: 'panel_nav:telegram', label: 'Telegram', emoji: UI_EMOJI.telegram, style: ButtonStyle.Primary }),
     makeButton({ customId: 'panel_nav:status', label: 'Status', emoji: emojis.ranking, style: ButtonStyle.Secondary }),
     makeButton({ customId: 'panel_nav:config', label: 'Configurações', emoji: UI_EMOJI.config, style: ButtonStyle.Secondary }),
     makeButton({ customId: 'panel_nav:customizar', label: 'Customizar', emoji: UI_EMOJI.edit, style: ButtonStyle.Secondary }),
@@ -628,12 +639,13 @@ async function buildProductDetailViewData(productId, guild = null) {
   if (product.variations.length > 0) {
     const varSelect = new StringSelectMenuBuilder()
       .setCustomId(`panel_var_manage:${product.id}`)
-      .setPlaceholder('Gerenciar variação (preço, estoque, cargo)')
+      .setPlaceholder('Gerenciar variação (preço, tipo de estoque, Telegram, cargo)')
       .addOptions(
         product.variations.slice(0, 25).map((v) => {
+          const modeLabel = salesService.getDeliveryModeLabel(v.delivery_mode);
           const opt = new StringSelectMenuOptionBuilder()
             .setLabel(theme.truncate(`#${v.id} ${v.name} — ${theme.formatCurrency(v.price_cents)}`, 95))
-            .setDescription(theme.truncate(`${v.stock_type} | ${v.stock.label}`, 95))
+            .setDescription(theme.truncate(`${modeLabel} | ${v.stock.label}`, 95))
             .setValue(String(v.id));
           const em = safeEmoji(emojis.stock);
           if (em) opt.setEmoji(em);
@@ -797,25 +809,99 @@ async function buildProductPublishSelectView(productId, currentChannelId, guild 
   return buildRawOrFallback(dash, controls, `${UI_EMOJI.ok} Publicar — ${product.name}`);
 }
 
-// EXCEÇÃO PRESERVADA: edição de variação (mostra entrega fixa, estoque e preço)
+// EXCEÇÃO PRESERVADA: edição de variação (com seletor dos 4 estilos de estoque + grupo Telegram)
 async function buildVariationDetailView(variationId, guild = null) {
   const v = salesService.getVariationById(variationId);
   if (!v || !v.is_active) return buildEcommerceView(guild);
 
-  const infoText = [
+  const mode = salesService.getEffectiveDeliveryMode(v);
+  const modeLabel = salesService.getDeliveryModeLabel(mode);
+  const tgGroups = telegramService.listTelegramGroups();
+  const linkedGroup = v.telegram_group_id
+    ? tgGroups.find((g) => String(g.group_id) === String(v.telegram_group_id))
+    : null;
+
+  const infoLines = [
     `**Variação:** #${v.id} ${v.name}`,
     `**Preço:** \`${theme.formatCurrency(v.price_cents)}\``,
-    `**Tipo de Estoque:** ${v.stock_type}`,
+    `**Estilo de Estoque:** \`${modeLabel}\``,
     `**Disponível:** ${v.stock.label} • **Vendidos:** ${v.sold_count || 0}`,
     `**Alerta Mínimo:** ${v.low_stock_alert}`,
     `**Cargo Automático:** ${v.role_id ? `<@&${v.role_id}>` : 'Nenhum'}`,
     `**Descrição:** ${v.description || 'Nenhuma'}`,
-  ].join('\n');
+  ];
 
-  const sections = [infoText];
+  if (mode === 'TELEGRAM_AUTO') {
+    infoLines.push(
+      `**Grupo Telegram:** ${
+        linkedGroup
+          ? `**${linkedGroup.name}** (\`${linkedGroup.group_id}\`)`
+          : v.telegram_group_id
+            ? `ID \`${v.telegram_group_id}\``
+            : '⚠️ **Selecione um grupo abaixo** para liberar vendas'
+      }`
+    );
+  }
 
-  if (v.stock_type === 'FIXO') {
+  const sections = [infoLines.join('\n')];
+
+  if (mode === 'FIXO') {
     sections.push(`**Entrega Fixa**\n${theme.truncate(v.fixed_content || '(Vazio)', 600)}`);
+  } else if (mode === 'MANUAL') {
+    sections.push(
+      `**Instrução Pós-Pagamento (Entrega Manual)**\n${theme.truncate(
+        v.fixed_content || 'Padrão: avisa o cliente e marca a equipe no carrinho para liberação manual.',
+        600
+      )}`
+    );
+  }
+
+  const modeSelect = new StringSelectMenuBuilder()
+    .setCustomId(`panel_var_mode:${v.id}`)
+    .setPlaceholder(`Estilo de estoque: ${modeLabel}`)
+    .addOptions(
+      new StringSelectMenuOptionBuilder()
+        .setLabel('Telegram Automático')
+        .setDescription('Gera convite único (1 uso) na hora da aprovação do Pix')
+        .setValue('TELEGRAM_AUTO')
+        .setDefault(mode === 'TELEGRAM_AUTO'),
+      new StringSelectMenuOptionBuilder()
+        .setLabel('Estoque Unitário')
+        .setDescription('Consome 1 item por venda da lista abastecida')
+        .setValue('UNITARIO')
+        .setDefault(mode === 'UNITARIO'),
+      new StringSelectMenuOptionBuilder()
+        .setLabel('Entrega Fixa')
+        .setDescription('Entrega o mesmo texto/link para todos os compradores')
+        .setValue('FIXO')
+        .setDefault(mode === 'FIXO'),
+      new StringSelectMenuOptionBuilder()
+        .setLabel('Entrega Manual')
+        .setDescription('Confirma o Pix e chama a equipe no carrinho para entregar')
+        .setValue('MANUAL')
+        .setDefault(mode === 'MANUAL')
+    );
+
+  const outsideRows = [new ActionRowBuilder().addComponents(modeSelect)];
+
+  if (mode === 'TELEGRAM_AUTO' && tgGroups.length > 0) {
+    const tgSelect = new StringSelectMenuBuilder()
+      .setCustomId(`panel_var_tg_group:${v.id}`)
+      .setPlaceholder(linkedGroup ? `Grupo: ${linkedGroup.name}` : 'Selecionar grupo do Telegram para entrega')
+      .addOptions([
+        ...tgGroups.slice(0, 24).map((g) =>
+          new StringSelectMenuOptionBuilder()
+            .setLabel(theme.truncate(g.name, 95))
+            .setDescription(`ID: ${g.group_id}`)
+            .setValue(g.id)
+            .setDefault(String(v.telegram_group_id || '') === String(g.group_id))
+        ),
+        new StringSelectMenuOptionBuilder()
+          .setLabel('Desvincular grupo')
+          .setDescription('Remove o grupo vinculado desta variação')
+          .setValue('NONE'),
+      ]);
+    outsideRows.push(new ActionRowBuilder().addComponents(tgSelect));
   }
 
   const roleSelect = new RoleSelectMenuBuilder()
@@ -823,37 +909,64 @@ async function buildVariationDetailView(variationId, guild = null) {
     .setPlaceholder('Selecionar cargo automático (opcional)')
     .setMinValues(1)
     .setMaxValues(1);
+  outsideRows.push(new ActionRowBuilder().addComponents(roleSelect));
 
-  const buttons =
-    v.stock_type === 'UNITARIO'
-      ? [
-          makeButton({ customId: `panel_stock_add:${v.id}`, label: 'Abastecer', emoji: UI_EMOJI.add, style: ButtonStyle.Success }),
-          makeButton({ customId: `panel_stock_peek:${v.id}`, label: 'Ver Estoque', emoji: emojis.audit, style: ButtonStyle.Secondary }),
-          makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
-          makeCancelButton(`panel_stock_clear:${v.id}`, 'Limpar Estoque'),
-          makeCancelButton(`panel_var_role_clear:${v.id}`, 'Remover Cargo', { style: ButtonStyle.Secondary, disabled: !v.role_id }),
-          makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
-          makeBackButton(`panel_prod_back:${v.product_id}`),
-        ]
-      : [
-          makeButton({ customId: `panel_stock_fixed:${v.id}`, label: 'Editar Entrega Fixa', emoji: UI_EMOJI.edit, style: ButtonStyle.Success }),
-          makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
-          makeCancelButton(`panel_var_role_clear:${v.id}`, 'Remover Cargo', { style: ButtonStyle.Secondary, disabled: !v.role_id }),
-          makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
-          makeBackButton(`panel_prod_back:${v.product_id}`),
-        ];
+  if (mode === 'UNITARIO') {
+    outsideRows.push(
+      new ActionRowBuilder().addComponents(
+        makeButton({ customId: `panel_stock_add:${v.id}`, label: 'Abastecer', emoji: UI_EMOJI.add, style: ButtonStyle.Success }),
+        makeButton({ customId: `panel_stock_peek:${v.id}`, label: 'Ver Estoque', emoji: emojis.audit, style: ButtonStyle.Secondary }),
+        makeCancelButton(`panel_stock_clear:${v.id}`, 'Limpar Estoque')
+      ),
+      new ActionRowBuilder().addComponents(
+        makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+        makeCancelButton(`panel_var_role_clear:${v.id}`, 'Sem Cargo', { style: ButtonStyle.Secondary, disabled: !v.role_id }),
+        makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir'),
+        makeBackButton(`panel_prod_back:${v.product_id}`)
+      )
+    );
+  } else if (mode === 'TELEGRAM_AUTO') {
+    outsideRows.push(
+      new ActionRowBuilder().addComponents(
+        makeButton({ customId: `panel_var_limit:${v.id}`, label: 'Limite de Vagas', emoji: UI_EMOJI.config, style: ButtonStyle.Success }),
+        makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+        makeCancelButton(`panel_var_role_clear:${v.id}`, 'Sem Cargo', { style: ButtonStyle.Secondary, disabled: !v.role_id })
+      ),
+      new ActionRowBuilder().addComponents(
+        makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
+        makeBackButton(`panel_prod_back:${v.product_id}`)
+      )
+    );
+  } else {
+    outsideRows.push(
+      new ActionRowBuilder().addComponents(
+        makeButton({
+          customId: `panel_stock_fixed:${v.id}`,
+          label: mode === 'MANUAL' ? 'Msg Manual & Vagas' : 'Editar Entrega Fixa',
+          emoji: UI_EMOJI.edit,
+          style: ButtonStyle.Success,
+        }),
+        makeButton({ customId: `panel_var_edit:${v.id}`, label: 'Editar Preço', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+        makeCancelButton(`panel_var_role_clear:${v.id}`, 'Sem Cargo', { style: ButtonStyle.Secondary, disabled: !v.role_id })
+      ),
+      new ActionRowBuilder().addComponents(
+        makeCancelButton(`panel_var_delete:${v.product_id}:${v.id}`, 'Excluir Variação'),
+        makeBackButton(`panel_prod_back:${v.product_id}`)
+      )
+    );
+  }
 
   const container = createContainer({
     color: customizerService.getAccentColor('product_panel', null),
     title: `${emojis.stock} Variação — ${v.name}`,
     sections,
-    footer: `Produto #${v.product_id} | Alterações sincronizam automaticamente.`,
+    footer:
+      mode === 'TELEGRAM_AUTO' && tgGroups.length === 0
+        ? 'Nenhum grupo Telegram sincronizado ainda — adicione o bot como Admin em um grupo e envie uma mensagem lá.'
+        : `Produto #${v.product_id} | Alterações sincronizam automaticamente.`,
   });
 
-  return withOutsideRows(container, [
-    new ActionRowBuilder().addComponents(roleSelect),
-    ...pairRows(buttons),
-  ]);
+  return withOutsideRows(container, outsideRows);
 }
 
 async function buildCouponsView(guild = null) {
@@ -1527,6 +1640,16 @@ async function handlePanelInteraction(interaction) {
     return modService.handleModInteraction(interaction);
   }
 
+  // Aba Telegram
+  if (customId.startsWith('panel_tg_')) {
+    return telegramPanelHandler.handleTelegramPanelInteraction(interaction);
+  }
+
+  // Aba IA (Gen)
+  if (customId.startsWith('panel_gen_')) {
+    return genPanelHandler.handleGenPanelInteraction(interaction);
+  }
+
   // Navegacao principal
   if (interaction.isButton() && customId.startsWith('panel_nav:')) {
     const view = customId.split(':')[1];
@@ -1566,6 +1689,8 @@ async function handlePanelInteraction(interaction) {
       status: () => buildStatusView(guild),
       stats: () => buildStatusView(guild),
       customizar: () => buildCustomizarView(guild),
+      gen: () => genPanelHandler.buildGenHomeView(guild),
+      telegram: () => telegramPanelHandler.buildTelegramHomeView(guild),
     };
     const builder = map[view] || (() => buildHomeViewAsync(guild));
     await respondPanelView(interaction, await builder());
@@ -2067,9 +2192,14 @@ async function handlePanelInteraction(interaction) {
     const prodId = Number(customId.split(':')[1]);
     const modal = new ModalBuilder().setCustomId(`panel_modal_var_create:${prodId}`).setTitle('Nova Variação');
     modal.addComponents(
-      makeTextInput({ customId: 'name', label: 'Nome da variação (ex: Mensal)', required: true }),
+      makeTextInput({ customId: 'name', label: 'Nome da variação (ex: Vitalício)', required: true }),
       makeTextInput({ customId: 'price', label: 'Preço em reais (ex: 19,90)', required: true }),
-      makeTextInput({ customId: 'stock_type', label: 'Estoque: UNITARIO ou FIXO', value: 'UNITARIO', required: true }),
+      makeTextInput({
+        customId: 'stock_type',
+        label: 'Estilo: TELEGRAM, UNITARIO, FIXO ou MANUAL',
+        value: 'TELEGRAM',
+        required: true,
+      }),
       makeTextInput({ customId: 'description', label: 'Descrição curta (opcional)' })
     );
     await interaction.showModal(modal);
@@ -2080,7 +2210,17 @@ async function handlePanelInteraction(interaction) {
     const prodId = Number(customId.split(':')[1]);
     const rawPrice = interaction.fields.getTextInputValue('price').replace(',', '.');
     const priceCents = Math.round(Number(rawPrice) * 100);
-    const stockType = interaction.fields.getTextInputValue('stock_type').trim().toUpperCase();
+    const rawMode = interaction.fields.getTextInputValue('stock_type').trim().toUpperCase();
+    const modeAliasMap = {
+      TELEGRAM: 'TELEGRAM_AUTO',
+      TELEGRAM_AUTO: 'TELEGRAM_AUTO',
+      AUTO: 'TELEGRAM_AUTO',
+      AUTOMATICO: 'TELEGRAM_AUTO',
+      UNITARIO: 'UNITARIO',
+      FIXO: 'FIXO',
+      MANUAL: 'MANUAL',
+    };
+    const deliveryMode = modeAliasMap[rawMode];
     const varName = interaction.fields.getTextInputValue('name');
     const varDesc = interaction.fields.getTextInputValue('description') || '';
     learnEmojisFromFields(varName, varDesc);
@@ -2096,12 +2236,12 @@ async function handlePanelInteraction(interaction) {
       );
       return true;
     }
-    if (!['UNITARIO', 'FIXO'].includes(stockType)) {
+    if (!deliveryMode) {
       await interaction.reply(
         buildStatusPayload({
           type: 'danger',
-          title: `${UI_EMOJI.cancel} Tipo Inválido`,
-          message: 'Use exatamente UNITARIO ou FIXO.',
+          title: `${UI_EMOJI.cancel} Estilo de Estoque Inválido`,
+          message: 'Use **TELEGRAM**, **UNITARIO**, **FIXO** ou **MANUAL**.',
           ephemeral: true,
         })
       );
@@ -2111,7 +2251,7 @@ async function handlePanelInteraction(interaction) {
       productId: prodId,
       name: varName,
       priceCents,
-      stockType,
+      deliveryMode,
       roleId: null,
       description: varDesc,
     });
@@ -2123,6 +2263,64 @@ async function handlePanelInteraction(interaction) {
   if (interaction.isStringSelectMenu() && customId.startsWith('panel_var_manage:')) {
     const varId = Number(interaction.values[0]);
     await respondPanelView(interaction, await buildVariationDetailView(varId, interaction.guild));
+    return true;
+  }
+
+  // ---- ALTERAR ESTILO DE ESTOQUE & GRUPO TELEGRAM NA VARIAÇÃO ----
+  if (interaction.isStringSelectMenu() && customId.startsWith('panel_var_mode:')) {
+    const varId = Number(customId.split(':')[1]);
+    const nextMode = interaction.values[0];
+    const v = salesService.updateVariation(varId, { delivery_mode: nextMode });
+    await respondPanelView(interaction, await buildVariationDetailView(varId, interaction.guild));
+    if (v) cartHandler.refreshProductPanel(interaction.client, v.product_id).catch(() => {});
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId.startsWith('panel_var_tg_group:')) {
+    const varId = Number(customId.split(':')[1]);
+    const picked = interaction.values[0];
+    let nextGroupId = null;
+    if (picked !== 'NONE') {
+      const grp = telegramService.getTelegramGroupByKeyOrId(picked);
+      if (grp) nextGroupId = grp.group_id;
+    }
+    const v = salesService.updateVariation(varId, {
+      delivery_mode: 'TELEGRAM_AUTO',
+      telegram_group_id: nextGroupId,
+    });
+    await respondPanelView(interaction, await buildVariationDetailView(varId, interaction.guild));
+    if (v) cartHandler.refreshProductPanel(interaction.client, v.product_id).catch(() => {});
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_var_limit:')) {
+    const varId = Number(customId.split(':')[1]);
+    const v = salesService.getVariationById(varId);
+    if (!v) return true;
+    const modal = new ModalBuilder()
+      .setCustomId(`panel_modal_var_limit:${varId}`)
+      .setTitle('Limite de Vagas — Telegram Auto');
+    modal.addComponents(
+      makeTextInput({
+        customId: 'max_sales',
+        label: 'Limite de vendas (vazio = ilimitado)',
+        placeholder: 'Ex: 50 (ou deixe vazio)',
+        value: v.max_sales ? String(v.max_sales) : '',
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId.startsWith('panel_modal_var_limit:')) {
+    const varId = Number(customId.split(':')[1]);
+    const raw = interaction.fields.getTextInputValue('max_sales').trim();
+    const parsed = raw ? Number(raw) : null;
+    const v = salesService.updateVariation(varId, {
+      max_sales: Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null,
+    });
+    await respondPanelView(interaction, await buildVariationDetailView(varId, interaction.guild));
+    if (v) cartHandler.refreshProductPanel(interaction.client, v.product_id).catch(() => {});
     return true;
   }
 
@@ -2265,14 +2463,18 @@ async function handlePanelInteraction(interaction) {
     const varId = Number(customId.split(':')[1]);
     const v = salesService.getVariationById(varId);
     if (!v) return true;
-    const modal = new ModalBuilder().setCustomId(`panel_modal_stock_fixed:${varId}`).setTitle('Entrega Fixa');
+    const isManual = salesService.getEffectiveDeliveryMode(v) === 'MANUAL';
+    const modal = new ModalBuilder()
+      .setCustomId(`panel_modal_stock_fixed:${varId}`)
+      .setTitle(isManual ? 'Entrega Manual — Mensagem & Vagas' : 'Entrega Fixa');
     modal.addComponents(
       makeTextInput({
         customId: 'fixed_content',
-        label: 'Conteúdo/link entregue após pagamento',
+        label: isManual ? 'Instrução após aprovação (vazio = padrão)' : 'Conteúdo/link entregue após pagamento',
+        placeholder: isManual ? 'Ex: Envie seu modelo de iPhone aqui que a equipe já vai liberar.' : '',
         style: TextInputStyle.Paragraph,
         value: v.fixed_content || '',
-        required: true,
+        required: !isManual,
       }),
       makeTextInput({
         customId: 'max_sales',
@@ -2288,8 +2490,9 @@ async function handlePanelInteraction(interaction) {
     const varId = Number(customId.split(':')[1]);
     const maxRaw = interaction.fields.getTextInputValue('max_sales').trim();
     const maxSales = maxRaw ? Number(maxRaw) : null;
+    const fixedText = interaction.fields.getTextInputValue('fixed_content').trim() || null;
     const v = salesService.updateVariation(varId, {
-      fixed_content: interaction.fields.getTextInputValue('fixed_content'),
+      fixed_content: fixedText,
       max_sales: Number.isFinite(maxSales) && maxSales > 0 ? maxSales : null,
     });
     await respondPanelView(interaction, await buildVariationDetailView(varId, interaction.guild));
