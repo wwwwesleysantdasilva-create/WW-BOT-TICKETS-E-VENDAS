@@ -52,16 +52,16 @@ const COLOR_AREAS = [
   { key: 'logs_sales', label: 'Logs de Vendas e Estoque', desc: 'Registros enviados em log-vendas e log-estoque' },
   { key: 'logs_tickets', label: 'Logs de Tickets e Avaliações', desc: 'Registros de encerramento e notas de clientes' },
   { key: 'logs_mod', label: 'Logs de Moderação', desc: 'Entradas, saídas, bans, lock e mensagens apagadas' },
-  { key: 'public_purchase', label: 'Log Pública de Compras', desc: 'Anúncio público quando uma venda é aprovada' },
+  { key: 'public_purchase', label: 'Log Pública de Entregas', desc: 'Anúncio público quando uma venda é aprovada' },
   { key: 'feedback_dm', label: 'Feedback na DM', desc: 'Card de avaliação de 1 a 5 estrelas na DM' },
 ];
 
 const COLOR_PRESETS = [
   { value: 'DEFAULT', label: 'Padrão (Herdar Global)', desc: 'Usa a cor global ou padrão da função' },
   { value: 'NONE', label: 'Sem Cor Lateral (Neutro)', desc: 'Remove a barra colorida lateral' },
-  { value: '#D4AF37', label: 'Ouro 24K (#D4AF37)', desc: 'Dourado metálico WW Sensi' },
+  { value: '#D4AF37', label: 'Ouro 24K (#D4AF37)', desc: 'Dourado metálico' },
   { value: '#22C55E', label: 'Verde Sucesso (#22C55E)', desc: 'Verde vivo de aprovação' },
-  { value: '#EF4444', label: 'Vermelho Alerta (#EF4444)', desc: 'Vermelho forte de destaque/aviso' },
+  { value: '#EF4444', label: 'Vermelho Alerta (#EF4444)', desc: 'Vermelho forte de destaque' },
   { value: '#3B82F6', label: 'Azul Destaque (#3B82F6)', desc: 'Azul limpo para painéis' },
   { value: '#F59E0B', label: 'Âmbar (#F59E0B)', desc: 'Laranja/amarelo para avisos' },
   { value: '#A855F7', label: 'Roxo Premium (#A855F7)', desc: 'Roxo vibrante' },
@@ -70,24 +70,29 @@ const COLOR_PRESETS = [
 ];
 
 const DASH_COLOR_AREAS = [
-  { key: 'bgColor', label: 'Plano de Fundo Geral', desc: 'Cor base atrás de toda a dashboard' },
+  { key: 'bgColor', label: 'Fundo Geral (Cor 1)', desc: 'Cor principal do plano de fundo da dashboard' },
+  { key: 'bgColor2', label: 'Fundo Geral (Cor 2 / Gradiente)', desc: 'Segunda cor para criar gradiente no fundo' },
   { key: 'sidebarColor', label: 'Barra Lateral (Sidebar)', desc: 'Coluna esquerda com os ícones das abas' },
-  { key: 'cardColor', label: 'Cards Internos', desc: 'Cor de fundo dos blocos, gráficos e tabela' },
-  { key: 'accentColor', label: 'Cor de Destaque', desc: 'Curvas do gráfico, aba ativa, ícones e glow' },
+  { key: 'cardColor', label: 'Cards Internos', desc: 'Fundo dos cards, gráfico e tabela (adapta o texto)' },
+  { key: 'accentColor', label: 'Cor de Destaque', desc: 'Curvas, aba ativa, ícones, glow e arte 3D' },
 ];
 
 const PUBLIC_CARD_THEMES = {
-  GOLD: { label: 'Ouro 24K (Preto + Dourado)', bg1: '#0B0B0D', bg2: '#17130A', accent: '#D4AF37', text: '#F8FAFC', muted: '#C8B98B' },
-  DARK: { label: 'Dark Minimal (Grafite)', bg1: '#0F1115', bg2: '#1A1D24', accent: '#E2E8F0', text: '#FFFFFF', muted: '#94A3B8' },
-  GREEN: { label: 'Emerald (Verde Aprovado)', bg1: '#09130E', bg2: '#0E2419', accent: '#22C55E', text: '#F0FDF4', muted: '#86EFAC' },
-  BLUE: { label: 'Cyber Blue (Azul)', bg1: '#09101D', bg2: '#0F1F3A', accent: '#3B82F6', text: '#EFF6FF', muted: '#93C5FD' },
-  PURPLE: { label: 'Violet (Roxo)', bg1: '#120B1D', bg2: '#211238', accent: '#A855F7', text: '#FAF5FF', muted: '#D8B4FE' },
+  DARK: { label: 'Dark Recibo (Padrão)', bg1: '#0A0B0E', bg2: '#13151B', box: '#15171E', accent: '#E2E8F0', text: '#FFFFFF', muted: '#94A3B8' },
+  GOLD: { label: 'Ouro 24K (Preto + Dourado)', bg1: '#0B0B0D', bg2: '#17130A', box: '#1A160E', accent: '#D4AF37', text: '#F8FAFC', muted: '#C8B98B' },
+  BLUE: { label: 'Safira Tech (Azul)', bg1: '#09101D', bg2: '#0F1F3A', box: '#132036', accent: '#38BDF8', text: '#EFF6FF', muted: '#93C5FD' },
+  GREEN: { label: 'Emerald (Verde Aprovado)', bg1: '#09130E', bg2: '#0E2419', box: '#11261C', accent: '#22C55E', text: '#F0FDF4', muted: '#86EFAC' },
+  PURPLE: { label: 'Violet (Roxo)', bg1: '#120B1D', bg2: '#211238', box: '#1D1230', accent: '#A855F7', text: '#FAF5FF', muted: '#D8B4FE' },
+  CRIMSON: { label: 'Carmesim Dark (Vermelho)', bg1: '#140A0E', bg2: '#241017', box: '#211117', accent: '#F43F5E', text: '#FFF1F2', muted: '#FDA4AF' },
 };
 
 const PUBLIC_MODES = [
-  { value: 'CONTAINER', label: 'Container V2', desc: 'Card moderno com miniatura lateral do produto' },
-  { value: 'EMBED', label: 'Embed Clássico', desc: 'Embed tradicional do Discord' },
-  { value: 'IMAGE', label: 'Imagem (Card PNG)', desc: 'Gera um card visual em imagem personalizada' },
+  { value: 'RECEIPT_RAW', label: 'Recibo PNG (Sem Container)', desc: 'Imagem crua do recibo com banner do produto + botões' },
+  { value: 'RECEIPT_V2', label: 'Recibo PNG (Container V2)', desc: 'Recibo com banner do produto dentro de Container V2' },
+  { value: 'IMAGE_RAW', label: 'Card Básico PNG (Sem Container)', desc: 'Imagem crua do card básico + botões fixos' },
+  { value: 'IMAGE', label: 'Card Básico PNG (Container V2)', desc: 'Card básico PNG dentro de Container V2 + texto' },
+  { value: 'CONTAINER', label: 'Container V2 (Sem Imagem)', desc: 'Card V2 limpo com miniatura lateral + botões' },
+  { value: 'EMBED', label: 'Embed Clássico', desc: 'Embed tradicional do Discord + botões' },
 ];
 
 const STATUS_LABELS = {
@@ -226,6 +231,7 @@ function makeOption({ label, description = '', value, emoji = null, isDefault = 
 function escapeXml(str) {
   return String(str || '')
     .replace(/<a?:[a-zA-Z0-9_]+:\d+>/g, '')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -420,7 +426,7 @@ async function fetchImageBufferFromUrl(url) {
   if (!url || !/^https?:\/\/\S+$/i.test(url.trim())) return null;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch(url.trim(), { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -476,17 +482,13 @@ async function generateBrandedQrBuffer(pixText) {
     );
 
     const resizedLogoRaw = await sharp(logoBuffer)
-      .resize(logoSize, logoSize, {
-        fit: 'cover',
-        position: 'center',
-        kernel: sharp.kernel.lanczos3,
-      })
-      .png()
+      .resize(logoSize, logoSize, { fit: 'cover', position: 'center', kernel: sharp.kernel.lanczos3 })
+      .png({ compressionLevel: 2 })
       .toBuffer();
 
     const roundedLogo = await sharp(resizedLogoRaw)
       .composite([{ input: logoMaskSvg, blend: 'dest-in' }])
-      .png()
+      .png({ compressionLevel: 2 })
       .toBuffer();
 
     return await sharp(baseQrBuffer)
@@ -494,7 +496,7 @@ async function generateBrandedQrBuffer(pixText) {
         { input: badgeSvg, gravity: 'center' },
         { input: roundedLogo, gravity: 'center' },
       ])
-      .png({ compressionLevel: 6, adaptiveFiltering: true })
+      .png({ compressionLevel: 4, adaptiveFiltering: true })
       .toBuffer();
   } catch {
     return baseQrBuffer;
@@ -525,7 +527,7 @@ function getSampleProductForPreview({ clearIndividualColor = false } = {}) {
       auto_delivery: 1,
       accent_color: null,
       variations: [
-        { id: 0, name: 'Acesso Completo', price_cents: 1990, stock_type: 'UNITARIO', stock: { available: 12, label: '12 unidade(s)' } },
+        { id: 0, name: 'Acesso Completo', price_cents: 1690, stock_type: 'UNITARIO', stock: { available: 12, label: '12 unidade(s)' } },
       ],
     };
   }
@@ -573,32 +575,35 @@ function applySavedBotPresence(client) {
       ? [{ name: cfg.activityText, type: actType, ...(actType === ActivityType.Custom ? { state: cfg.activityText } : {}) }]
       : [];
 
-    client.user.setPresence({
-      status: validStatus,
-      activities,
-    });
+    client.user.setPresence({ status: validStatus, activities });
   } catch (err) {
     console.warn('[CUSTOMIZER] Falha ao aplicar presença do bot:', err.message);
   }
 }
 
-// -------------------- LOG PÚBLICA DE COMPRA --------------------
+// -------------------- LOG PÚBLICA DE ENTREGAS / RECIBO PNG + BOTÕES FIXOS --------------------
 
 function getPublicPurchaseLogConfig() {
   return {
     enabled: getSettingBool('custom_public_purchase_enabled', false),
     channelId: String(getSetting('custom_public_purchase_channel_id', '') || '').trim(),
-    mode: String(getSetting('custom_public_purchase_mode', 'CONTAINER') || 'CONTAINER').toUpperCase(),
-    themeKey: String(getSetting('custom_public_purchase_theme', 'GOLD') || 'GOLD').toUpperCase(),
-    title:
-      getSetting('custom_public_purchase_title', 'Nova Compra Aprovada') || 'Nova Compra Aprovada',
+    mode: String(getSetting('custom_public_purchase_mode', 'RECEIPT_RAW') || 'RECEIPT_RAW').toUpperCase(),
+    themeKey: String(getSetting('custom_public_purchase_theme', 'DARK') || 'DARK').toUpperCase(),
+    title: getSetting('custom_public_purchase_title', 'Compra Realizada') || 'Compra Realizada',
     description:
       getSetting(
         'custom_public_purchase_description',
         '{user} adquiriu **{product}** por `{price}` com entrega automática imediata!'
       ) || '',
-    footer:
-      getSetting('custom_public_purchase_footer', 'Obrigado pela preferência • {store}') || '',
+    footer: getSetting('custom_public_purchase_footer', 'Entrega Automática • {store}') || '',
+    // Botões fixos de redirect
+    buttonsEnabled: getSettingBool('custom_public_purchase_buttons_enabled', true),
+    buyBtnLabel: String(getSetting('custom_public_purchase_buy_label', 'Comprar') || 'Comprar').trim(),
+    buyChannelId: String(getSetting('custom_public_purchase_buy_channel_id', '') || '').trim(),
+    buyCustomUrl: String(getSetting('custom_public_purchase_buy_url', '') || '').trim(),
+    fbBtnLabel: String(getSetting('custom_public_purchase_fb_label', 'Feedbacks') || 'Feedbacks').trim(),
+    fbChannelId: String(getSetting('custom_public_purchase_fb_channel_id', '') || '').trim(),
+    fbCustomUrl: String(getSetting('custom_public_purchase_fb_url', '') || '').trim(),
   };
 }
 
@@ -607,18 +612,72 @@ function resolvePurchasePlaceholders(template, data) {
     .replace(/\{user\}/gi, data.userMention || '@Cliente')
     .replace(/\{username\}/gi, data.username || 'Cliente')
     .replace(/\{product\}/gi, data.productName || 'PACK 24K')
-    .replace(/\{price\}/gi, data.priceText || 'R$ 19,90')
+    .replace(/\{price\}/gi, data.priceText || 'R$ 16,90')
     .replace(/\{order_id\}/gi, data.orderId || 'PED-0001')
     .replace(/\{store\}/gi, data.storeName || 'WW SENSI');
 }
 
-async function generatePublicPurchaseCardBuffer(data, themeKey = 'GOLD') {
-  const palette = PUBLIC_CARD_THEMES[themeKey] || PUBLIC_CARD_THEMES.GOLD;
-  const storeText = escapeXml(data.storeName || 'WW SENSI').toUpperCase();
-  const titleText = escapeXml(theme.truncate(data.title || 'NOVA COMPRA APROVADA', 34)).toUpperCase();
+function buildPublicPurchaseLinkRow(cfg, guildId = null) {
+  if (!cfg.buttonsEnabled) return null;
+
+  const resolveUrl = (customUrl, channelId) => {
+    if (customUrl && /^https?:\/\/\S+$/i.test(customUrl)) return customUrl;
+    if (guildId && channelId) return `https://discord.com/channels/${guildId}/${channelId}`;
+    return null;
+  };
+
+  const buyUrl = resolveUrl(cfg.buyCustomUrl, cfg.buyChannelId);
+  const fbUrl = resolveUrl(cfg.fbCustomUrl, cfg.fbChannelId);
+
+  const buttons = [];
+  if (buyUrl && cfg.buyBtnLabel) {
+    buttons.push(
+      makeButton({
+        url: buyUrl,
+        label: cfg.buyBtnLabel,
+        emoji: getEmoji('store', '🛒'),
+        style: ButtonStyle.Link,
+      })
+    );
+  }
+  if (fbUrl && cfg.fbBtnLabel) {
+    buttons.push(
+      makeButton({
+        url: fbUrl,
+        label: cfg.fbBtnLabel,
+        emoji: UI_EMOJI.star || '🏆',
+        style: ButtonStyle.Link,
+      })
+    );
+  }
+
+  return buttons.length > 0 ? new ActionRowBuilder().addComponents(buttons) : null;
+}
+
+function formatBrasiliaDateTime(date = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const get = (t) => parts.find((p) => p.type === t)?.value || '00';
+    return `${get('day')}/${get('month')} • ${get('hour')}:${get('minute')}`;
+  } catch {
+    return 'Agora';
+  }
+}
+
+async function generatePublicPurchaseCardBuffer(data, themeKey = 'DARK') {
+  const palette = PUBLIC_CARD_THEMES[themeKey] || PUBLIC_CARD_THEMES.DARK;
+  const storeText = escapeXml(data.guildName || data.storeName || 'WW SENSI').toUpperCase();
+  const titleText = escapeXml(theme.truncate(data.title || 'COMPRA REALIZADA', 34)).toUpperCase();
   const productText = escapeXml(theme.truncate(data.productName || 'PACK 24K', 36));
   const buyerText = escapeXml(theme.truncate(`Comprador: ${data.username || 'Cliente'}`, 40));
-  const priceText = escapeXml(data.priceText || 'R$ 19,90');
+  const priceText = escapeXml(data.priceText || 'R$ 16,90');
   const footerText = escapeXml(theme.truncate(`Entrega Automática • #${data.orderId || 'PED-0001'}`, 46));
 
   const svg = `
@@ -631,8 +690,8 @@ async function generatePublicPurchaseCardBuffer(data, themeKey = 'GOLD') {
   </defs>
   <rect x="0" y="0" width="900" height="330" rx="26" fill="url(#bgGrad)"/>
   <rect x="0" y="28" width="10" height="274" rx="5" fill="${palette.accent}"/>
-  <rect x="44" y="34" width="210" height="34" rx="17" fill="${palette.accent}" fill-opacity="0.16"/>
-  <text x="64" y="56" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="700" fill="${palette.accent}" letter-spacing="1.5">${storeText}</text>
+  <rect x="44" y="34" width="230" height="34" rx="17" fill="${palette.accent}" fill-opacity="0.16"/>
+  <text x="64" y="56" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="700" fill="${palette.accent}" letter-spacing="1.4">${storeText}</text>
   <text x="44" y="114" font-family="DejaVu Sans, Arial, sans-serif" font-size="22" font-weight="700" fill="${palette.muted}">${titleText}</text>
   <text x="44" y="168" font-family="DejaVu Sans, Arial, sans-serif" font-size="38" font-weight="800" fill="${palette.text}">${productText}</text>
   <text x="44" y="216" font-family="DejaVu Sans, Arial, sans-serif" font-size="20" fill="${palette.muted}">${buyerText}</text>
@@ -643,25 +702,233 @@ async function generatePublicPurchaseCardBuffer(data, themeKey = 'GOLD') {
 
   try {
     const sharp = require('sharp');
-    return await sharp(Buffer.from(svg)).png({ compressionLevel: 6 }).toBuffer();
+    return await sharp(Buffer.from(svg)).png({ compressionLevel: 2 }).toBuffer();
   } catch {
     return null;
   }
 }
 
+// Recibo completo com banner do produto esfumado + avatar do cliente + valor pago + logo do servidor
+async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
+  try {
+    const sharp = require('sharp');
+    const palette = PUBLIC_CARD_THEMES[themeKey] || PUBLIC_CARD_THEMES.DARK;
+    const W = 960;
+    const H = 700;
+
+    const roundMask = (w, h, r) =>
+      Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect x="0" y="0" width="${w}" height="${h}" rx="${r}" ry="${r}" fill="#FFFFFF"/></svg>`
+      );
+
+    const makeRounded = async (buf, w, h, r) =>
+      sharp(buf)
+        .resize(w, h, { fit: 'cover', position: 'center' })
+        .ensureAlpha()
+        .composite([{ input: roundMask(w, h, r), blend: 'dest-in' }])
+        .png({ compressionLevel: 1 })
+        .toBuffer();
+
+    const [rawBanner, rawAvatar, rawGuildLogo] = await Promise.all([
+      data.bannerUrl ? fetchImageBufferFromUrl(data.bannerUrl) : Promise.resolve(null),
+      data.buyerAvatarUrl ? fetchImageBufferFromUrl(data.buyerAvatarUrl) : Promise.resolve(null),
+      data.guildIconUrl ? fetchImageBufferFromUrl(data.guildIconUrl) : Promise.resolve(null),
+    ]);
+
+    const fallbackLogoBuf = !rawGuildLogo ? getDefaultBrandLogoBuffer() : null;
+
+    const [bannerBuf, avatarBuf, serverLogoBuf] = await Promise.all([
+      rawBanner ? sharp(rawBanner).resize(W, 360, { fit: 'cover', position: 'center' }).png({ compressionLevel: 1 }).toBuffer() : Promise.resolve(null),
+      rawAvatar ? makeRounded(rawAvatar, 96, 96, 22) : Promise.resolve(null),
+      rawGuildLogo || fallbackLogoBuf ? makeRounded(rawGuildLogo || fallbackLogoBuf, 38, 38, 10) : Promise.resolve(null),
+    ]);
+
+    const displayName = escapeXml(theme.truncate(data.buyerDisplayName || data.username || 'Cliente', 22));
+    const handle = escapeXml(`@${theme.truncate(String(data.username || 'cliente').replace(/^@/, ''), 24)}`);
+    const dateTimeStr = escapeXml(data.dateTimeStr || formatBrasiliaDateTime());
+    const headline = escapeXml(theme.truncate(data.title || 'Compra Realizada', 28));
+    const qty = Number(data.quantity || 1);
+    const prodLabel = data.variationName
+      ? `${qty}x ${data.productName} - ${data.variationName}`
+      : `${qty}x ${data.productName || 'PACK 24K'}`;
+    const itemLine = escapeXml(theme.truncate(prodLabel, 42));
+    const priceText = escapeXml(data.priceText || 'R$ 16,90');
+    const serverName = escapeXml(theme.truncate(data.guildName || data.storeName || 'WW SENSI', 30)).toUpperCase();
+    const orderIdText = escapeXml(`#${data.orderId || 'PED-0001'}`);
+    const initialLetter = escapeXml((data.username || 'C').slice(0, 1).toUpperCase());
+
+    const baseSvg = `
+<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <defs>
+    <linearGradient id="recBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="${palette.bg1}"/>
+      <stop offset="100%" stop-color="${palette.bg2}"/>
+    </linearGradient>
+    <radialGradient id="topAccent" cx="82%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="${palette.accent}" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="${palette.bg1}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="${W}" height="${H}" fill="url(#recBg)"/>
+  ${bannerBuf ? '' : `<rect x="0" y="0" width="${W}" height="380" fill="url(#topAccent)"/>`}
+</svg>`.trim();
+
+    const overlaySvg = `
+<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
+     shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+  <defs>
+    <!-- Esfumado cinematográfico sobre o banner do produto (estilo recibo #entregas) -->
+    <linearGradient id="bannerFadeV" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="${palette.bg1}" stop-opacity="0.42"/>
+      <stop offset="58%" stop-color="${palette.bg1}" stop-opacity="0.72"/>
+      <stop offset="92%" stop-color="${palette.bg1}" stop-opacity="0.97"/>
+      <stop offset="100%" stop-color="${palette.bg1}" stop-opacity="1"/>
+    </linearGradient>
+    <linearGradient id="bannerFadeH" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="${palette.bg1}" stop-opacity="0.78"/>
+      <stop offset="55%" stop-color="${palette.bg1}" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="${palette.bg1}" stop-opacity="0.18"/>
+    </linearGradient>
+  </defs>
+
+  ${
+    bannerBuf
+      ? `
+        <rect x="0" y="0" width="${W}" height="362" fill="url(#bannerFadeH)"/>
+        <rect x="0" y="0" width="${W}" height="362" fill="url(#bannerFadeV)"/>
+      `
+      : ''
+  }
+
+  <!-- Badge RECIBO (topo esquerdo) -->
+  <rect x="44" y="34" width="24" height="24" rx="7" fill="rgba(255,255,255,0.14)"/>
+  <path d="M51 42h10M51 46h10M51 50h6" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+  <text x="80" y="52" fill="#CBD5E1" font-size="16" font-weight="700" letter-spacing="3.5"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">RECIBO</text>
+
+  <!-- Pill PAGO (topo direito) -->
+  <rect x="784" y="28" width="132" height="38" rx="19" fill="rgba(10,12,16,0.72)"/>
+  <circle cx="808" cy="47" r="4.5" fill="#22C55E"/>
+  <text x="824" y="53" fill="#F8FAFC" font-size="15.5" font-weight="700" letter-spacing="1.4"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">PAGO</text>
+
+  <!-- Avatar fallback se não houver foto -->
+  ${
+    avatarBuf
+      ? ''
+      : `
+        <rect x="44" y="102" width="96" height="96" rx="22" fill="rgba(255,255,255,0.12)"/>
+        <text x="92" y="164" text-anchor="middle" fill="#FFFFFF" font-size="40" font-weight="800"
+              font-family="Inter, DejaVu Sans, Arial, sans-serif">${initialLetter}</text>
+      `
+  }
+
+  <!-- Nome & @ do comprador -->
+  <text x="162" y="146" fill="#FFFFFF" font-size="31" font-weight="800"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${displayName}</text>
+  <text x="162" y="178" fill="#94A3B8" font-size="19" font-weight="600"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${handle}</text>
+
+  <!-- Data / Hora -->
+  <text x="914" y="156" text-anchor="end" fill="#CBD5E1" font-size="17" font-weight="600"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${dateTimeStr}</text>
+
+  <!-- Título principal -->
+  <text x="44" y="274" fill="#FFFFFF" font-size="46" font-weight="800"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${headline}</text>
+
+  <!-- Divisória suave -->
+  <line x1="44" y1="312" x2="916" y2="312" stroke="rgba(255,255,255,0.08)" stroke-width="1.2"/>
+
+  <!-- Seção CARRINHO -->
+  <text x="44" y="356" fill="#64748B" font-size="15" font-weight="700" letter-spacing="2.4"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">CARRINHO</text>
+
+  <text x="44" y="398" fill="#F8FAFC" font-size="22" font-weight="700"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${itemLine}</text>
+  <text x="916" y="398" text-anchor="end" fill="#F8FAFC" font-size="22" font-weight="700"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${priceText}</text>
+
+  <text x="44" y="438" fill="#64748B" font-size="15.5" font-weight="700" letter-spacing="2.2"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">SUBTOTAL</text>
+  <text x="916" y="438" text-anchor="end" fill="#94A3B8" font-size="19" font-weight="600"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${priceText}</text>
+
+  <!-- Caixa VALOR PAGO -->
+  <rect x="44" y="474" width="872" height="122" rx="22" fill="${palette.box}"/>
+  <text x="78" y="542" fill="#94A3B8" font-size="17" font-weight="700" letter-spacing="2.6"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">VALOR PAGO</text>
+  <text x="882" y="553" text-anchor="end" fill="${palette.text}" font-size="52" font-weight="800"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${priceText}</text>
+
+  <!-- Rodapé com Logo e Nome do Servidor -->
+  ${
+    serverLogoBuf
+      ? ''
+      : `<rect x="44" y="628" width="38" height="38" rx="10" fill="${palette.accent}" fill-opacity="0.22"/>`
+  }
+  <text x="96" y="653" fill="#94A3B8" font-size="17" font-weight="700" letter-spacing="1.2"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${serverName}</text>
+  <text x="916" y="653" text-anchor="end" fill="#475569" font-size="15" font-weight="700"
+        font-family="Inter, DejaVu Sans, Arial, sans-serif">${orderIdText}</text>
+</svg>`.trim();
+
+    const composites = [];
+    if (bannerBuf) composites.push({ input: bannerBuf, left: 0, top: 0 });
+    composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
+    if (avatarBuf) composites.push({ input: avatarBuf, left: 44, top: 102 });
+    if (serverLogoBuf) composites.push({ input: serverLogoBuf, left: 44, top: 628 });
+
+    const composed = await sharp(Buffer.from(baseSvg))
+      .composite(composites)
+      .png({ compressionLevel: 1 })
+      .toBuffer();
+
+    return await makeRounded(composed, W, H, 28);
+  } catch (err) {
+    console.warn('[CUSTOMIZER] Erro ao gerar recibo PNG:', err.message);
+    return generatePublicPurchaseCardBuffer(data, themeKey);
+  }
+}
+
 async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {}) {
   const cfg = getPublicPurchaseLogConfig();
-  const palette = PUBLIC_CARD_THEMES[cfg.themeKey] || PUBLIC_CARD_THEMES.GOLD;
-  const resolvedTitle = emojis.resolveText(resolvePurchasePlaceholders(cfg.title, data)) || 'Nova Compra Aprovada';
+  const palette = PUBLIC_CARD_THEMES[cfg.themeKey] || PUBLIC_CARD_THEMES.DARK;
+  const resolvedTitle = emojis.resolveText(resolvePurchasePlaceholders(cfg.title, data)) || 'Compra Realizada';
   const resolvedDesc = emojis.resolveText(resolvePurchasePlaceholders(cfg.description, data)) || 'Nova compra realizada na loja!';
   const resolvedFooter = emojis.resolveText(resolvePurchasePlaceholders(cfg.footer, data)).trim();
   const accent = getAccentColor('public_purchase', palette.accent);
+  const linkRow = buildPublicPurchaseLinkRow(cfg, data.guildId || null);
+  const linkRows = linkRow ? [linkRow] : [];
 
-  if (cfg.mode === 'IMAGE') {
-    const imgBuf = await generatePublicPurchaseCardBuffer({ ...data, title: resolvedTitle }, cfg.themeKey);
+  const isReceipt = cfg.mode === 'RECEIPT_RAW' || cfg.mode === 'RECEIPT_V2';
+  const isRawImage = cfg.mode === 'RECEIPT_RAW' || cfg.mode === 'IMAGE_RAW';
+  const isImageV2 = cfg.mode === 'RECEIPT_V2' || cfg.mode === 'IMAGE';
+
+  if (isRawImage || isImageV2) {
+    const imgBuf = isReceipt
+      ? await generateReceiptPurchaseCardBuffer({ ...data, title: resolvedTitle }, cfg.themeKey)
+      : await generatePublicPurchaseCardBuffer({ ...data, title: resolvedTitle }, cfg.themeKey);
+
     if (imgBuf) {
-      const fileName = `compra_${Date.now()}.png`;
+      const fileName = `${isReceipt ? 'recibo' : 'compra'}_${Date.now()}.png`;
       const attachment = new AttachmentBuilder(imgBuf, { name: fileName });
+
+      if (isRawImage) {
+        const gallery = new MediaGalleryBuilder().addItems(
+          new MediaGalleryItemBuilder().setURL(`attachment://${fileName}`)
+        );
+        return {
+          isV2: true,
+          isRawGallery: true,
+          gallery,
+          linkRows,
+          files: [attachment],
+          // No canal público envia imagem pura + botões fixos (zero container)
+          payload: { files: [attachment], components: linkRows },
+        };
+      }
+
       const container = new ContainerBuilder()
         .addMediaGalleryComponents(
           new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${fileName}`))
@@ -678,8 +945,9 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
       return {
         isV2: true,
         container,
+        linkRows,
         files: [attachment],
-        payload: buildV2Payload(container, { files: [attachment] }),
+        payload: buildV2Payload(linkRows.length ? withOutsideRows(container, linkRows) : container, { files: [attachment] }),
       };
     }
   }
@@ -692,17 +960,19 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
         { name: 'Produto', value: data.productName || 'Produto', inline: true },
         { name: 'Valor', value: data.priceText || 'R$ 0,00', inline: true }
       )
-      .setFooter({ text: theme.truncate(resolvedFooter || data.storeName || 'WW SENSI', 200) })
+      .setFooter({ text: theme.truncate(resolvedFooter || data.guildName || data.storeName || 'WW SENSI', 200) })
       .setTimestamp();
 
     if (accent !== null) embed.setColor(accent);
     if (data.thumbnailUrl) embed.setThumbnail(data.thumbnailUrl);
+    if (data.bannerUrl) embed.setImage(data.bannerUrl);
 
     return {
       isV2: false,
       embed,
+      linkRows,
       files: [],
-      payload: { embeds: [embed] },
+      payload: { embeds: [embed], components: linkRows },
     };
   }
 
@@ -725,8 +995,9 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
   return {
     isV2: true,
     container,
+    linkRows,
     files: [],
-    payload: buildV2Payload(container),
+    payload: buildV2Payload(linkRows.length ? withOutsideRows(container, linkRows) : container),
   };
 }
 
@@ -739,29 +1010,37 @@ async function sendPublicPurchaseLog(client, order) {
     if (!channel || !channel.isTextBased()) return false;
 
     const buyer = await client.users.fetch(order.discord_id).catch(() => null);
-    const guildIcon = channel.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+    const guildIcon = channel.guild?.iconURL?.({ extension: 'png', size: 256, forceStatic: true }) || null;
     const rawBanner = String(order.product_banner_url || '').trim();
-    const thumb = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : guildIcon;
+    const validBanner = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : null;
 
     const built = await buildPublicPurchasePayload({
       userMention: `<@${order.discord_id}>`,
-      username: buyer?.username || order.payer_name || 'Cliente',
+      buyerDisplayName: buyer?.globalName || buyer?.username || order.payer_name || 'Cliente',
+      username: buyer?.username || order.payer_name || 'cliente',
+      buyerAvatarUrl: buyer?.displayAvatarURL?.({ extension: 'png', size: 256, forceStatic: true }) || null,
       productName: order.product_name || 'Produto',
+      variationName: order.variation_name || '',
+      quantity: order.quantity || 1,
       priceText: theme.formatCurrency(order.amount_net_cents || 0),
       orderId: order.order_id,
       storeName: getSetting('store_name', 'WW SENSI'),
-      thumbnailUrl: thumb,
+      guildName: channel.guild?.name || getSetting('store_name', 'WW SENSI'),
+      guildId: channel.guildId || channel.guild?.id || null,
+      guildIconUrl: guildIcon,
+      bannerUrl: validBanner,
+      thumbnailUrl: validBanner || guildIcon,
     });
 
     await channel.send(built.payload);
     return true;
   } catch (err) {
-    console.warn('[CUSTOMIZER] Falha ao enviar log pública de compra:', err.message);
+    console.warn('[CUSTOMIZER] Falha ao enviar log pública de entrega:', err.message);
     return false;
   }
 }
 
-// -------------------- EDITOR COMPLETO DA DASHBOARD (TEMPO REAL) --------------------
+// -------------------- EDITOR COMPLETO DA DASHBOARD --------------------
 
 async function buildDashboardEditorViewData(interaction, previewTab = 'customizar') {
   const dashMod = getPanelDashboard();
@@ -776,7 +1055,7 @@ async function buildDashboardEditorViewData(interaction, previewTab = 'customiza
 
   const presetSelect = new StringSelectMenuBuilder()
     .setCustomId(`panel_cust_dash_preset:${safeTab}`)
-    .setPlaceholder('Escolher Tema Pronto (Preset)')
+    .setPlaceholder('Escolher Tema Pronto (Claro, Escuro, Gradiente, iOS)')
     .addOptions(
       Object.entries(dashMod.DASHBOARD_THEME_PRESETS).map(([key, item]) =>
         makeOption({
@@ -805,7 +1084,7 @@ async function buildDashboardEditorViewData(interaction, previewTab = 'customiza
 
   const effectSelect = new StringSelectMenuBuilder()
     .setCustomId(`panel_cust_dash_effect:${safeTab}`)
-    .setPlaceholder(`Efeito Visual: ${cfg.effect}`)
+    .setPlaceholder(`Efeito Visual: ${cfg.effect === 'liquid_glass' ? 'Liquid Glass (iPhone)' : cfg.effect}`)
     .addOptions(
       dashMod.DASHBOARD_EFFECT_OPTIONS.map((opt) =>
         makeOption({
@@ -820,13 +1099,13 @@ async function buildDashboardEditorViewData(interaction, previewTab = 'customiza
   const row4 = new ActionRowBuilder().addComponents(
     makeButton({
       customId: `panel_cust_dash_colors:${safeTab}`,
-      label: 'Cores por Área',
+      label: 'Cores & Gradiente',
       emoji: UI_EMOJI.edit,
       style: ButtonStyle.Primary,
     }),
     makeButton({
       customId: `panel_cust_dash_images_modal:${safeTab}`,
-      label: 'Imagens (URL)',
+      label: 'Alterar Plano de Fundo',
       emoji: UI_EMOJI.add,
       style: ButtonStyle.Success,
     })
@@ -910,7 +1189,7 @@ async function buildDashboardAreaColorsViewData(interaction, selectedArea = 'bgC
   const row3 = new ActionRowBuilder().addComponents(
     makeButton({
       customId: `panel_cust_dash_area_hex:${areaObj.key}:${safeTab}`,
-      label: `HEX (${areaObj.label.split(' ')[0]})`,
+      label: 'HEX da Área',
       emoji: UI_EMOJI.edit,
       style: ButtonStyle.Primary,
     }),
@@ -979,10 +1258,10 @@ function buildRealAreaPreviewContainer(areaKey, interaction = null) {
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
           [
-            `${getEmoji('stock')} **1x PACK 24K** — \`R$ 19,90\``,
+            `${getEmoji('stock')} **1x PACK 24K** — \`R$ 16,90\``,
             '',
-            '**Quantidade:** 1 • **Subtotal:** `R$ 19,90`',
-            '**Total:** `R$ 19,90`',
+            '**Quantidade:** 1 • **Subtotal:** `R$ 16,90`',
+            '**Total:** `R$ 16,90`',
           ].join('\n')
         )
       )
@@ -1006,7 +1285,7 @@ function buildRealAreaPreviewContainer(areaKey, interaction = null) {
 
     const info = [
       `**${getEmoji('stock')} Produto Adquirido**`,
-      '-# **PACK 24K** • `R$ 19,90`',
+      '-# **PACK 24K** • `R$ 16,90`',
       '-# ID do pedido `PED-PREVIEW`',
     ].join('\n');
 
@@ -1049,7 +1328,7 @@ function buildRealAreaPreviewContainer(areaKey, interaction = null) {
           '-# Pedido: `#PED-PREVIEW`',
           `-# Cliente: <@${userId}>`,
           '-# Produto: **1x PACK 24K**',
-          '-# Valor pago: `R$ 19,90`',
+          '-# Valor pago: `R$ 16,90`',
         ].join('\n'),
       ],
       thumbnailUrl: guildIcon,
@@ -1096,12 +1375,12 @@ function buildRealAreaPreviewContainer(areaKey, interaction = null) {
 
   if (areaKey === 'public_purchase') {
     const pubCfg = getPublicPurchaseLogConfig();
-    const palette = PUBLIC_CARD_THEMES[pubCfg.themeKey] || PUBLIC_CARD_THEMES.GOLD;
+    const palette = PUBLIC_CARD_THEMES[pubCfg.themeKey] || PUBLIC_CARD_THEMES.DARK;
     const sample = {
       userMention: `<@${userId}>`,
       username,
       productName: 'PACK 24K',
-      priceText: 'R$ 19,90',
+      priceText: 'R$ 16,90',
       orderId: 'PED-0001',
       storeName,
     };
@@ -1110,7 +1389,7 @@ function buildRealAreaPreviewContainer(areaKey, interaction = null) {
       title: `${getEmoji('delivered')} ${emojis.resolveText(resolvePurchasePlaceholders(pubCfg.title, sample))}`,
       subtitle: emojis.resolveText(resolvePurchasePlaceholders(pubCfg.description, sample)),
       sections: [
-        '**Resumo da Compra:**\n-# Produto: **PACK 24K**\n-# Valor: `R$ 19,90`\n-# Pedido: `#PED-0001`',
+        '**Resumo da Compra:**\n-# Produto: **PACK 24K**\n-# Valor: `R$ 16,90`\n-# Pedido: `#PED-0001`',
       ],
       thumbnailUrl: guildIcon,
       footer: emojis.resolveText(resolvePurchasePlaceholders(pubCfg.footer, sample)) || getOfficialFooter(),
@@ -1157,7 +1436,7 @@ function buildCustomizerHomeView() {
     `-# Cores personalizadas: **${customColorsCount}** área(s) • Global: ${describeAreaColor('global')}`,
     `-# Status do Bot: **${STATUS_LABELS[botCfg.status] || botCfg.status}** (${botCfg.activityText || 'Sem atividade'})`,
     `-# QR Code: \`${qrCfg.fgColor}\` / \`${qrCfg.bgColor}\` • Logo: **${qrCfg.logoEnabled ? 'ON' : 'OFF'}**`,
-    `-# Log Pública de Compra: **${pubCfg.enabled ? 'ON' : 'OFF'}** (${pubCfg.mode} • ${pubCfg.channelId ? `<#${pubCfg.channelId}>` : 'Sem canal'})`,
+    `-# Log de Entregas: **${pubCfg.enabled ? 'ON' : 'OFF'}** (${pubCfg.mode} • ${pubCfg.channelId ? `<#${pubCfg.channelId}>` : 'Sem canal'})`,
     `-# Vitrine de Produtos: **${prodMode === 'CLASSIC' ? 'Embed Clássico' : 'Container V2'}**`,
     `-# Feedback na DM: **${fbCfg.enabled ? 'ON' : 'OFF'}**`,
   ].join('\n');
@@ -1168,14 +1447,19 @@ function buildCustomizerHomeView() {
     .addOptions([
       makeOption({
         label: 'Dashboard (Visual & Tema)',
-        description: 'Plano de fundo URL, cores por área, transparência e efeitos ao vivo',
+        description: 'Temas claro/escuro/gradiente, Liquid Glass iPhone e plano de fundo',
         value: 'dashboard_theme',
         emoji: UI_EMOJI.edit,
+      }),
+      makeOption({
+        label: 'Logs de Entrega / Compras Públicas',
+        description: 'Recibo PNG com banner, com/sem container, Embed/V2 e botões fixos',
+        value: 'public_purchase',
+        emoji: getEmoji('notify'),
       }),
       makeOption({ label: 'Editar Cores das Embeds', description: 'Altere as cores utilizadas nas embeds do bot', value: 'cores', emoji: UI_EMOJI.edit }),
       makeOption({ label: 'Personalizar Bot', description: 'Nickname, avatar, banner e status do bot', value: 'bot', emoji: getEmoji('ai') }),
       makeOption({ label: 'Marca', description: 'Customize o QR Code da sua marca', value: 'marca', emoji: getEmoji('qrcode') }),
-      makeOption({ label: 'Mensagem de Compra (Log Pública)', description: 'Embed, Container ou Imagem + tema do card', value: 'public_purchase', emoji: getEmoji('notify') }),
       makeOption({ label: 'Mensagens de Produtos (V2)', description: 'Alternar entre Container V2 e Embed clássico para produtos', value: 'product_mode', emoji: getEmoji('products') }),
       makeOption({ label: 'Mensagem de Feedback (DM)', description: 'Customize a mensagem de feedback enviada na DM', value: 'feedback_dm', emoji: getEmoji('chats') }),
     ]);
@@ -1334,31 +1618,50 @@ async function buildBrandQrViewData() {
   };
 }
 
-async function buildPublicPurchaseViewData(interaction) {
-  const cfg = getPublicPurchaseLogConfig();
-  const guildIcon = interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
-  const sampleData = {
+function buildSamplePurchaseData(interaction) {
+  const sampleProd = getSampleProductForPreview();
+  const guildIcon = interaction.guild?.iconURL?.({ extension: 'png', size: 256, forceStatic: true }) || null;
+  const rawBanner = String(sampleProd?.banner_url || '').trim();
+  const validBanner = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : null;
+  const firstVar = sampleProd?.variations?.[0];
+  const priceCents = firstVar?.price_cents || 1690;
+
+  return {
     userMention: `<@${interaction.user.id}>`,
+    buyerDisplayName: interaction.user.globalName || interaction.user.username,
     username: interaction.user.username,
-    productName: 'PACK 24K',
-    priceText: 'R$ 19,90',
+    buyerAvatarUrl: interaction.user.displayAvatarURL({ extension: 'png', size: 256, forceStatic: true }),
+    productName: sampleProd?.name || 'PACK 24K',
+    variationName: firstVar?.name || '',
+    quantity: 1,
+    priceText: theme.formatCurrency(priceCents),
     orderId: 'PED-TESTE-01',
     storeName: getSetting('store_name', 'WW SENSI'),
-    thumbnailUrl: guildIcon,
+    guildName: interaction.guild?.name || getSetting('store_name', 'WW SENSI'),
+    guildId: interaction.guildId || interaction.guild?.id || null,
+    guildIconUrl: guildIcon,
+    bannerUrl: validBanner,
+    thumbnailUrl: validBanner || guildIcon,
   };
+}
+
+async function buildPublicPurchaseViewData(interaction) {
+  const cfg = getPublicPurchaseLogConfig();
+  const sampleData = buildSamplePurchaseData(interaction);
+  const modeInfo = PUBLIC_MODES.find((m) => m.value === cfg.mode) || PUBLIC_MODES[0];
 
   const chSelect = new ChannelSelectMenuBuilder()
     .setCustomId('panel_cust_pub_channel')
-    .setPlaceholder('Selecionar canal da Log Pública de Compras')
+    .setPlaceholder(cfg.channelId ? 'Alterar canal de entregas/compras' : 'Selecionar canal de entregas/compras')
     .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
   const modeSelect = new StringSelectMenuBuilder()
     .setCustomId('panel_cust_pub_mode')
-    .setPlaceholder(`Formato: ${cfg.mode}`)
+    .setPlaceholder(`Formato: ${modeInfo.label}`)
     .addOptions(
       PUBLIC_MODES.map((m) =>
         makeOption({
-          label: `Formato: ${m.label}`,
+          label: m.label,
           description: m.desc,
           value: m.value,
           isDefault: cfg.mode === m.value,
@@ -1368,7 +1671,7 @@ async function buildPublicPurchaseViewData(interaction) {
 
   const themeSelect = new StringSelectMenuBuilder()
     .setCustomId('panel_cust_pub_theme')
-    .setPlaceholder(`Tema do Card: ${PUBLIC_CARD_THEMES[cfg.themeKey]?.label || cfg.themeKey}`)
+    .setPlaceholder(`Tema: ${PUBLIC_CARD_THEMES[cfg.themeKey]?.label || cfg.themeKey}`)
     .addOptions(
       Object.entries(PUBLIC_CARD_THEMES).map(([k, v]) =>
         makeOption({
@@ -1380,21 +1683,28 @@ async function buildPublicPurchaseViewData(interaction) {
       )
     );
 
+  const btnRow1 = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: 'panel_cust_pub_toggle',
+      label: `Entregas: ${cfg.enabled ? 'ON' : 'OFF'}`,
+      emoji: cfg.enabled ? UI_EMOJI.ok : UI_EMOJI.error,
+      style: cfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
+    }),
+    makeButton({ customId: 'panel_cust_pub_modal', label: 'Textos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+    makeButton({ customId: 'panel_cust_pub_buttons_menu', label: 'Botões Fixos', emoji: UI_EMOJI.add, style: ButtonStyle.Primary })
+  );
+
+  const btnRow2 = new ActionRowBuilder().addComponents(
+    makeButton({ customId: 'panel_cust_pub_test', label: 'Enviar Teste', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
+    makeBackButton('panel_nav:customizar')
+  );
+
   const controlRows = [
     new ActionRowBuilder().addComponents(chSelect),
     new ActionRowBuilder().addComponents(modeSelect),
     new ActionRowBuilder().addComponents(themeSelect),
-    ...pairRows([
-      makeButton({
-        customId: 'panel_cust_pub_toggle',
-        label: `Log Pública: ${cfg.enabled ? 'ON' : 'OFF'}`,
-        emoji: cfg.enabled ? UI_EMOJI.ok : UI_EMOJI.error,
-        style: cfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
-      }),
-      makeButton({ customId: 'panel_cust_pub_modal', label: 'Editar Textos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
-      makeButton({ customId: 'panel_cust_pub_test', label: 'Enviar Teste', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
-      makeBackButton('panel_nav:customizar'),
-    ]),
+    btnRow1,
+    btnRow2,
   ];
 
   if (cfg.mode === 'EMBED') {
@@ -1402,7 +1712,7 @@ async function buildPublicPurchaseViewData(interaction) {
     const embed = built.embed;
     embed.addFields({
       name: 'Configuração Atual',
-      value: `Status: **${cfg.enabled ? 'ON' : 'OFF'}** • Canal: ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • Modo: **Embed Clássico**`,
+      value: `Status: **${cfg.enabled ? 'ON' : 'OFF'}** • Canal: ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • Botões Fixos: **${cfg.buttonsEnabled ? 'ON' : 'OFF'}**`,
       inline: false,
     });
     return {
@@ -1413,9 +1723,22 @@ async function buildPublicPurchaseViewData(interaction) {
   }
 
   const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: true });
+
+  // Modo SEM CONTAINER (Recibo PNG ou Card Básico PNG): exibe a imagem pura acima dos controles!
+  if (built.isRawGallery && built.gallery) {
+    const infoLine = new TextDisplayBuilder().setContent(
+      `-# **Status:** ${cfg.enabled ? 'ON' : 'OFF'} • **Canal:** ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • **Botões Fixos:** ${cfg.buttonsEnabled ? 'ON' : 'OFF'} (${cfg.buyChannelId || cfg.buyCustomUrl ? cfg.buyBtnLabel : 'sem link 1'} / ${cfg.fbChannelId || cfg.fbCustomUrl ? cfg.fbBtnLabel : 'sem link 2'})`
+    );
+    return {
+      isV2: true,
+      payload: [built.gallery, infoLine, ...controlRows],
+      files: built.files || [],
+    };
+  }
+
   const statusLine = [
     `**Status:** ${cfg.enabled ? 'Ativado' : 'Desativado'} • **Canal:** ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'}`,
-    `**Formato:** ${cfg.mode} • **Tema do Card:** ${PUBLIC_CARD_THEMES[cfg.themeKey]?.label || cfg.themeKey}`,
+    `**Formato:** ${modeInfo.label} • **Botões Fixos:** ${cfg.buttonsEnabled ? 'ON' : 'OFF'}`,
   ].join('\n');
 
   built.container
@@ -1426,6 +1749,80 @@ async function buildPublicPurchaseViewData(interaction) {
     isV2: true,
     payload: withOutsideRows(built.container, controlRows),
     files: built.files || [],
+  };
+}
+
+function buildPublicPurchaseButtonsView(interaction) {
+  const cfg = getPublicPurchaseLogConfig();
+  const buyTarget = cfg.buyCustomUrl
+    ? `Link: ${cfg.buyCustomUrl}`
+    : cfg.buyChannelId
+      ? `<#${cfg.buyChannelId}>`
+      : 'Não definido';
+  const fbTarget = cfg.fbCustomUrl
+    ? `Link: ${cfg.fbCustomUrl}`
+    : cfg.fbChannelId
+      ? `<#${cfg.fbChannelId}>`
+      : 'Não definido';
+
+  const container = createContainer({
+    color: getAccentColor('public_purchase', null),
+    title: `${UI_EMOJI.add} Botões Fixos — Log de Entregas`,
+    subtitle: 'Os botões aparecem abaixo do recibo/card para redirecionar clientes às compras e feedbacks.',
+    sections: [
+      [
+        `**Status dos Botões:** ${cfg.buttonsEnabled ? 'Ativado (ON)' : 'Desativado (OFF)'}`,
+        `-# **Botão 1 (${cfg.buyBtnLabel}):** ${buyTarget}`,
+        `-# **Botão 2 (${cfg.fbBtnLabel}):** ${fbTarget}`,
+      ].join('\n'),
+    ],
+    footer: getOfficialFooter('Selecione os canais abaixo ou use Editar Nomes/Links'),
+  });
+
+  const buyChSelect = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_cust_pub_btn_ch:buy')
+    .setPlaceholder(`1. Canal do botão "${cfg.buyBtnLabel}" (ex: vitrine/compras)`)
+    .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+
+  const fbChSelect = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_cust_pub_btn_ch:fb')
+    .setPlaceholder(`2. Canal do botão "${cfg.fbBtnLabel}" (ex: feedbacks)`)
+    .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+
+  const row1 = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: 'panel_cust_pub_btn_toggle',
+      label: `Botões: ${cfg.buttonsEnabled ? 'ON' : 'OFF'}`,
+      emoji: cfg.buttonsEnabled ? UI_EMOJI.ok : UI_EMOJI.error,
+      style: cfg.buttonsEnabled ? ButtonStyle.Success : ButtonStyle.Secondary,
+    }),
+    makeButton({
+      customId: 'panel_cust_pub_btn_modal',
+      label: 'Editar Nomes / Links',
+      emoji: UI_EMOJI.edit,
+      style: ButtonStyle.Primary,
+    })
+  );
+
+  const row2 = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: 'panel_cust_pub_btn_clear',
+      label: 'Limpar Links',
+      emoji: UI_EMOJI.error,
+      style: ButtonStyle.Danger,
+    }),
+    makeBackButton('panel_cust_pub_back', 'Voltar p/ Entregas')
+  );
+
+  return {
+    isV2: true,
+    payload: withOutsideRows(container, [
+      new ActionRowBuilder().addComponents(buyChSelect),
+      new ActionRowBuilder().addComponents(fbChSelect),
+      row1,
+      row2,
+    ]),
+    files: [],
   };
 }
 
@@ -1551,7 +1948,6 @@ async function handleCustomizerInteraction(interaction) {
 
   const dashMod = getPanelDashboard();
 
-  // Menu principal da aba Customizar
   if (interaction.isStringSelectMenu() && customId === 'panel_cust_menu') {
     const selected = interaction.values[0];
     if (selected === 'dashboard_theme') {
@@ -1615,6 +2011,7 @@ async function handleCustomizerInteraction(interaction) {
       dashMod.saveDashboardTheme({
         preset: key,
         bgColor: preset.bgColor,
+        bgColor2: preset.bgColor2 || preset.bgColor,
         sidebarColor: preset.sidebarColor,
         cardColor: preset.cardColor,
         accentColor: preset.accentColor,
@@ -1642,7 +2039,13 @@ async function handleCustomizerInteraction(interaction) {
 
   if (interaction.isStringSelectMenu() && customId.startsWith('panel_cust_dash_effect:')) {
     const tab = customId.split(':')[1] || 'customizar';
-    dashMod.saveDashboardTheme({ effect: interaction.values[0], preset: 'custom' });
+    const eff = interaction.values[0];
+    const patch = { effect: eff, preset: 'custom' };
+    // Ao escolher Liquid Glass (iPhone), reduz a opacidade automaticamente se estiver muito alta
+    if (eff === 'liquid_glass' && dashMod.getDashboardTheme().cardOpacity > 0.65) {
+      patch.cardOpacity = 0.48;
+    }
+    dashMod.saveDashboardTheme(patch);
     await interaction.deferUpdate();
     const view = await buildDashboardEditorViewData(interaction, tab);
     await respondLiveView(interaction, { ...view, alreadyDeferred: true });
@@ -1671,21 +2074,28 @@ async function handleCustomizerInteraction(interaction) {
     const cfg = dashMod.getDashboardTheme();
     const modal = new ModalBuilder()
       .setCustomId(`panel_cust_dash_images_submit:${tab}`)
-      .setTitle('Imagens da Dashboard (URL)');
+      .setTitle('Alterar Plano de Fundo');
 
     modal.addComponents(
       makeTextInput({
         customId: 'bg_image_url',
-        label: 'URL do Plano de Fundo (vazio = cor sólida)',
+        label: 'Fundo Geral URL (vazio = cor/gradiente)',
         placeholder: 'https://.../fundo.png',
         value: cfg.bgImageUrl || '',
         required: false,
       }),
       makeTextInput({
         customId: 'hero_image_url',
-        label: 'URL do Card Principal Hero (vazio = padrão)',
+        label: 'Fundo Card Hero URL (vazio = arte padrão)',
         placeholder: 'https://.../hero.png',
         value: cfg.heroImageUrl || '',
+        required: false,
+      }),
+      makeTextInput({
+        customId: 'revenue_image_url',
+        label: 'Card 3D Faturamento (URL, OFF ou vazio)',
+        placeholder: 'Vazio = adapta cor do tema | OFF = ocultar',
+        value: cfg.revenueImageUrl || '',
         required: false,
       })
     );
@@ -1697,21 +2107,28 @@ async function handleCustomizerInteraction(interaction) {
     const tab = customId.split(':')[1] || 'customizar';
     const bgUrl = interaction.fields.getTextInputValue('bg_image_url').trim();
     const heroUrl = interaction.fields.getTextInputValue('hero_image_url').trim();
+    const revUrl = interaction.fields.getTextInputValue('revenue_image_url').trim();
 
-    const isValidOrEmpty = (u) => !u || /^https?:\/\/\S+$/i.test(u);
-    if (!isValidOrEmpty(bgUrl) || !isValidOrEmpty(heroUrl)) {
+    const isValidUrlOrEmpty = (u) => !u || /^https?:\/\/\S+$/i.test(u);
+    const isValidRev = !revUrl || revUrl.toUpperCase() === 'OFF' || /^https?:\/\/\S+$/i.test(revUrl);
+
+    if (!isValidUrlOrEmpty(bgUrl) || !isValidUrlOrEmpty(heroUrl) || !isValidRev) {
       await interaction.reply(
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Link Inválido`,
-          message: 'Informe URLs válidas começando com `https://` ou deixe o campo vazio para remover a imagem.',
+          message: 'Use links começando com `https://`, `OFF` (no card 3D) ou deixe vazio para usar o padrão.',
           ephemeral: true,
         })
       );
       return true;
     }
 
-    dashMod.saveDashboardTheme({ bgImageUrl: bgUrl, heroImageUrl: heroUrl });
+    dashMod.saveDashboardTheme({
+      bgImageUrl: bgUrl,
+      heroImageUrl: heroUrl,
+      revenueImageUrl: revUrl.toUpperCase() === 'OFF' ? 'OFF' : revUrl,
+    });
 
     if (interaction.isFromMessage?.()) {
       await interaction.deferUpdate();
@@ -1724,7 +2141,6 @@ async function handleCustomizerInteraction(interaction) {
     return true;
   }
 
-  // Sub-tela: Cores por Área da Dashboard
   if (interaction.isButton() && customId.startsWith('panel_cust_dash_colors:')) {
     const tab = customId.split(':')[1] || 'customizar';
     await interaction.deferUpdate();
@@ -1789,7 +2205,7 @@ async function handleCustomizerInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Cor Inválida`,
-          message: 'Informe um código HEX completo de 6 dígitos (exemplo: `#1B1F28` ou `#38BDF8`).',
+          message: 'Informe um código HEX completo de 6 dígitos (ex: `#1B1F28` ou `#FFFFFF`).',
           ephemeral: true,
         })
       );
@@ -1814,10 +2230,11 @@ async function handleCustomizerInteraction(interaction) {
     const cfg = dashMod.getDashboardTheme();
     const modal = new ModalBuilder()
       .setCustomId(`panel_cust_dash_all_hex_submit:${areaKey || 'bgColor'}:${tab || 'customizar'}`)
-      .setTitle('Todas as Cores da Dashboard');
+      .setTitle('Cores & Gradiente (HEX)');
 
     modal.addComponents(
-      makeTextInput({ customId: 'bgColor', label: 'Plano de Fundo (HEX)', value: cfg.bgColor, required: true, maxLength: 10 }),
+      makeTextInput({ customId: 'bgColor', label: 'Fundo Cor 1 (HEX)', value: cfg.bgColor, required: true, maxLength: 10 }),
+      makeTextInput({ customId: 'bgColor2', label: 'Fundo Cor 2 / Gradiente (HEX)', value: cfg.bgColor2 || cfg.bgColor, required: true, maxLength: 10 }),
       makeTextInput({ customId: 'sidebarColor', label: 'Barra Lateral / Sidebar (HEX)', value: cfg.sidebarColor, required: true, maxLength: 10 }),
       makeTextInput({ customId: 'cardColor', label: 'Cards Internos (HEX)', value: cfg.cardColor, required: true, maxLength: 10 }),
       makeTextInput({ customId: 'accentColor', label: 'Cor de Destaque (HEX)', value: cfg.accentColor, required: true, maxLength: 10 })
@@ -1829,23 +2246,24 @@ async function handleCustomizerInteraction(interaction) {
   if (interaction.isModalSubmit() && customId.startsWith('panel_cust_dash_all_hex_submit:')) {
     const [, areaKey, tab] = customId.split(':');
     const bgColor = normalizeHexColor(interaction.fields.getTextInputValue('bgColor'));
+    const bgColor2 = normalizeHexColor(interaction.fields.getTextInputValue('bgColor2'));
     const sidebarColor = normalizeHexColor(interaction.fields.getTextInputValue('sidebarColor'));
     const cardColor = normalizeHexColor(interaction.fields.getTextInputValue('cardColor'));
     const accentColor = normalizeHexColor(interaction.fields.getTextInputValue('accentColor'));
 
-    if (![bgColor, sidebarColor, cardColor, accentColor].every((c) => c && c.startsWith('#'))) {
+    if (![bgColor, bgColor2, sidebarColor, cardColor, accentColor].every((c) => c && c.startsWith('#'))) {
       await interaction.reply(
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} HEX Inválido`,
-          message: 'Todos os 4 campos precisam de códigos HEX válidos de 6 dígitos (ex: `#111318`).',
+          message: 'Todos os 5 campos precisam de códigos HEX válidos de 6 dígitos (ex: `#111318`).',
           ephemeral: true,
         })
       );
       return true;
     }
 
-    dashMod.saveDashboardTheme({ bgColor, sidebarColor, cardColor, accentColor, preset: 'custom' });
+    dashMod.saveDashboardTheme({ bgColor, bgColor2, sidebarColor, cardColor, accentColor, preset: 'custom' });
 
     if (interaction.isFromMessage?.()) {
       await interaction.deferUpdate();
@@ -1952,11 +2370,8 @@ async function handleCustomizerInteraction(interaction) {
 
   if (interaction.isModalSubmit() && customId === 'panel_cust_bot_profile_submit') {
     const fromMsg = Boolean(interaction.isFromMessage?.());
-    if (fromMsg) {
-      await interaction.deferUpdate();
-    } else {
-      await interaction.reply(buildLoadingPayload('Aplicando alterações no perfil do bot...'));
-    }
+    if (fromMsg) await interaction.deferUpdate();
+    else await interaction.reply(buildLoadingPayload('Aplicando alterações no perfil do bot...'));
 
     const nickname = interaction.fields.getTextInputValue('nickname').trim();
     const avatarUrl = interaction.fields.getTextInputValue('avatar_url').trim();
@@ -2004,28 +2419,9 @@ async function handleCustomizerInteraction(interaction) {
     const cfg = getBotPresenceConfig();
     const modal = new ModalBuilder().setCustomId('panel_cust_bot_status_submit').setTitle('Editar Status do Bot');
     modal.addComponents(
-      makeTextInput({
-        customId: 'status',
-        label: 'Status: online, idle, dnd, invisible',
-        value: cfg.status,
-        required: true,
-        maxLength: 20,
-      }),
-      makeTextInput({
-        customId: 'activity_type',
-        label: 'Tipo: PLAYING, WATCHING, LISTENING, CUSTOM',
-        value: cfg.activityType,
-        required: true,
-        maxLength: 20,
-      }),
-      makeTextInput({
-        customId: 'activity_text',
-        label: 'Texto do status (opcional)',
-        placeholder: 'Ex: WW SENSI • Loja Automática',
-        value: cfg.activityText,
-        required: false,
-        maxLength: 120,
-      })
+      makeTextInput({ customId: 'status', label: 'Status: online, idle, dnd, invisible', value: cfg.status, required: true, maxLength: 20 }),
+      makeTextInput({ customId: 'activity_type', label: 'Tipo: PLAYING, WATCHING, LISTENING, CUSTOM', value: cfg.activityType, required: true, maxLength: 20 }),
+      makeTextInput({ customId: 'activity_text', label: 'Texto do status (opcional)', placeholder: 'Ex: WW SENSI • Loja Automática', value: cfg.activityText, required: false, maxLength: 120 })
     );
     await interaction.showModal(modal);
     return true;
@@ -2036,24 +2432,12 @@ async function handleCustomizerInteraction(interaction) {
     const activityType = interaction.fields.getTextInputValue('activity_type').trim().toUpperCase();
     const activityText = interaction.fields.getTextInputValue('activity_text').trim();
 
-    if (!['online', 'idle', 'dnd', 'invisible'].includes(status)) {
+    if (!['online', 'idle', 'dnd', 'invisible'].includes(status) || !ACTIVITY_TYPE_MAP[activityType]) {
       await interaction.reply(
         buildStatusPayload({
           type: 'danger',
-          title: `${UI_EMOJI.error} Status Inválido`,
-          message: 'Use exatamente: `online`, `idle`, `dnd` ou `invisible`.',
-          ephemeral: true,
-        })
-      );
-      return true;
-    }
-
-    if (!ACTIVITY_TYPE_MAP[activityType]) {
-      await interaction.reply(
-        buildStatusPayload({
-          type: 'danger',
-          title: `${UI_EMOJI.error} Tipo Inválido`,
-          message: 'Use: `PLAYING`, `WATCHING`, `LISTENING`, `COMPETING` ou `CUSTOM`.',
+          title: `${UI_EMOJI.error} Valores Inválidos`,
+          message: 'Use status (`online`, `idle`, `dnd`, `invisible`) e tipo (`PLAYING`, `WATCHING`, `LISTENING`, `COMPETING`, `CUSTOM`).',
           ephemeral: true,
         })
       );
@@ -2111,27 +2495,9 @@ async function handleCustomizerInteraction(interaction) {
     const cfg = getQrBrandConfig();
     const modal = new ModalBuilder().setCustomId('panel_cust_qr_submit').setTitle('Customizar QR Code');
     modal.addComponents(
-      makeTextInput({
-        customId: 'fg_color',
-        label: 'Cor do QR em HEX (ex: #000000)',
-        value: cfg.fgColor,
-        required: true,
-        maxLength: 10,
-      }),
-      makeTextInput({
-        customId: 'bg_color',
-        label: 'Cor do fundo em HEX (ex: #FFFFFF)',
-        value: cfg.bgColor,
-        required: true,
-        maxLength: 10,
-      }),
-      makeTextInput({
-        customId: 'logo_url',
-        label: 'URL da logo central (opcional)',
-        placeholder: 'Deixe vazio para usar a logo padrão',
-        value: cfg.logoUrl,
-        required: false,
-      })
+      makeTextInput({ customId: 'fg_color', label: 'Cor do QR em HEX (ex: #000000)', value: cfg.fgColor, required: true, maxLength: 10 }),
+      makeTextInput({ customId: 'bg_color', label: 'Cor do fundo em HEX (ex: #FFFFFF)', value: cfg.bgColor, required: true, maxLength: 10 }),
+      makeTextInput({ customId: 'logo_url', label: 'URL da logo central (opcional)', placeholder: 'Deixe vazio para usar a logo padrão', value: cfg.logoUrl, required: false })
     );
     await interaction.showModal(modal);
     return true;
@@ -2169,7 +2535,94 @@ async function handleCustomizerInteraction(interaction) {
     return true;
   }
 
-  // ---- 4. MENSAGEM DE COMPRA (LOG PÚBLICA) ----
+  // ---- 4. LOGS DE ENTREGA / COMPRAS PÚBLICAS + BOTÕES FIXOS ----
+  if (interaction.isButton() && customId === 'panel_cust_pub_back') {
+    const targetIsV2 = getPublicPurchaseLogConfig().mode !== 'EMBED';
+    if (isInteractionMessageV2(interaction) === targetIsV2) {
+      await interaction.deferUpdate();
+      await respondLiveView(interaction, { ...(await buildPublicPurchaseViewData(interaction)), alreadyDeferred: true });
+    } else {
+      await respondLiveView(interaction, await buildPublicPurchaseViewData(interaction));
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_pub_buttons_menu') {
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    return true;
+  }
+
+  if (interaction.isChannelSelectMenu() && customId.startsWith('panel_cust_pub_btn_ch:')) {
+    const slot = customId.split(':')[1];
+    const chId = interaction.values[0];
+    if (slot === 'buy') {
+      setSetting('custom_public_purchase_buy_channel_id', chId);
+      setSetting('custom_public_purchase_buy_url', '');
+    } else if (slot === 'fb') {
+      setSetting('custom_public_purchase_fb_channel_id', chId);
+      setSetting('custom_public_purchase_fb_url', '');
+    }
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_pub_btn_toggle') {
+    const next = !getPublicPurchaseLogConfig().buttonsEnabled;
+    setSetting('custom_public_purchase_buttons_enabled', next ? 'true' : 'false');
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_pub_btn_clear') {
+    setSetting('custom_public_purchase_buy_channel_id', '');
+    setSetting('custom_public_purchase_buy_url', '');
+    setSetting('custom_public_purchase_fb_channel_id', '');
+    setSetting('custom_public_purchase_fb_url', '');
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_pub_btn_modal') {
+    const cfg = getPublicPurchaseLogConfig();
+    const modal = new ModalBuilder().setCustomId('panel_cust_pub_btn_submit').setTitle('Botões Fixos — Entregas');
+    modal.addComponents(
+      makeTextInput({ customId: 'buy_label', label: 'Nome do Botão 1 (ex: Comprar)', value: cfg.buyBtnLabel, required: false, maxLength: 40 }),
+      makeTextInput({ customId: 'buy_url', label: 'URL externa Botão 1 (opcional)', placeholder: 'Vazio = usa o canal selecionado', value: cfg.buyCustomUrl, required: false }),
+      makeTextInput({ customId: 'fb_label', label: 'Nome do Botão 2 (ex: Feedbacks)', value: cfg.fbBtnLabel, required: false, maxLength: 40 }),
+      makeTextInput({ customId: 'fb_url', label: 'URL externa Botão 2 (opcional)', placeholder: 'Vazio = usa o canal selecionado', value: cfg.fbCustomUrl, required: false })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_cust_pub_btn_submit') {
+    const buyLabel = interaction.fields.getTextInputValue('buy_label').trim() || 'Comprar';
+    const buyUrl = interaction.fields.getTextInputValue('buy_url').trim();
+    const fbLabel = interaction.fields.getTextInputValue('fb_label').trim() || 'Feedbacks';
+    const fbUrl = interaction.fields.getTextInputValue('fb_url').trim();
+
+    const okUrl = (u) => !u || /^https?:\/\/\S+$/i.test(u);
+    if (!okUrl(buyUrl) || !okUrl(fbUrl)) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Link Inválido`,
+          message: 'Os links dos botões precisam começar com `https://` (ou deixe vazio para usar os canais selecionados).',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    setSetting('custom_public_purchase_buy_label', buyLabel);
+    setSetting('custom_public_purchase_buy_url', buyUrl);
+    setSetting('custom_public_purchase_fb_label', fbLabel);
+    setSetting('custom_public_purchase_fb_url', fbUrl);
+
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    return true;
+  }
+
   if (interaction.isChannelSelectMenu() && customId === 'panel_cust_pub_channel') {
     setSetting('custom_public_purchase_channel_id', interaction.values[0]);
     dashMod.invalidateDashboardCache('customizar');
@@ -2225,15 +2678,9 @@ async function handleCustomizerInteraction(interaction) {
 
   if (interaction.isButton() && customId === 'panel_cust_pub_modal') {
     const cfg = getPublicPurchaseLogConfig();
-    const modal = new ModalBuilder().setCustomId('panel_cust_pub_submit').setTitle('Editar Log Pública de Compra');
+    const modal = new ModalBuilder().setCustomId('panel_cust_pub_submit').setTitle('Editar Log de Entregas');
     modal.addComponents(
-      makeTextInput({
-        customId: 'title',
-        label: 'Título do Card',
-        value: cfg.title,
-        required: true,
-        maxLength: 120,
-      }),
+      makeTextInput({ customId: 'title', label: 'Título (ex: Compra Realizada)', value: cfg.title, required: true, maxLength: 120 }),
       makeTextInput({
         customId: 'description',
         label: 'Mensagem ({user}, {product}, {price})',
@@ -2242,14 +2689,7 @@ async function handleCustomizerInteraction(interaction) {
         required: true,
         maxLength: 1000,
       }),
-      makeTextInput({
-        customId: 'footer',
-        label: 'Rodapé (use {store})',
-        placeholder: 'Obrigado pela preferência • {store}',
-        value: cfg.footer,
-        required: false,
-        maxLength: 180,
-      })
+      makeTextInput({ customId: 'footer', label: 'Rodapé (use {store})', placeholder: 'Entrega Automática • {store}', value: cfg.footer, required: false, maxLength: 180 })
     );
     await interaction.showModal(modal);
     return true;
@@ -2277,21 +2717,13 @@ async function handleCustomizerInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_cust_pub_test') {
-    await interaction.reply(buildLoadingPayload('Gerando teste da Log Pública...'));
+    await interaction.reply(buildLoadingPayload('Gerando teste da Log de Entregas...'));
     const cfg = getPublicPurchaseLogConfig();
     const targetChannel = cfg.channelId
       ? await interaction.client.channels.fetch(cfg.channelId).catch(() => null)
       : interaction.channel;
 
-    const built = await buildPublicPurchasePayload({
-      userMention: `<@${interaction.user.id}>`,
-      username: interaction.user.username,
-      productName: 'PACK 24K',
-      priceText: 'R$ 19,90',
-      orderId: 'PED-TESTE-01',
-      storeName: getSetting('store_name', 'WW SENSI'),
-      thumbnailUrl: interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null,
-    });
+    const built = await buildPublicPurchasePayload(buildSamplePurchaseData(interaction));
 
     if (targetChannel && targetChannel.isTextBased()) {
       const sent = await targetChannel.send(built.payload);
@@ -2368,13 +2800,7 @@ async function handleCustomizerInteraction(interaction) {
     const cfg = getFeedbackDmConfig();
     const modal = new ModalBuilder().setCustomId('panel_cust_fb_submit').setTitle('Customizar Feedback (DM)');
     modal.addComponents(
-      makeTextInput({
-        customId: 'title',
-        label: 'Título',
-        value: cfg.title,
-        required: true,
-        maxLength: 120,
-      }),
+      makeTextInput({ customId: 'title', label: 'Título', value: cfg.title, required: true, maxLength: 120 }),
       makeTextInput({
         customId: 'body',
         label: 'Mensagem ({category}, {server})',
@@ -2383,21 +2809,8 @@ async function handleCustomizerInteraction(interaction) {
         required: true,
         maxLength: 1000,
       }),
-      makeTextInput({
-        customId: 'footer',
-        label: 'Rodapé abaixo dos botões',
-        placeholder: 'Opcional',
-        value: cfg.footer,
-        required: false,
-        maxLength: 180,
-      }),
-      makeTextInput({
-        customId: 'star_emoji',
-        label: 'Emoji dos botões de 1 a 5',
-        value: cfg.starEmoji,
-        required: false,
-        maxLength: 60,
-      })
+      makeTextInput({ customId: 'footer', label: 'Rodapé abaixo dos botões', placeholder: 'Opcional', value: cfg.footer, required: false, maxLength: 180 }),
+      makeTextInput({ customId: 'star_emoji', label: 'Emoji dos botões de 1 a 5', value: cfg.starEmoji, required: false, maxLength: 60 })
     );
     await interaction.showModal(modal);
     return true;
