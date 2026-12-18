@@ -59,6 +59,7 @@ const COLOR_AREAS = [
 const COLOR_PRESETS = [
   { value: 'DEFAULT', label: 'Padrão (Herdar Global)', desc: 'Usa a cor global ou padrão da função' },
   { value: 'NONE', label: 'Sem Cor Lateral (Neutro)', desc: 'Remove a barra colorida lateral' },
+  { value: '#050506', label: 'All Black (#050506)', desc: 'Preto absoluto minimalista' },
   { value: '#D4AF37', label: 'Ouro 24K (#D4AF37)', desc: 'Dourado metálico' },
   { value: '#22C55E', label: 'Verde Sucesso (#22C55E)', desc: 'Verde vivo de aprovação' },
   { value: '#EF4444', label: 'Vermelho Alerta (#EF4444)', desc: 'Vermelho forte de destaque' },
@@ -66,7 +67,6 @@ const COLOR_PRESETS = [
   { value: '#F59E0B', label: 'Âmbar (#F59E0B)', desc: 'Laranja/amarelo para avisos' },
   { value: '#A855F7', label: 'Roxo Premium (#A855F7)', desc: 'Roxo vibrante' },
   { value: '#FFFFFF', label: 'Branco (#FFFFFF)', desc: 'Faixa branca limpa' },
-  { value: '#141414', label: 'Preto Fosco (#141414)', desc: 'Escuro minimalista' },
 ];
 
 const DASH_COLOR_AREAS = [
@@ -77,17 +77,88 @@ const DASH_COLOR_AREAS = [
   { key: 'accentColor', label: 'Cor de Destaque', desc: 'Curvas, aba ativa, ícones, glow e arte 3D' },
 ];
 
+const DASH_EFFECT_LABELS = {
+  clean: 'Limpo (Flat)',
+  glow: 'Gradiente Suave (Padrão)',
+  glass: 'Vidro Leve',
+  liquid_glass: 'Liquid Glass (iPhone)',
+};
+
 const PUBLIC_CARD_THEMES = {
-  DARK: { label: 'Dark Recibo (Padrão)', bg1: '#0A0B0E', bg2: '#13151B', box: '#15171E', accent: '#E2E8F0', text: '#FFFFFF', muted: '#94A3B8' },
-  GOLD: { label: 'Ouro 24K (Preto + Dourado)', bg1: '#0B0B0D', bg2: '#17130A', box: '#1A160E', accent: '#D4AF37', text: '#F8FAFC', muted: '#C8B98B' },
-  BLUE: { label: 'Safira Tech (Azul)', bg1: '#09101D', bg2: '#0F1F3A', box: '#132036', accent: '#38BDF8', text: '#EFF6FF', muted: '#93C5FD' },
-  GREEN: { label: 'Emerald (Verde Aprovado)', bg1: '#09130E', bg2: '#0E2419', box: '#11261C', accent: '#22C55E', text: '#F0FDF4', muted: '#86EFAC' },
-  PURPLE: { label: 'Violet (Roxo)', bg1: '#120B1D', bg2: '#211238', box: '#1D1230', accent: '#A855F7', text: '#FAF5FF', muted: '#D8B4FE' },
-  CRIMSON: { label: 'Carmesim Dark (Vermelho)', bg1: '#140A0E', bg2: '#241017', box: '#211117', accent: '#F43F5E', text: '#FFF1F2', muted: '#FDA4AF' },
+  DARK: {
+    label: 'All Black (Padrão)',
+    bg1: '#050506',
+    bg2: '#050506',
+    boxTop: '#0E0E11',
+    boxBot: '#09090B',
+    accent: '#F4F4F5',
+    text: '#FFFFFF',
+    muted: '#8A8A93',
+  },
+  OBSIDIAN: {
+    label: 'Black Obsidian (Grafite)',
+    bg1: '#09090B',
+    bg2: '#09090B',
+    boxTop: '#141418',
+    boxBot: '#0E0E11',
+    accent: '#D4D4D8',
+    text: '#FAFAFA',
+    muted: '#9CA3AF',
+  },
+  GOLD: {
+    label: 'Black Ouro 24K',
+    bg1: '#060504',
+    bg2: '#060504',
+    boxTop: '#14110B',
+    boxBot: '#0D0B07',
+    accent: '#D4AF37',
+    text: '#F8FAFC',
+    muted: '#C8B98B',
+  },
+  CRIMSON: {
+    label: 'Black Carmesim',
+    bg1: '#060405',
+    bg2: '#060405',
+    boxTop: '#150B0E',
+    boxBot: '#0E0709',
+    accent: '#F43F5E',
+    text: '#FFF1F2',
+    muted: '#FDA4AF',
+  },
+  GREEN: {
+    label: 'Black Esmeralda',
+    bg1: '#040605',
+    bg2: '#040605',
+    boxTop: '#0B1410',
+    boxBot: '#070E0B',
+    accent: '#10B981',
+    text: '#F0FDF4',
+    muted: '#86EFAC',
+  },
+  BLUE: {
+    label: 'Black Safira',
+    bg1: '#040609',
+    bg2: '#040609',
+    boxTop: '#0C121D',
+    boxBot: '#080C14',
+    accent: '#38BDF8',
+    text: '#EFF6FF',
+    muted: '#93C5FD',
+  },
+  PURPLE: {
+    label: 'Black Violeta',
+    bg1: '#060408',
+    bg2: '#060408',
+    boxTop: '#130D1C',
+    boxBot: '#0C0812',
+    accent: '#A855F7',
+    text: '#FAF5FF',
+    muted: '#D8B4FE',
+  },
 };
 
 const PUBLIC_MODES = [
-  { value: 'RECEIPT_RAW', label: 'Recibo PNG (Sem Container)', desc: 'Imagem crua do recibo com banner do produto + botões' },
+  { value: 'RECEIPT_RAW', label: 'Recibo PNG (Sem Container)', desc: 'Imagem crua do recibo All Black com banner + botões' },
   { value: 'RECEIPT_V2', label: 'Recibo PNG (Container V2)', desc: 'Recibo com banner do produto dentro de Container V2' },
   { value: 'IMAGE_RAW', label: 'Card Básico PNG (Sem Container)', desc: 'Imagem crua do card básico + botões fixos' },
   { value: 'IMAGE', label: 'Card Básico PNG (Container V2)', desc: 'Card básico PNG dentro de Container V2 + texto' },
@@ -342,7 +413,7 @@ function getCustomColorMap() {
 
 function setAreaAccentColor(areaKey, rawValue) {
   const norm = normalizeHexColor(rawValue);
-  if (!norm) throw new Error('Cor inválida. Informe um HEX válido (ex: `#D4AF37`), `OFF` ou `DEFAULT`.');
+  if (!norm) throw new Error('Cor inválida. Informe um HEX válido (ex: `#050506`), `OFF` ou `DEFAULT`.');
   const map = getCustomColorMap();
   if (norm === 'DEFAULT') {
     delete map[areaKey];
@@ -581,7 +652,7 @@ function applySavedBotPresence(client) {
   }
 }
 
-// -------------------- LOG PÚBLICA DE ENTREGAS / RECIBO PNG + BOTÕES FIXOS --------------------
+// -------------------- LOG PÚBLICA DE ENTREGAS / RECIBO ALL BLACK + BOTÕES FIXOS --------------------
 
 function getPublicPurchaseLogConfig() {
   return {
@@ -596,7 +667,6 @@ function getPublicPurchaseLogConfig() {
         '{user} adquiriu **{product}** por `{price}` com entrega automática imediata!'
       ) || '',
     footer: getSetting('custom_public_purchase_footer', 'Entrega Automática • {store}') || '',
-    // Botões fixos de redirect
     buttonsEnabled: getSettingBool('custom_public_purchase_buttons_enabled', true),
     buyBtnLabel: String(getSetting('custom_public_purchase_buy_label', 'Comprar') || 'Comprar').trim(),
     buyChannelId: String(getSetting('custom_public_purchase_buy_channel_id', '') || '').trim(),
@@ -685,18 +755,18 @@ async function generatePublicPurchaseCardBuffer(data, themeKey = 'DARK') {
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="${palette.bg1}"/>
-      <stop offset="100%" stop-color="${palette.bg2}"/>
+      <stop offset="100%" stop-color="${palette.boxTop}"/>
     </linearGradient>
   </defs>
   <rect x="0" y="0" width="900" height="330" rx="26" fill="url(#bgGrad)"/>
   <rect x="0" y="28" width="10" height="274" rx="5" fill="${palette.accent}"/>
-  <rect x="44" y="34" width="230" height="34" rx="17" fill="${palette.accent}" fill-opacity="0.16"/>
+  <rect x="44" y="34" width="230" height="34" rx="17" fill="${palette.accent}" fill-opacity="0.14"/>
   <text x="64" y="56" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="700" fill="${palette.accent}" letter-spacing="1.4">${storeText}</text>
   <text x="44" y="114" font-family="DejaVu Sans, Arial, sans-serif" font-size="22" font-weight="700" fill="${palette.muted}">${titleText}</text>
   <text x="44" y="168" font-family="DejaVu Sans, Arial, sans-serif" font-size="38" font-weight="800" fill="${palette.text}">${productText}</text>
   <text x="44" y="216" font-family="DejaVu Sans, Arial, sans-serif" font-size="20" fill="${palette.muted}">${buyerText}</text>
   <rect x="44" y="246" width="220" height="50" rx="14" fill="${palette.accent}"/>
-  <text x="154" y="279" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" font-weight="800" fill="#0B0B0D">${priceText}</text>
+  <text x="154" y="279" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" font-weight="800" fill="#050506">${priceText}</text>
   <text x="286" y="278" font-family="DejaVu Sans, Arial, sans-serif" font-size="17" fill="${palette.muted}">${footerText}</text>
 </svg>`.trim();
 
@@ -708,13 +778,14 @@ async function generatePublicPurchaseCardBuffer(data, themeKey = 'DARK') {
   }
 }
 
-// Recibo completo com banner do produto esfumado + avatar do cliente + valor pago + logo do servidor
+// Recibo All Black com esfumado longo multi-estágio (zero linha de corte entre banner e fundo)
 async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
   try {
     const sharp = require('sharp');
     const palette = PUBLIC_CARD_THEMES[themeKey] || PUBLIC_CARD_THEMES.DARK;
     const W = 960;
-    const H = 700;
+    const H = 710;
+    const BANNER_H = 470;
 
     const roundMask = (w, h, r) =>
       Buffer.from(
@@ -738,9 +809,9 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
     const fallbackLogoBuf = !rawGuildLogo ? getDefaultBrandLogoBuffer() : null;
 
     const [bannerBuf, avatarBuf, serverLogoBuf] = await Promise.all([
-      rawBanner ? sharp(rawBanner).resize(W, 360, { fit: 'cover', position: 'center' }).png({ compressionLevel: 1 }).toBuffer() : Promise.resolve(null),
+      rawBanner ? sharp(rawBanner).resize(W, BANNER_H, { fit: 'cover', position: 'center' }).png({ compressionLevel: 1 }).toBuffer() : Promise.resolve(null),
       rawAvatar ? makeRounded(rawAvatar, 96, 96, 22) : Promise.resolve(null),
-      rawGuildLogo || fallbackLogoBuf ? makeRounded(rawGuildLogo || fallbackLogoBuf, 38, 38, 10) : Promise.resolve(null),
+      rawGuildLogo || fallbackLogoBuf ? makeRounded(rawGuildLogo || fallbackLogoBuf, 36, 36, 9) : Promise.resolve(null),
     ]);
 
     const displayName = escapeXml(theme.truncate(data.buyerDisplayName || data.username || 'Cliente', 22));
@@ -760,56 +831,61 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
     const baseSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
-    <linearGradient id="recBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="${palette.bg1}"/>
-      <stop offset="100%" stop-color="${palette.bg2}"/>
-    </linearGradient>
-    <radialGradient id="topAccent" cx="82%" cy="18%" r="55%">
-      <stop offset="0%" stop-color="${palette.accent}" stop-opacity="0.24"/>
+    <radialGradient id="topAccent" cx="80%" cy="18%" r="58%">
+      <stop offset="0%" stop-color="${palette.accent}" stop-opacity="0.16"/>
       <stop offset="100%" stop-color="${palette.bg1}" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect x="0" y="0" width="${W}" height="${H}" fill="url(#recBg)"/>
-  ${bannerBuf ? '' : `<rect x="0" y="0" width="${W}" height="380" fill="url(#topAccent)"/>`}
+  <rect x="0" y="0" width="${W}" height="${H}" fill="${palette.bg1}"/>
+  ${bannerBuf ? '' : `<rect x="0" y="0" width="${W}" height="420" fill="url(#topAccent)"/>`}
 </svg>`.trim();
 
     const overlaySvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
      shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
-    <!-- Esfumado cinematográfico sobre o banner do produto (estilo recibo #entregas) -->
+    <!-- Esfumado longo em 6 paradas que dissolve o banner 100% no preto sem linha de corte -->
     <linearGradient id="bannerFadeV" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="${palette.bg1}" stop-opacity="0.42"/>
-      <stop offset="58%" stop-color="${palette.bg1}" stop-opacity="0.72"/>
-      <stop offset="92%" stop-color="${palette.bg1}" stop-opacity="0.97"/>
+      <stop offset="0%" stop-color="${palette.bg1}" stop-opacity="0.34"/>
+      <stop offset="22%" stop-color="${palette.bg1}" stop-opacity="0.22"/>
+      <stop offset="46%" stop-color="${palette.bg1}" stop-opacity="0.54"/>
+      <stop offset="68%" stop-color="${palette.bg1}" stop-opacity="0.84"/>
+      <stop offset="86%" stop-color="${palette.bg1}" stop-opacity="0.97"/>
       <stop offset="100%" stop-color="${palette.bg1}" stop-opacity="1"/>
     </linearGradient>
+
     <linearGradient id="bannerFadeH" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="${palette.bg1}" stop-opacity="0.78"/>
-      <stop offset="55%" stop-color="${palette.bg1}" stop-opacity="0.32"/>
-      <stop offset="100%" stop-color="${palette.bg1}" stop-opacity="0.18"/>
+      <stop offset="0%" stop-color="${palette.bg1}" stop-opacity="0.72"/>
+      <stop offset="38%" stop-color="${palette.bg1}" stop-opacity="0.30"/>
+      <stop offset="72%" stop-color="${palette.bg1}" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="${palette.bg1}" stop-opacity="0.26"/>
+    </linearGradient>
+
+    <linearGradient id="paidBoxGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="${palette.boxTop}"/>
+      <stop offset="100%" stop-color="${palette.boxBot}"/>
     </linearGradient>
   </defs>
 
   ${
     bannerBuf
       ? `
-        <rect x="0" y="0" width="${W}" height="362" fill="url(#bannerFadeH)"/>
-        <rect x="0" y="0" width="${W}" height="362" fill="url(#bannerFadeV)"/>
+        <rect x="0" y="0" width="${W}" height="${BANNER_H + 2}" fill="url(#bannerFadeH)"/>
+        <rect x="0" y="0" width="${W}" height="${BANNER_H + 2}" fill="url(#bannerFadeV)"/>
       `
       : ''
   }
 
   <!-- Badge RECIBO (topo esquerdo) -->
-  <rect x="44" y="34" width="24" height="24" rx="7" fill="rgba(255,255,255,0.14)"/>
+  <rect x="44" y="34" width="24" height="24" rx="6" fill="rgba(255,255,255,0.14)"/>
   <path d="M51 42h10M51 46h10M51 50h6" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
-  <text x="80" y="52" fill="#CBD5E1" font-size="16" font-weight="700" letter-spacing="3.5"
+  <text x="80" y="52" fill="#A1A1AA" font-size="16" font-weight="700" letter-spacing="3.5"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">RECIBO</text>
 
   <!-- Pill PAGO (topo direito) -->
-  <rect x="784" y="28" width="132" height="38" rx="19" fill="rgba(10,12,16,0.72)"/>
-  <circle cx="808" cy="47" r="4.5" fill="#22C55E"/>
-  <text x="824" y="53" fill="#F8FAFC" font-size="15.5" font-weight="700" letter-spacing="1.4"
+  <rect x="784" y="28" width="132" height="38" rx="19" fill="rgba(5,5,6,0.72)" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+  <circle cx="808" cy="47" r="4.2" fill="#E4E4E7"/>
+  <text x="824" y="53" fill="#F4F4F5" font-size="15" font-weight="700" letter-spacing="1.6"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">PAGO</text>
 
   <!-- Avatar fallback se não houver foto -->
@@ -817,7 +893,7 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
     avatarBuf
       ? ''
       : `
-        <rect x="44" y="102" width="96" height="96" rx="22" fill="rgba(255,255,255,0.12)"/>
+        <rect x="44" y="102" width="96" height="96" rx="22" fill="rgba(255,255,255,0.10)"/>
         <text x="92" y="164" text-anchor="middle" fill="#FFFFFF" font-size="40" font-weight="800"
               font-family="Inter, DejaVu Sans, Arial, sans-serif">${initialLetter}</text>
       `
@@ -826,50 +902,50 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
   <!-- Nome & @ do comprador -->
   <text x="162" y="146" fill="#FFFFFF" font-size="31" font-weight="800"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${displayName}</text>
-  <text x="162" y="178" fill="#94A3B8" font-size="19" font-weight="600"
+  <text x="162" y="178" fill="#A1A1AA" font-size="19" font-weight="600"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${handle}</text>
 
   <!-- Data / Hora -->
-  <text x="914" y="156" text-anchor="end" fill="#CBD5E1" font-size="17" font-weight="600"
+  <text x="914" y="156" text-anchor="end" fill="#D4D4D8" font-size="17" font-weight="600"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${dateTimeStr}</text>
 
   <!-- Título principal -->
   <text x="44" y="274" fill="#FFFFFF" font-size="46" font-weight="800"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${headline}</text>
 
-  <!-- Divisória suave -->
-  <line x1="44" y1="312" x2="916" y2="312" stroke="rgba(255,255,255,0.08)" stroke-width="1.2"/>
+  <!-- Divisória ultra-sutil -->
+  <line x1="44" y1="316" x2="916" y2="316" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
 
   <!-- Seção CARRINHO -->
-  <text x="44" y="356" fill="#64748B" font-size="15" font-weight="700" letter-spacing="2.4"
+  <text x="44" y="362" fill="#71717A" font-size="15" font-weight="700" letter-spacing="2.4"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">CARRINHO</text>
 
-  <text x="44" y="398" fill="#F8FAFC" font-size="22" font-weight="700"
+  <text x="44" y="404" fill="#F4F4F5" font-size="22" font-weight="700"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${itemLine}</text>
-  <text x="916" y="398" text-anchor="end" fill="#F8FAFC" font-size="22" font-weight="700"
+  <text x="916" y="404" text-anchor="end" fill="#F4F4F5" font-size="22" font-weight="700"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${priceText}</text>
 
-  <text x="44" y="438" fill="#64748B" font-size="15.5" font-weight="700" letter-spacing="2.2"
+  <text x="44" y="444" fill="#71717A" font-size="15.5" font-weight="700" letter-spacing="2.2"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">SUBTOTAL</text>
-  <text x="916" y="438" text-anchor="end" fill="#94A3B8" font-size="19" font-weight="600"
+  <text x="916" y="444" text-anchor="end" fill="#A1A1AA" font-size="19" font-weight="600"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${priceText}</text>
 
   <!-- Caixa VALOR PAGO -->
-  <rect x="44" y="474" width="872" height="122" rx="22" fill="${palette.box}"/>
-  <text x="78" y="542" fill="#94A3B8" font-size="17" font-weight="700" letter-spacing="2.6"
+  <rect x="44" y="482" width="872" height="122" rx="20" fill="url(#paidBoxGrad)" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
+  <text x="78" y="550" fill="#71717A" font-size="17" font-weight="700" letter-spacing="2.6"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">VALOR PAGO</text>
-  <text x="882" y="553" text-anchor="end" fill="${palette.text}" font-size="52" font-weight="800"
+  <text x="882" y="561" text-anchor="end" fill="${palette.text}" font-size="52" font-weight="800"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${priceText}</text>
 
   <!-- Rodapé com Logo e Nome do Servidor -->
   ${
     serverLogoBuf
       ? ''
-      : `<rect x="44" y="628" width="38" height="38" rx="10" fill="${palette.accent}" fill-opacity="0.22"/>`
+      : `<rect x="44" y="638" width="36" height="36" rx="9" fill="${palette.accent}" fill-opacity="0.18"/>`
   }
-  <text x="96" y="653" fill="#94A3B8" font-size="17" font-weight="700" letter-spacing="1.2"
+  <text x="94" y="662" fill="#71717A" font-size="16.5" font-weight="700" letter-spacing="1.2"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${serverName}</text>
-  <text x="916" y="653" text-anchor="end" fill="#475569" font-size="15" font-weight="700"
+  <text x="916" y="662" text-anchor="end" fill="#3F3F46" font-size="14.5" font-weight="700"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${orderIdText}</text>
 </svg>`.trim();
 
@@ -877,11 +953,11 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
     if (bannerBuf) composites.push({ input: bannerBuf, left: 0, top: 0 });
     composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
     if (avatarBuf) composites.push({ input: avatarBuf, left: 44, top: 102 });
-    if (serverLogoBuf) composites.push({ input: serverLogoBuf, left: 44, top: 628 });
+    if (serverLogoBuf) composites.push({ input: serverLogoBuf, left: 44, top: 638 });
 
     const composed = await sharp(Buffer.from(baseSvg))
       .composite(composites)
-      .png({ compressionLevel: 1 })
+      .png({ compressionLevel: 2 })
       .toBuffer();
 
     return await makeRounded(composed, W, H, 28);
@@ -924,7 +1000,6 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
           gallery,
           linkRows,
           files: [attachment],
-          // No canal público envia imagem pura + botões fixos (zero container)
           payload: { files: [attachment], components: linkRows },
         };
       }
@@ -1053,9 +1128,12 @@ async function buildDashboardEditorViewData(interaction, previewTab = 'customiza
     headerTitle: safeTab === 'home' ? 'Prévia — Visão Geral' : 'Editor da Dashboard',
   });
 
+  const currentPresetLabel = dashMod.DASHBOARD_THEME_PRESETS[cfg.preset]?.label || 'Tema Personalizado';
+  const currentEffectLabel = DASH_EFFECT_LABELS[cfg.effect] || cfg.effect;
+
   const presetSelect = new StringSelectMenuBuilder()
     .setCustomId(`panel_cust_dash_preset:${safeTab}`)
-    .setPlaceholder('Escolher Tema Pronto (Claro, Escuro, Gradiente, iOS)')
+    .setPlaceholder(`Tema: ${currentPresetLabel}`)
     .addOptions(
       Object.entries(dashMod.DASHBOARD_THEME_PRESETS).map(([key, item]) =>
         makeOption({
@@ -1084,7 +1162,7 @@ async function buildDashboardEditorViewData(interaction, previewTab = 'customiza
 
   const effectSelect = new StringSelectMenuBuilder()
     .setCustomId(`panel_cust_dash_effect:${safeTab}`)
-    .setPlaceholder(`Efeito Visual: ${cfg.effect === 'liquid_glass' ? 'Liquid Glass (iPhone)' : cfg.effect}`)
+    .setPlaceholder(`Efeito: ${currentEffectLabel}`)
     .addOptions(
       dashMod.DASHBOARD_EFFECT_OPTIONS.map((opt) =>
         makeOption({
@@ -1120,7 +1198,7 @@ async function buildDashboardEditorViewData(interaction, previewTab = 'customiza
     }),
     makeButton({
       customId: `panel_cust_dash_reset:${safeTab}`,
-      label: 'Resetar',
+      label: 'Resetar (All Black)',
       emoji: UI_EMOJI.error,
       style: ButtonStyle.Danger,
     }),
@@ -1151,7 +1229,7 @@ async function buildDashboardAreaColorsViewData(interaction, selectedArea = 'bgC
   const areaObj = DASH_COLOR_AREAS.find((a) => a.key === selectedArea) || DASH_COLOR_AREAS[0];
   const safeTab = previewTab === 'home' ? 'home' : 'customizar';
   const nextTab = safeTab === 'home' ? 'customizar' : 'home';
-  const currentHex = cfg[areaObj.key] || '#111318';
+  const currentHex = cfg[areaObj.key] || '#050506';
 
   const dash = await dashMod.renderDashboardAttachment(safeTab, {
     guild: interaction.guild,
@@ -1447,13 +1525,13 @@ function buildCustomizerHomeView() {
     .addOptions([
       makeOption({
         label: 'Dashboard (Visual & Tema)',
-        description: 'Temas claro/escuro/gradiente, Liquid Glass iPhone e plano de fundo',
+        description: 'All Black, gradientes, claro/escuro, Liquid Glass iOS e plano de fundo',
         value: 'dashboard_theme',
         emoji: UI_EMOJI.edit,
       }),
       makeOption({
         label: 'Logs de Entrega / Compras Públicas',
-        description: 'Recibo PNG com banner, com/sem container, Embed/V2 e botões fixos',
+        description: 'Recibo PNG All Black com banner, com/sem container, Embed/V2 e botões fixos',
         value: 'public_purchase',
         emoji: getEmoji('notify'),
       }),
@@ -1724,7 +1802,6 @@ async function buildPublicPurchaseViewData(interaction) {
 
   const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: true });
 
-  // Modo SEM CONTAINER (Recibo PNG ou Card Básico PNG): exibe a imagem pura acima dos controles!
   if (built.isRawGallery && built.gallery) {
     const infoLine = new TextDisplayBuilder().setContent(
       `-# **Status:** ${cfg.enabled ? 'ON' : 'OFF'} • **Canal:** ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • **Botões Fixos:** ${cfg.buttonsEnabled ? 'ON' : 'OFF'} (${cfg.buyChannelId || cfg.buyCustomUrl ? cfg.buyBtnLabel : 'sem link 1'} / ${cfg.fbChannelId || cfg.fbCustomUrl ? cfg.fbBtnLabel : 'sem link 2'})`
@@ -1752,7 +1829,7 @@ async function buildPublicPurchaseViewData(interaction) {
   };
 }
 
-function buildPublicPurchaseButtonsView(interaction) {
+function buildPublicPurchaseButtonsView() {
   const cfg = getPublicPurchaseLogConfig();
   const buyTarget = cfg.buyCustomUrl
     ? `Link: ${cfg.buyCustomUrl}`
@@ -2041,7 +2118,6 @@ async function handleCustomizerInteraction(interaction) {
     const tab = customId.split(':')[1] || 'customizar';
     const eff = interaction.values[0];
     const patch = { effect: eff, preset: 'custom' };
-    // Ao escolher Liquid Glass (iPhone), reduz a opacidade automaticamente se estiver muito alta
     if (eff === 'liquid_glass' && dashMod.getDashboardTheme().cardOpacity > 0.65) {
       patch.cardOpacity = 0.48;
     }
@@ -2079,7 +2155,7 @@ async function handleCustomizerInteraction(interaction) {
     modal.addComponents(
       makeTextInput({
         customId: 'bg_image_url',
-        label: 'Fundo Geral URL (vazio = cor/gradiente)',
+        label: 'Fundo Geral URL (vazio = All Black/gradiente)',
         placeholder: 'https://.../fundo.png',
         value: cfg.bgImageUrl || '',
         required: false,
@@ -2186,8 +2262,8 @@ async function handleCustomizerInteraction(interaction) {
     modal.addComponents(
       makeTextInput({
         customId: 'hex',
-        label: 'Código HEX (ex: #38BDF8)',
-        placeholder: '#38BDF8',
+        label: 'Código HEX (ex: #050506)',
+        placeholder: '#050506',
         value: cfg[areaObj.key] || '',
         required: true,
         maxLength: 10,
@@ -2205,7 +2281,7 @@ async function handleCustomizerInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} Cor Inválida`,
-          message: 'Informe um código HEX completo de 6 dígitos (ex: `#1B1F28` ou `#FFFFFF`).',
+          message: 'Informe um código HEX completo de 6 dígitos (ex: `#050506` ou `#FFFFFF`).',
           ephemeral: true,
         })
       );
@@ -2256,7 +2332,7 @@ async function handleCustomizerInteraction(interaction) {
         buildStatusPayload({
           type: 'danger',
           title: `${UI_EMOJI.error} HEX Inválido`,
-          message: 'Todos os 5 campos precisam de códigos HEX válidos de 6 dígitos (ex: `#111318`).',
+          message: 'Todos os 5 campos precisam de códigos HEX válidos de 6 dígitos (ex: `#050506`).',
           ephemeral: true,
         })
       );
@@ -2298,8 +2374,8 @@ async function handleCustomizerInteraction(interaction) {
     modal.addComponents(
       makeTextInput({
         customId: 'hex',
-        label: 'HEX (#D4AF37), OFF ou DEFAULT',
-        placeholder: '#D4AF37',
+        label: 'HEX (#050506), OFF ou DEFAULT',
+        placeholder: '#050506',
         value: current,
         required: true,
         maxLength: 20,
@@ -2548,7 +2624,7 @@ async function handleCustomizerInteraction(interaction) {
   }
 
   if (interaction.isButton() && customId === 'panel_cust_pub_buttons_menu') {
-    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView());
     return true;
   }
 
@@ -2562,14 +2638,14 @@ async function handleCustomizerInteraction(interaction) {
       setSetting('custom_public_purchase_fb_channel_id', chId);
       setSetting('custom_public_purchase_fb_url', '');
     }
-    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView());
     return true;
   }
 
   if (interaction.isButton() && customId === 'panel_cust_pub_btn_toggle') {
     const next = !getPublicPurchaseLogConfig().buttonsEnabled;
     setSetting('custom_public_purchase_buttons_enabled', next ? 'true' : 'false');
-    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView());
     return true;
   }
 
@@ -2578,7 +2654,7 @@ async function handleCustomizerInteraction(interaction) {
     setSetting('custom_public_purchase_buy_url', '');
     setSetting('custom_public_purchase_fb_channel_id', '');
     setSetting('custom_public_purchase_fb_url', '');
-    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView());
     return true;
   }
 
@@ -2619,7 +2695,7 @@ async function handleCustomizerInteraction(interaction) {
     setSetting('custom_public_purchase_fb_label', fbLabel);
     setSetting('custom_public_purchase_fb_url', fbUrl);
 
-    await respondLiveView(interaction, buildPublicPurchaseButtonsView(interaction));
+    await respondLiveView(interaction, buildPublicPurchaseButtonsView());
     return true;
   }
 
