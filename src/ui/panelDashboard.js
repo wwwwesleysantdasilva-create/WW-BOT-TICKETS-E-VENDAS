@@ -25,7 +25,7 @@ const salesService = require('../modules/salesService');
 const ticketService = require('../modules/ticketService');
 const pkg = require('../../package.json');
 
-// Evita vazamento/pico de RAM do libvips na Railway durante trocas rápidas de tema
+// Evita pico/vazamento de RAM do libvips na Railway durante edições rápidas
 sharp.cache(false);
 sharp.concurrency(1);
 
@@ -61,24 +61,90 @@ const SIDEBAR_LOGO_RECT = { x: 37, y: 28, w: 58, h: 58, r: 16 };
 const HEADER_LOGO_RECT = { x: 1360, y: 34, w: 48, h: 48, r: 24 };
 
 const DASHBOARD_THEME_PRESETS = {
+  all_black: {
+    label: 'All Black (Padrão)',
+    desc: 'Preto absoluto com gradiente esfumado e destaque branco gelo',
+    bgColor: '#050506',
+    bgColor2: '#0B0B0E',
+    sidebarColor: '#030304',
+    cardColor: '#0E0E11',
+    accentColor: '#F4F4F5',
+    cardOpacity: 0.92,
+    effect: 'glow',
+  },
+  black_obsidian: {
+    label: 'Black Obsidian (Preto + Grafite)',
+    desc: 'Preto profundo com cards grafite fosco e prata suave',
+    bgColor: '#070709',
+    bgColor2: '#131317',
+    sidebarColor: '#040405',
+    cardColor: '#121216',
+    accentColor: '#D4D4D8',
+    cardOpacity: 0.94,
+    effect: 'clean',
+  },
+  black_glass: {
+    label: 'All Black Liquid Glass (iOS)',
+    desc: 'Preto profundo com vidro fosco translúcido estilo iPhone',
+    bgColor: '#040405',
+    bgColor2: '#121216',
+    sidebarColor: '#060608',
+    cardColor: '#121216',
+    accentColor: '#FFFFFF',
+    cardOpacity: 0.48,
+    effect: 'liquid_glass',
+  },
+  black_crimson: {
+    label: 'Black Carmesim (Preto + Rubi)',
+    desc: 'Base All Black com gradiente e destaque vermelho rubi',
+    bgColor: '#050506',
+    bgColor2: '#190A0F',
+    sidebarColor: '#030304',
+    cardColor: '#110C0E',
+    accentColor: '#F43F5E',
+    cardOpacity: 0.88,
+    effect: 'glow',
+  },
+  black_emerald: {
+    label: 'Black Esmeralda (Preto + Verde)',
+    desc: 'Base All Black com gradiente e acento verde esmeralda',
+    bgColor: '#050506',
+    bgColor2: '#081812',
+    sidebarColor: '#030304',
+    cardColor: '#0C1210',
+    accentColor: '#10B981',
+    cardOpacity: 0.88,
+    effect: 'glow',
+  },
+  black_violet: {
+    label: 'Black Violeta (Preto + Roxo)',
+    desc: 'Base All Black com gradiente escuro e acento violeta',
+    bgColor: '#050506',
+    bgColor2: '#150B24',
+    sidebarColor: '#030304',
+    cardColor: '#100D17',
+    accentColor: '#A855F7',
+    cardOpacity: 0.86,
+    effect: 'liquid_glass',
+  },
   cyan_graphite: {
     label: 'Grafite Ciano (Escuro)',
-    desc: 'Grafite neutro escuro com destaque azul ciano',
-    bgColor: '#111318',
-    bgColor2: '#151B26',
-    sidebarColor: '#0C0E13',
-    cardColor: '#1B1F28',
+    desc: 'Grafite escuro com destaque azul ciano elétrico',
+    bgColor: '#0C0F14',
+    bgColor2: '#141B26',
+    sidebarColor: '#080A0E',
+    cardColor: '#161B24',
     accentColor: '#38BDF8',
     cardOpacity: 0.9,
     effect: 'glass',
   },
   liquid_ios_dark: {
-    label: 'iPhone Liquid Glass (Escuro)',
-    desc: 'Vidro translúcido com blur profundo e reflexo iOS',
-    bgColor: '#0B1224',
-    bgColor2: '#1F1235',
-    sidebarColor: '#0F172A',
-    cardColor: '#1E293B',
+    label: 'iPhone Liquid Glass (Aurora)',
+    desc: 'Vidro translúcido com blur profundo azul para roxo',
+    bgColor: '#080E1E',
+    bgColor2: '#1B1030',
+    sidebarColor: '#0B1120',
+    cardColor: '#172033',
     accentColor: '#38BDF8',
     cardOpacity: 0.48,
     effect: 'liquid_glass',
@@ -101,81 +167,15 @@ const DASHBOARD_THEME_PRESETS = {
     bgColor2: '#E2E8F0',
     sidebarColor: '#F8FAFC',
     cardColor: '#FFFFFF',
-    accentColor: '#0284C7',
+    accentColor: '#0F172A',
     cardOpacity: 0.94,
-    effect: 'clean',
-  },
-  aurora_grad: {
-    label: 'Aurora Gradiente (Azul → Roxo)',
-    desc: 'Gradiente profundo azul safira para violeta',
-    bgColor: '#0B162C',
-    bgColor2: '#23133A',
-    sidebarColor: '#0A0F1E',
-    cardColor: '#171C30',
-    accentColor: '#60A5FA',
-    cardOpacity: 0.78,
-    effect: 'glow',
-  },
-  crimson_grad: {
-    label: 'Carmesim Gradiente (Dark)',
-    desc: 'Gradiente rubi escuro com brilho vermelho intenso',
-    bgColor: '#170B10',
-    bgColor2: '#2A111B',
-    sidebarColor: '#10080B',
-    cardColor: '#22141A',
-    accentColor: '#F43F5E',
-    cardOpacity: 0.86,
-    effect: 'glow',
-  },
-  emerald_grad: {
-    label: 'Esmeralda Gradiente (Tech)',
-    desc: 'Gradiente verde petróleo escuro com acento esmeralda',
-    bgColor: '#081713',
-    bgColor2: '#102B23',
-    sidebarColor: '#06110E',
-    cardColor: '#12241E',
-    accentColor: '#10B981',
-    cardOpacity: 0.86,
-    effect: 'glass',
-  },
-  sunset_grad: {
-    label: 'Sunset Cobre (Gradiente)',
-    desc: 'Gradiente ameixa escuro com destaque coral quente',
-    bgColor: '#1A1118',
-    bgColor2: '#2E1816',
-    sidebarColor: '#120C11',
-    cardColor: '#24181E',
-    accentColor: '#FB923C',
-    cardOpacity: 0.85,
-    effect: 'glow',
-  },
-  midnight_violet: {
-    label: 'Midnight Roxo Neon',
-    desc: 'Base escura azulada com destaque violeta neon',
-    bgColor: '#0F0D18',
-    bgColor2: '#1E1433',
-    sidebarColor: '#0A0812',
-    cardColor: '#1A1629',
-    accentColor: '#A855F7',
-    cardOpacity: 0.85,
-    effect: 'liquid_glass',
-  },
-  onyx_silver: {
-    label: 'Ônix & Prata Clean',
-    desc: 'Preto fosco minimalista com destaque prata gelo',
-    bgColor: '#0B0C0F',
-    bgColor2: '#14161B',
-    sidebarColor: '#08090B',
-    cardColor: '#171920',
-    accentColor: '#CBD5E1',
-    cardOpacity: 0.92,
     effect: 'clean',
   },
 };
 
 const DASHBOARD_OPACITY_OPTIONS = [
   { value: '1.0', label: '100% — Sólido', desc: 'Cards totalmente opacos sem transparência' },
-  { value: '0.9', label: '90% — Equilibrado', desc: 'Contraste alto com leve profundidade' },
+  { value: '0.92', label: '92% — All Black Equilibrado', desc: 'Contraste alto com gradiente de profundidade' },
   { value: '0.72', label: '72% — Translúcido', desc: 'Deixa o fundo aparecer suavemente' },
   { value: '0.52', label: '52% — Vidro iOS', desc: 'Transparência equilibrada estilo iPhone' },
   { value: '0.38', label: '38% — Liquid Glass Forte', desc: 'Máxima transparência de vidro fosco' },
@@ -183,39 +183,39 @@ const DASHBOARD_OPACITY_OPTIONS = [
 
 const DASHBOARD_EFFECT_OPTIONS = [
   { value: 'clean', label: 'Limpo (Flat)', desc: 'Visual sólido limpo sem desfoque extra' },
-  { value: 'glow', label: 'Glow & Gradiente', desc: 'Luz ambiente suave + gradiente destacado' },
+  { value: 'glow', label: 'Gradiente Suave (Padrão)', desc: 'Fusão cinematográfica estilo recibo + brilho suave' },
   { value: 'glass', label: 'Vidro Leve', desc: 'Desfoque suave na dock e no plano de fundo' },
   { value: 'liquid_glass', label: 'Liquid Glass (iPhone)', desc: 'Blur real em todos os cards + brilho especular iOS' },
 ];
 
 const DASHBOARD_COLOR_SWATCHES = [
-  { value: '#111318', label: 'Grafite Escuro (#111318)' },
-  { value: '#0A0B0E', label: 'Ônix Profundo (#0A0B0E)' },
-  { value: '#1B1F28', label: 'Chumbo Card (#1B1F28)' },
-  { value: '#171C30', label: 'Azul Noite (#171C30)' },
-  { value: '#1F1235', label: 'Roxo Profundo (#1F1235)' },
-  { value: '#102B23', label: 'Verde Petróleo (#102B23)' },
-  { value: '#2A111B', label: 'Vinho Carmesim (#2A111B)' },
-  { value: '#EEF2F7', label: 'Claro Gelo (#EEF2F7)' },
+  { value: '#000000', label: 'Preto Puro (#000000)' },
+  { value: '#050506', label: 'All Black (#050506)' },
+  { value: '#0B0B0E', label: 'Obsidian Black (#0B0B0E)' },
+  { value: '#0E0E11', label: 'Card All Black (#0E0E11)' },
+  { value: '#141418', label: 'Grafite Escuro (#141418)' },
+  { value: '#1C1C22', label: 'Chumbo Fosco (#1C1C22)' },
+  { value: '#190A0F', label: 'Black Vinho (#190A0F)' },
+  { value: '#081812', label: 'Black Esmeralda (#081812)' },
+  { value: '#150B24', label: 'Black Violeta (#150B24)' },
+  { value: '#F4F4F5', label: 'Branco Gelo (#F4F4F5)' },
   { value: '#FFFFFF', label: 'Branco Puro (#FFFFFF)' },
-  { value: '#DCE8F8', label: 'Azul Nuvem Claro (#DCE8F8)' },
+  { value: '#EEF2F7', label: 'Claro Minimal (#EEF2F7)' },
   { value: '#38BDF8', label: 'Ciano Elétrico (#38BDF8)' },
-  { value: '#2563EB', label: 'Azul Royal (#2563EB)' },
   { value: '#A855F7', label: 'Violeta Neon (#A855F7)' },
   { value: '#10B981', label: 'Esmeralda (#10B981)' },
-  { value: '#F43F5E', label: 'Carmesim Vivo (#F43F5E)' },
-  { value: '#FB923C', label: 'Coral Cobre (#FB923C)' },
+  { value: '#F43F5E', label: 'Carmesim Rubi (#F43F5E)' },
 ];
 
 const DEFAULT_DASHBOARD_THEME = {
-  preset: 'cyan_graphite',
-  bgColor: '#111318',
-  bgColor2: '#151B26',
-  sidebarColor: '#0C0E13',
-  cardColor: '#1B1F28',
-  accentColor: '#38BDF8',
-  cardOpacity: 0.9,
-  effect: 'glass',
+  preset: 'all_black',
+  bgColor: '#050506',
+  bgColor2: '#0B0B0E',
+  sidebarColor: '#030304',
+  cardColor: '#0E0E11',
+  accentColor: '#F4F4F5',
+  cardOpacity: 0.92,
+  effect: 'glow',
   bgImageUrl: '',
   heroImageUrl: '',
   revenueImageUrl: '',
@@ -244,7 +244,7 @@ function sanitizeHex(input, fallback) {
 }
 
 function hexToRgb(hex) {
-  const clean = sanitizeHex(hex, '#111318').slice(1);
+  const clean = sanitizeHex(hex, '#050506').slice(1);
   return {
     r: parseInt(clean.slice(0, 2), 16),
     g: parseInt(clean.slice(2, 4), 16),
@@ -306,51 +306,58 @@ function buildAdaptivePalette(dashTheme, hasBgImage = false) {
   const sidebarIsLight = isLightHex(dashTheme.sidebarColor) && (!hasBgImage || dashTheme.cardOpacity >= 0.52);
   const cardIsLight = isLightHex(dashTheme.cardColor) && (!hasBgImage || dashTheme.cardOpacity >= 0.48);
 
+  const accHsl = hexToHsl(dashTheme.accentColor);
+  const isMonochrome = accHsl.s < 0.14;
   const accLum = getLuminance(dashTheme.accentColor);
+
   let accentOnCard = dashTheme.accentColor;
-  if (cardIsLight && accLum > 0.55) accentOnCard = '#1D4ED8';
-  if (!cardIsLight && accLum < 0.09) accentOnCard = '#60A5FA';
+  if (cardIsLight && accLum > 0.55) accentOnCard = '#18181B';
+  if (!cardIsLight && accLum < 0.09) accentOnCard = '#E4E4E7';
 
   let accentOnSidebar = dashTheme.accentColor;
-  if (sidebarIsLight && accLum > 0.55) accentOnSidebar = '#1D4ED8';
-  if (!sidebarIsLight && accLum < 0.09) accentOnSidebar = '#60A5FA';
+  if (sidebarIsLight && accLum > 0.55) accentOnSidebar = '#18181B';
+  if (!sidebarIsLight && accLum < 0.09) accentOnSidebar = '#E4E4E7';
 
-  const heroAccent = accLum < 0.12 ? '#60A5FA' : dashTheme.accentColor;
+  const heroAccent = accLum < 0.12 ? '#E4E4E7' : dashTheme.accentColor;
+  const heroPillDot = isLightHex(heroAccent) ? '#18181B' : heroAccent;
 
   return {
     bgIsLight,
     sidebarIsLight,
     cardIsLight,
+    isMonochrome,
     accentOnCard,
     accentOnSidebar,
     heroAccent,
-    headerTitle: bgIsLight ? '#0F172A' : '#F8FAFC',
-    headerPillBg: bgIsLight ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.07)',
-    headerPillText: bgIsLight ? '#0F172A' : '#E2E8F0',
-    headerStatusBg: bgIsLight ? 'rgba(22,163,74,0.14)' : 'rgba(34,197,94,0.13)',
+    heroPillDot,
+    secondaryLine: isMonochrome ? (cardIsLight ? 'rgba(15,23,42,0.22)' : 'rgba(255,255,255,0.26)') : '#818CF8',
+    headerTitle: bgIsLight ? '#09090B' : '#FAFAFA',
+    headerPillBg: bgIsLight ? 'rgba(9,9,11,0.08)' : 'rgba(255,255,255,0.06)',
+    headerPillText: bgIsLight ? '#09090B' : '#E4E4E7',
+    headerStatusBg: bgIsLight ? 'rgba(22,163,74,0.14)' : 'rgba(34,197,94,0.12)',
     headerStatusText: bgIsLight ? '#15803D' : '#BBF7D0',
-    sidebarTextActive: sidebarIsLight ? '#0F172A' : '#F8FAFC',
-    sidebarTextMuted: sidebarIsLight ? '#475569' : '#7E8799',
-    sidebarIconMuted: sidebarIsLight ? '#475569' : '#8E96A8',
-    sidebarVersion: '#64748B',
-    cardTitle: cardIsLight ? '#0F172A' : '#F8FAFC',
-    cardText: cardIsLight ? '#1E293B' : '#F1F5F9',
-    cardMuted: cardIsLight ? '#475569' : '#94A3B8',
-    cardDivider: cardIsLight ? 'rgba(15,23,42,0.10)' : 'rgba(255,255,255,0.07)',
-    cardChipBg: cardIsLight ? 'rgba(15,23,42,0.07)' : 'rgba(255,255,255,0.06)',
-    cardBarTrack: cardIsLight ? 'rgba(15,23,42,0.10)' : 'rgba(255,255,255,0.08)',
-    chartGrid: cardIsLight ? 'rgba(15,23,42,0.09)' : 'rgba(255,255,255,0.06)',
-    peakBadgeBg: cardIsLight ? 'rgba(15,23,42,0.90)' : 'rgba(8,10,16,0.90)',
-    peakBadgeText: '#F8FAFC',
-    toneSuccessBg: cardIsLight ? 'rgba(22,163,74,0.14)' : 'rgba(34,197,94,0.14)',
+    sidebarTextActive: sidebarIsLight ? '#09090B' : '#FAFAFA',
+    sidebarTextMuted: sidebarIsLight ? '#52525B' : '#71717A',
+    sidebarIconMuted: sidebarIsLight ? '#52525B' : '#71717A',
+    sidebarVersion: '#52525B',
+    cardTitle: cardIsLight ? '#09090B' : '#FAFAFA',
+    cardText: cardIsLight ? '#18181B' : '#E4E4E7',
+    cardMuted: cardIsLight ? '#52525B' : '#8A8A93',
+    cardDivider: cardIsLight ? 'rgba(9,9,11,0.09)' : 'rgba(255,255,255,0.06)',
+    cardChipBg: cardIsLight ? 'rgba(9,9,11,0.06)' : 'rgba(255,255,255,0.05)',
+    cardBarTrack: cardIsLight ? 'rgba(9,9,11,0.09)' : 'rgba(255,255,255,0.07)',
+    chartGrid: cardIsLight ? 'rgba(9,9,11,0.08)' : 'rgba(255,255,255,0.05)',
+    peakBadgeBg: cardIsLight ? 'rgba(9,9,11,0.92)' : 'rgba(5,5,7,0.94)',
+    peakBadgeText: '#FAFAFA',
+    toneSuccessBg: cardIsLight ? 'rgba(22,163,74,0.14)' : 'rgba(34,197,94,0.13)',
     toneSuccessDot: cardIsLight ? '#16A34A' : '#22C55E',
     toneSuccessText: cardIsLight ? '#15803D' : '#86EFAC',
-    toneDangerBg: cardIsLight ? 'rgba(220,38,38,0.14)' : 'rgba(239,68,68,0.14)',
+    toneDangerBg: cardIsLight ? 'rgba(220,38,38,0.14)' : 'rgba(239,68,68,0.13)',
     toneDangerDot: cardIsLight ? '#DC2626' : '#EF4444',
     toneDangerText: cardIsLight ? '#B91C1C' : '#FCA5A5',
-    toneInfoBg: hexToRgba(accentOnCard, cardIsLight ? 0.14 : 0.16),
+    toneInfoBg: hexToRgba(accentOnCard, cardIsLight ? 0.12 : 0.13),
     toneInfoDot: accentOnCard,
-    toneInfoText: cardIsLight ? accentOnCard : '#E0F2FE',
+    toneInfoText: cardIsLight ? accentOnCard : '#F4F4F5',
     deltaPos: cardIsLight ? '#15803D' : '#22C55E',
     deltaNeg: cardIsLight ? '#B91C1C' : '#F87171',
   };
@@ -360,7 +367,7 @@ function buildAdaptivePalette(dashTheme, hasBgImage = false) {
 
 function normalizeEffect(raw) {
   if (raw === 'glass_strong') return 'liquid_glass';
-  return ['clean', 'glow', 'glass', 'liquid_glass'].includes(raw) ? raw : 'glass';
+  return ['clean', 'glow', 'glass', 'liquid_glass'].includes(raw) ? raw : 'glow';
 }
 
 function getDashboardTheme() {
@@ -493,7 +500,7 @@ function computeAxisScale(rawMaxCents) {
   };
 }
 
-// -------------------- PROCESSAMENTO RASTER (OTIMIZADO + LIQUID GLASS REAL) --------------------
+// -------------------- PROCESSAMENTO RASTER (ALL BLACK + LIQUID GLASS) --------------------
 
 async function resolveAssetPaths() {
   const exts = ['.png', '.jpg', '.jpeg', '.webp'];
@@ -544,15 +551,25 @@ async function makeRoundedBuffer(inputBuffer, width, height, radius) {
     .toBuffer();
 }
 
-async function buildHeroAndDockFromBuffer(rawBuffer, effect = 'glass') {
+async function buildHeroAndDockFromBuffer(rawBuffer, dashTheme, isLocalDefault = false) {
+  const effect = dashTheme.effect;
   const blurSigma =
-    effect === 'clean' ? 0 : effect === 'glow' ? 10 : effect === 'liquid_glass' ? 28 : 18;
+    effect === 'clean' ? 0 : effect === 'glow' ? 12 : effect === 'liquid_glass' ? 28 : 18;
 
-  const heroResized = await sharp(rawBuffer)
-    .resize(HERO_RECT.w, HERO_RECT.h, { fit: 'cover', position: 'center' })
-    .png({ compressionLevel: 1 })
-    .toBuffer();
+  let heroPipe = sharp(rawBuffer).resize(HERO_RECT.w, HERO_RECT.h, { fit: 'cover', position: 'center' });
 
+  // Se for a arte local padrão (ondas de vidro), adapta automaticamente à cor do tema (All Black vira prata/obsidiana)
+  if (isLocalDefault) {
+    const hsl = hexToHsl(dashTheme.accentColor);
+    if (hsl.s < 0.14) {
+      heroPipe = heroPipe.modulate({ saturation: 0.05, brightness: 0.85 });
+    } else {
+      const hueShift = Math.round(((hsl.h - 205) % 360 + 360) % 360);
+      heroPipe = heroPipe.modulate({ hue: hueShift, saturation: 1.05 });
+    }
+  }
+
+  const heroResized = await heroPipe.png({ compressionLevel: 1 }).toBuffer();
   const heroBg = await makeRoundedBuffer(heroResized, HERO_RECT.w, HERO_RECT.h, HERO_RECT.r);
 
   let dockPipeline = sharp(heroResized).extract({
@@ -566,8 +583,8 @@ async function buildHeroAndDockFromBuffer(rawBuffer, effect = 'glass') {
 
   const dockSlice = await dockPipeline
     .modulate({
-      brightness: effect === 'liquid_glass' ? 0.88 : 0.72,
-      saturation: effect === 'liquid_glass' ? 1.45 : 1.15,
+      brightness: effect === 'liquid_glass' ? 0.86 : 0.68,
+      saturation: effect === 'liquid_glass' ? 1.35 : 1.05,
     })
     .png({ compressionLevel: 1 })
     .toBuffer();
@@ -673,21 +690,24 @@ async function fetchRoundedRemoteImage(url, width, height, radius, blurSigma = 0
 }
 
 async function resolveHeroLayers(assets, dashTheme) {
-  const cacheKey = `${dashTheme.heroImageUrl || 'local'}|${dashTheme.effect}`;
+  const isCustom = Boolean(dashTheme.heroImageUrl);
+  const cacheKey = `${dashTheme.heroImageUrl || `local:${dashTheme.accentColor}`}|${dashTheme.effect}`;
   const cached = heroCustomCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) return cached.layers;
 
   let sourceBuf = null;
-  if (dashTheme.heroImageUrl) {
+  let usingLocal = false;
+  if (isCustom) {
     sourceBuf = await fetchRawRemoteImage(dashTheme.heroImageUrl);
   }
   if (!sourceBuf && assets.heroRaw) {
     sourceBuf = assets.heroRaw;
+    usingLocal = true;
   }
   if (!sourceBuf) return { heroBg: null, heroDockBlur: null };
 
   try {
-    const layers = await buildHeroAndDockFromBuffer(sourceBuf, dashTheme.effect);
+    const layers = await buildHeroAndDockFromBuffer(sourceBuf, dashTheme, usingLocal);
     heroCustomCache.set(cacheKey, { layers, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
     if (heroCustomCache.size > 6) {
       const firstKey = heroCustomCache.keys().next().value;
@@ -715,12 +735,14 @@ async function resolveRevenue3dBuffer(assets, dashTheme) {
 
   try {
     const hsl = hexToHsl(dashTheme.accentColor);
-    const hueShift = Math.round(((hsl.h - 205) % 360 + 360) % 360);
-    const satMod = hsl.s < 0.16 ? 0.12 : 1.08;
+    const isMono = hsl.s < 0.14;
+    const hueShift = isMono ? 0 : Math.round(((hsl.h - 205) % 360 + 360) % 360);
+    const satMod = isMono ? 0.04 : 1.08;
+    const brightMod = isMono ? 0.86 : 1.0;
 
     const tinted = await sharp(assets.revRaw)
       .resize(REV_IMG_RECT.w, REV_IMG_RECT.h, { fit: 'cover', position: 'center' })
-      .modulate({ hue: hueShift, saturation: satMod })
+      .modulate({ hue: hueShift, saturation: satMod, brightness: brightMod })
       .png({ compressionLevel: 1 })
       .toBuffer();
 
@@ -751,6 +773,7 @@ async function resolveBackdropAndGlass(dashTheme) {
   const isLiquid = dashTheme.effect === 'liquid_glass';
   const showOrbs = isLiquid || dashTheme.effect === 'glow';
   const bgIsLight = isLightHex(dashTheme.bgColor);
+  const accIsMono = hexToHsl(dashTheme.accentColor).s < 0.14;
 
   let backdropBuf = null;
   let hasBgImage = false;
@@ -767,30 +790,44 @@ async function resolveBackdropAndGlass(dashTheme) {
   }
 
   if (!backdropBuf) {
-    const orbOpacity = isLiquid ? (bgIsLight ? '0.42' : '0.38') : '0.18';
-    const orb2Color = bgIsLight ? '#A855F7' : '#6366F1';
+    const orbOpacity = accIsMono
+      ? isLiquid
+        ? '0.16'
+        : '0.08'
+      : isLiquid
+        ? bgIsLight
+          ? '0.42'
+          : '0.36'
+        : '0.18';
+    const orb2Color = accIsMono ? '#FFFFFF' : bgIsLight ? '#A855F7' : '#6366F1';
+    const orb2Opacity = accIsMono ? (isLiquid ? '0.09' : '0.04') : isLiquid ? '0.28' : '0.10';
+
+    // Gradiente multi-estágio cinematográfico (esfumado suave como no recibo)
     const gradSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="${dashTheme.bgColor}"/>
-      <stop offset="100%" stop-color="${dashTheme.bgColor2 || dashTheme.bgColor}"/>
+      <stop offset="52%" stop-color="${dashTheme.bgColor2 || dashTheme.bgColor}"/>
+      <stop offset="100%" stop-color="${dashTheme.bgColor}"/>
     </linearGradient>
-    <radialGradient id="orbA" cx="78%" cy="16%" r="48%">
+    <radialGradient id="orbA" cx="76%" cy="14%" r="52%">
       <stop offset="0%" stop-color="${dashTheme.accentColor}" stop-opacity="${orbOpacity}"/>
+      <stop offset="55%" stop-color="${dashTheme.accentColor}" stop-opacity="${(Number(orbOpacity) * 0.25).toFixed(2)}"/>
       <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="orbB" cx="26%" cy="84%" r="52%">
-      <stop offset="0%" stop-color="${orb2Color}" stop-opacity="${isLiquid ? '0.30' : '0.12'}"/>
-      <stop offset="100%" stop-color="${dashTheme.bgColor2 || dashTheme.bgColor}" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="orbC" cx="92%" cy="76%" r="40%">
-      <stop offset="0%" stop-color="${dashTheme.accentColor}" stop-opacity="${isLiquid ? '0.26' : '0.08'}"/>
+    <radialGradient id="orbB" cx="24%" cy="86%" r="54%">
+      <stop offset="0%" stop-color="${orb2Color}" stop-opacity="${orb2Opacity}"/>
       <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vignette" cx="50%" cy="48%" r="68%">
+      <stop offset="60%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="${bgIsLight ? '0.06' : '0.42'}"/>
     </radialGradient>
   </defs>
   <rect x="0" y="0" width="${W}" height="${H}" fill="url(#bgGrad)"/>
-  ${showOrbs ? `<rect x="0" y="0" width="${W}" height="${H}" fill="url(#orbA)"/><rect x="0" y="0" width="${W}" height="${H}" fill="url(#orbB)"/><rect x="0" y="0" width="${W}" height="${H}" fill="url(#orbC)"/>` : ''}
+  ${showOrbs ? `<rect x="0" y="0" width="${W}" height="${H}" fill="url(#orbA)"/><rect x="0" y="0" width="${W}" height="${H}" fill="url(#orbB)"/>` : ''}
+  <rect x="0" y="0" width="${W}" height="${H}" fill="url(#vignette)"/>
 </svg>`.trim();
     backdropBuf = await sharp(Buffer.from(gradSvg)).png({ compressionLevel: 1 }).toBuffer();
   }
@@ -809,8 +846,8 @@ async function resolveBackdropAndGlass(dashTheme) {
     liquidGlassLayer = await sharp(backdropBuf)
       .blur(26)
       .modulate({
-        saturation: 1.45,
-        brightness: bgIsLight ? 1.07 : 1.12,
+        saturation: accIsMono ? 1.05 : 1.45,
+        brightness: bgIsLight ? 1.07 : 1.15,
       })
       .ensureAlpha()
       .composite([{ input: cardMaskSvg, blend: 'dest-in' }])
@@ -1152,6 +1189,12 @@ function collectDashboardData(rawTab = 'home', options = {}) {
   const tab = TABS.some((t) => t.key === rawTab) ? rawTab : 'home';
   const db = getDb();
   const dashTheme = getDashboardTheme();
+  const isMono = hexToHsl(dashTheme.accentColor).s < 0.14;
+  const kpiC1 = dashTheme.accentColor;
+  const kpiC2 = isMono ? '#D4D4D8' : '#818CF8';
+  const kpiC3 = isMono ? '#A1A1AA' : '#22C55E';
+  const kpiC4 = isMono ? '#E4E4E7' : '#60A5FA';
+
   const guildMeta = extractGuildMeta(options.guild || null);
   const serverName = guildMeta.name;
   const tabDef = TABS.find((t) => t.key === tab) || TABS[0];
@@ -1181,10 +1224,10 @@ function collectDashboardData(rawTab = 'home', options = {}) {
   let heroLine2 = '& Automação Pix';
   let heroBadge = `${activeShort} • Ativo`;
   let kpis = [
-    { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: dashTheme.accentColor },
-    { value: String(today.cnt || 0), label: 'Pedidos', icon: 'orders', color: '#818CF8' },
-    { value: String(productsCnt || 0), label: 'Produtos', icon: 'box', color: '#22C55E' },
-    { value: String(openTickets || 0), label: 'Tickets', icon: 'tickets', color: '#60A5FA' },
+    { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: kpiC1 },
+    { value: String(today.cnt || 0), label: 'Pedidos', icon: 'orders', color: kpiC2 },
+    { value: String(productsCnt || 0), label: 'Produtos', icon: 'box', color: kpiC3 },
+    { value: String(openTickets || 0), label: 'Tickets', icon: 'tickets', color: kpiC4 },
   ];
 
   let rightTop = {
@@ -1226,10 +1269,10 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Estoque Ativo';
     heroBadge = pluralize(prodStats.pub || 0, 'Vitrine Online', 'Vitrines Online');
     kpis = [
-      { value: String(prodStats.total || 0), label: 'Produtos', icon: 'box', color: dashTheme.accentColor },
-      { value: String(varCnt || 0), label: 'Variações', icon: 'ecommerce', color: '#818CF8' },
-      { value: String(stockAvail || 0), label: 'Estoque', icon: 'orders', color: '#22C55E' },
-      { value: String(couponStats.active || 0), label: 'Cupons', icon: 'money', color: '#60A5FA' },
+      { value: String(prodStats.total || 0), label: 'Produtos', icon: 'box', color: kpiC1 },
+      { value: String(varCnt || 0), label: 'Variações', icon: 'ecommerce', color: kpiC2 },
+      { value: String(stockAvail || 0), label: 'Estoque', icon: 'orders', color: kpiC3 },
+      { value: String(couponStats.active || 0), label: 'Cupons', icon: 'money', color: kpiC4 },
     ];
     rightMid = {
       type: 'revenue',
@@ -1256,10 +1299,10 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Roteamento Seguro';
     heroBadge = `Principal: ${activeShort}`;
     kpis = [
-      { value: `${configuredCnt}/${list.length}`, label: 'Ativos', icon: 'bank', color: '#22C55E' },
-      { value: fallbackGw ? 'ON' : 'OFF', label: 'Fallback', icon: 'pulse', color: dashTheme.accentColor },
-      { value: String(paidCnt || 0), label: 'Aprovados', icon: 'orders', color: '#818CF8' },
-      { value: 'AES-256', label: 'Cofre', icon: 'mod', color: '#60A5FA' },
+      { value: `${configuredCnt}/${list.length}`, label: 'Ativos', icon: 'bank', color: kpiC3 },
+      { value: fallbackGw ? 'ON' : 'OFF', label: 'Fallback', icon: 'pulse', color: kpiC1 },
+      { value: String(paidCnt || 0), label: 'Aprovados', icon: 'orders', color: kpiC2 },
+      { value: 'AES-256', label: 'Cofre', icon: 'mod', color: kpiC4 },
     ];
     rightTop.title = 'Entradas Pix (7d)';
     const lastGwShort = lastPaid ? shortGatewayName(gatewayManager.getGatewayLabel(lastPaid.gateway)) : fallbackShort;
@@ -1321,10 +1364,10 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Expediente Auto';
     heroBadge = `${hoursCfg.start} às ${hoursCfg.end} BRT`;
     kpis = [
-      { value: String(openTickets || 0), label: 'Abertos', icon: 'tickets', color: dashTheme.accentColor },
-      { value: String(claimedCnt || 0), label: 'Atendendo', icon: 'pulse', color: '#818CF8' },
-      { value: String(closedCnt || 0), label: 'Fechados', icon: 'orders', color: '#22C55E' },
-      { value: ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(1)}/5` : '--', label: 'Nota', icon: 'status', color: '#60A5FA' },
+      { value: String(openTickets || 0), label: 'Abertos', icon: 'tickets', color: kpiC1 },
+      { value: String(claimedCnt || 0), label: 'Atendendo', icon: 'pulse', color: kpiC2 },
+      { value: String(closedCnt || 0), label: 'Fechados', icon: 'orders', color: kpiC3 },
+      { value: ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(1)}/5` : '--', label: 'Nota', icon: 'status', color: kpiC4 },
     ];
 
     const totalTkt = Math.max(1, openTickets + closedCnt);
@@ -1334,9 +1377,9 @@ function collectDashboardData(rawTab = 'home', options = {}) {
       badge: ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(1)} / 5` : 'Sem notas',
       items: [
         { label: 'Tickets Fechados', value: String(closedCnt || 0), pct: (closedCnt / totalTkt) * 100, color: '#22C55E' },
-        { label: 'Em Atendimento', value: String(claimedCnt || 0), pct: (claimedCnt / totalTkt) * 100, color: dashTheme.accentColor },
-        { label: 'Aguardando Staff', value: String(Math.max(0, openTickets - claimedCnt)), pct: (Math.max(0, openTickets - claimedCnt) / totalTkt) * 100, color: '#818CF8' },
-        { label: 'Avaliações Recebidas', value: String(ratingStats.cnt || 0), pct: Math.min(100, (ratingStats.cnt || 0) * 10), color: '#60A5FA' },
+        { label: 'Em Atendimento', value: String(claimedCnt || 0), pct: (claimedCnt / totalTkt) * 100, color: kpiC1 },
+        { label: 'Aguardando Staff', value: String(Math.max(0, openTickets - claimedCnt)), pct: (Math.max(0, openTickets - claimedCnt) / totalTkt) * 100, color: kpiC2 },
+        { label: 'Avaliações Recebidas', value: String(ratingStats.cnt || 0), pct: Math.min(100, (ratingStats.cnt || 0) * 10), color: kpiC4 },
       ],
     };
 
@@ -1409,9 +1452,9 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroBadge = 'Proteção Ativa 24/7';
     kpis = [
       { value: String(blCnt || 0), label: 'Blacklist', icon: 'mod', color: '#F87171' },
-      { value: String(medCnt || 0), label: 'Casos MED', icon: 'pulse', color: dashTheme.accentColor },
-      { value: String(usersCnt || 0), label: 'Contas', icon: 'orders', color: '#22C55E' },
-      { value: String(highRiskCnt || 0), label: 'Alto Risco', icon: 'status', color: '#818CF8' },
+      { value: String(medCnt || 0), label: 'Casos MED', icon: 'pulse', color: kpiC1 },
+      { value: String(usersCnt || 0), label: 'Contas', icon: 'orders', color: kpiC3 },
+      { value: String(highRiskCnt || 0), label: 'Alto Risco', icon: 'status', color: kpiC2 },
     ];
 
     const safeBase = Math.max(1, usersCnt);
@@ -1422,8 +1465,8 @@ function collectDashboardData(rawTab = 'home', options = {}) {
       items: [
         { label: 'Perfis Monitorados', value: String(usersCnt || 0), pct: Math.min(100, 35 + usersCnt * 3), color: '#22C55E' },
         { label: 'Contas em Blacklist', value: String(blCnt || 0), pct: Math.min(100, (blCnt / safeBase) * 100 + (blCnt > 0 ? 15 : 0)), color: '#F87171' },
-        { label: 'Sinais de Alto Risco', value: String(highRiskCnt || 0), pct: Math.min(100, (highRiskCnt / safeBase) * 100 + (highRiskCnt > 0 ? 15 : 0)), color: '#818CF8' },
-        { label: 'Dossiês MED Salvos', value: String(medCnt || 0), pct: Math.min(100, medCnt * 20), color: dashTheme.accentColor },
+        { label: 'Sinais de Alto Risco', value: String(highRiskCnt || 0), pct: Math.min(100, (highRiskCnt / safeBase) * 100 + (highRiskCnt > 0 ? 15 : 0)), color: kpiC2 },
+        { label: 'Dossiês MED Salvos', value: String(medCnt || 0), pct: Math.min(100, medCnt * 20), color: kpiC1 },
       ],
     };
 
@@ -1486,10 +1529,10 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Servidor Railway';
     heroBadge = `Uptime: ${uptimeMin} min`;
     kpis = [
-      { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: dashTheme.accentColor },
-      { value: formatCompactMoney(rev7.t), label: '7 Dias', icon: 'status', color: '#818CF8' },
-      { value: `${dbSizeKb}KB`, label: 'SQLite', icon: 'box', color: '#22C55E' },
-      { value: String(backupsCnt), label: 'Backups', icon: 'mod', color: '#60A5FA' },
+      { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: kpiC1 },
+      { value: formatCompactMoney(rev7.t), label: '7 Dias', icon: 'status', color: kpiC2 },
+      { value: `${dbSizeKb}KB`, label: 'SQLite', icon: 'box', color: kpiC3 },
+      { value: String(backupsCnt), label: 'Backups', icon: 'mod', color: kpiC4 },
     ];
     rightMid = {
       type: 'revenue',
@@ -1559,10 +1602,10 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Canais de Logs';
     heroBadge = `E-mail Pix: ${requireEmail ? 'ON' : 'OFF'}`;
     kpis = [
-      { value: `${pixExp} min`, label: 'Exp. Pix', icon: 'clock', color: dashTheme.accentColor },
-      { value: `${cartClose} min`, label: 'Carrinho', icon: 'orders', color: '#818CF8' },
-      { value: `${configuredLogs}/8`, label: 'Canais', icon: 'config', color: '#22C55E' },
-      { value: `${staffCnt}/${adminCnt}`, label: 'Cargos', icon: 'mod', color: '#60A5FA' },
+      { value: `${pixExp} min`, label: 'Exp. Pix', icon: 'clock', color: kpiC1 },
+      { value: `${cartClose} min`, label: 'Carrinho', icon: 'orders', color: kpiC2 },
+      { value: `${configuredLogs}/8`, label: 'Canais', icon: 'config', color: kpiC3 },
+      { value: `${staffCnt}/${adminCnt}`, label: 'Cargos', icon: 'mod', color: kpiC4 },
     ];
 
     rightTop = {
@@ -1640,7 +1683,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
 
     const effectLabels = {
       clean: 'Limpo',
-      glow: 'Glow',
+      glow: 'Gradiente',
       glass: 'Vidro',
       liquid_glass: 'Liquid iOS',
     };
@@ -1649,16 +1692,16 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Tema do Painel';
     heroBadge = `Modo: ${displayMode}`;
     kpis = [
-      { value: displayMode === 'Container V2' ? 'V2' : 'Classic', label: 'Vitrine', icon: 'customizar', color: dashTheme.accentColor },
-      { value: `${Math.round(dashTheme.cardOpacity * 100)}%`, label: 'Opacidade', icon: 'palette', color: '#818CF8' },
-      { value: effectLabels[dashTheme.effect] || 'Vidro', label: 'Efeito', icon: 'pulse', color: '#22C55E' },
-      { value: pubOn ? 'ON' : 'OFF', label: 'Entregas', icon: 'status', color: '#60A5FA' },
+      { value: displayMode === 'Container V2' ? 'V2' : 'Classic', label: 'Vitrine', icon: 'customizar', color: kpiC1 },
+      { value: `${Math.round(dashTheme.cardOpacity * 100)}%`, label: 'Opacidade', icon: 'palette', color: kpiC2 },
+      { value: effectLabels[dashTheme.effect] || 'Gradiente', label: 'Efeito', icon: 'pulse', color: kpiC3 },
+      { value: pubOn ? 'ON' : 'OFF', label: 'Entregas', icon: 'status', color: kpiC4 },
     ];
 
     rightTop = {
       type: 'palette',
       title: 'Tema da Dashboard',
-      badge: `${Math.round(dashTheme.cardOpacity * 100)}% • ${effectLabels[dashTheme.effect] || 'Vidro'}`,
+      badge: `${Math.round(dashTheme.cardOpacity * 100)}% • ${effectLabels[dashTheme.effect] || 'Gradiente'}`,
       swatches: [
         { label: 'Fundo', hex: dashTheme.bgColor },
         { label: 'Sidebar', hex: dashTheme.sidebarColor },
@@ -1701,9 +1744,9 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         icon: 'palette',
         bannerUrl: null,
         title: 'Visual da Dashboard',
-        subtitle: `Cores, fundo URL, ${Math.round(dashTheme.cardOpacity * 100)}% e ${effectLabels[dashTheme.effect] || 'Vidro'}`,
+        subtitle: `Cores, fundo URL, ${Math.round(dashTheme.cardOpacity * 100)}% e ${effectLabels[dashTheme.effect] || 'Gradiente'}`,
         col1: dashTheme.bgImageUrl ? 'Img URL' : 'Gradiente',
-        col2: effectLabels[dashTheme.effect] || 'Vidro',
+        col2: effectLabels[dashTheme.effect] || 'Gradiente',
         statusLabel: 'Editável',
         statusTone: 'info',
         trend: [3, 5, 5, 7, 8, 9],
@@ -1717,10 +1760,10 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Testes Rápidos';
     heroBadge = 'Ambiente Controlado';
     kpis = [
-      { value: cleanSvgText(activeShort, 10), label: 'Gateway', icon: 'bank', color: dashTheme.accentColor },
-      { value: String(blCnt || 0), label: 'Blacklist', icon: 'mod', color: '#818CF8' },
-      { value: String(medCnt || 0), label: 'MEDs', icon: 'pulse', color: '#22C55E' },
-      { value: BOT_VERSION, label: 'Build', icon: 'test', color: '#60A5FA' },
+      { value: cleanSvgText(activeShort, 10), label: 'Gateway', icon: 'bank', color: kpiC1 },
+      { value: String(blCnt || 0), label: 'Blacklist', icon: 'mod', color: kpiC2 },
+      { value: String(medCnt || 0), label: 'MEDs', icon: 'pulse', color: kpiC3 },
+      { value: BOT_VERSION, label: 'Build', icon: 'test', color: kpiC4 },
     ];
 
     rightTop = {
@@ -1826,14 +1869,16 @@ function collectDashboardData(rawTab = 'home', options = {}) {
   };
 }
 
-// -------------------- SVG CAMADA CARDS (CORES + LIQUID GLASS SPECULAR) --------------------
+// -------------------- SVG CAMADA CARDS (PROFUNDIDADE + LIQUID GLASS) --------------------
 
 function buildCardsLayerSvg(dashTheme, pal, flags = {}) {
   const { hasBgImage, hasHeroBg, showRevenue3d, hasRevenue3d } = flags;
   const isLiquid = dashTheme.effect === 'liquid_glass';
 
   const effectiveCardAlpha = isLiquid ? Math.min(dashTheme.cardOpacity, 0.54) : dashTheme.cardOpacity;
-  const cardFill = hexToRgba(dashTheme.cardColor, effectiveCardAlpha);
+  const cardTopFill = hexToRgba(dashTheme.cardColor, Math.min(1, effectiveCardAlpha + 0.04));
+  const cardBotFill = hexToRgba(dashTheme.cardColor, Math.max(0.28, effectiveCardAlpha - 0.06));
+
   const sidebarAlpha = isLiquid
     ? Math.min(dashTheme.cardOpacity + 0.06, 0.62)
     : hasBgImage
@@ -1851,12 +1896,27 @@ function buildCardsLayerSvg(dashTheme, pal, flags = {}) {
       <rect x="925" y="395" width="486" height="188" rx="25" fill="none" stroke="url(#iosSpecularRim)" stroke-width="1.3"/>
       <rect x="159" y="607" width="1252" height="324" rx="25" fill="none" stroke="url(#iosSpecularRim)" stroke-width="1.3"/>
     `
-    : '';
+    : `
+      <rect x="924" y="108" width="488" height="266" rx="26" fill="url(#softCardDepth)"/>
+      <rect x="924" y="394" width="488" height="190" rx="26" fill="url(#softCardDepth)"/>
+      <rect x="158" y="606" width="1254" height="326" rx="26" fill="url(#softCardDepth)"/>
+    `;
 
   return `
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
      shape-rendering="geometricPrecision">
   <defs>
+    <linearGradient id="cardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="${cardTopFill}"/>
+      <stop offset="100%" stop-color="${cardBotFill}"/>
+    </linearGradient>
+
+    <linearGradient id="softCardDepth" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="${pal.cardIsLight ? '0.18' : '0.035'}"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="${pal.cardIsLight ? '0.03' : '0.18'}"/>
+    </linearGradient>
+
     <linearGradient id="iosGlassSheen" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#FFFFFF" stop-opacity="${pal.cardIsLight ? '0.45' : '0.20'}"/>
       <stop offset="42%" stop-color="#FFFFFF" stop-opacity="${pal.cardIsLight ? '0.08' : '0.03'}"/>
@@ -1876,17 +1936,17 @@ function buildCardsLayerSvg(dashTheme, pal, flags = {}) {
     </linearGradient>
 
     <linearGradient id="heroFallbackBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#131926"/>
-      <stop offset="100%" stop-color="#0B1220"/>
+      <stop offset="0%" stop-color="#111114"/>
+      <stop offset="100%" stop-color="#050506"/>
     </linearGradient>
 
     <radialGradient id="heroFallbackGlow" cx="78%" cy="44%" r="55%">
-      <stop offset="0%" stop-color="${pal.heroAccent}" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#0B1220" stop-opacity="0"/>
+      <stop offset="0%" stop-color="${pal.heroAccent}" stop-opacity="${pal.isMonochrome ? '0.18' : '0.40'}"/>
+      <stop offset="100%" stop-color="#050506" stop-opacity="0"/>
     </radialGradient>
 
     <radialGradient id="revFallbackGlow" cx="50%" cy="45%" r="55%">
-      <stop offset="0%" stop-color="${pal.accentOnCard}" stop-opacity="0.28"/>
+      <stop offset="0%" stop-color="${pal.accentOnCard}" stop-opacity="${pal.isMonochrome ? '0.14' : '0.28'}"/>
       <stop offset="100%" stop-color="${dashTheme.cardColor}" stop-opacity="0"/>
     </radialGradient>
   </defs>
@@ -1898,9 +1958,9 @@ function buildCardsLayerSvg(dashTheme, pal, flags = {}) {
   <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroFallbackBg)"/>
   ${hasHeroBg ? '' : `<rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroFallbackGlow)"/>`}
 
-  <rect x="924" y="108" width="488" height="266" rx="26" fill="${cardFill}"/>
-  <rect x="924" y="394" width="488" height="190" rx="26" fill="${cardFill}"/>
-  <rect x="158" y="606" width="1254" height="326" rx="26" fill="${cardFill}"/>
+  <rect x="924" y="108" width="488" height="266" rx="26" fill="url(#cardGrad)"/>
+  <rect x="924" y="394" width="488" height="190" rx="26" fill="url(#cardGrad)"/>
+  <rect x="158" y="606" width="1254" height="326" rx="26" fill="url(#cardGrad)"/>
 
   ${glassSheenCards}
 
@@ -2013,10 +2073,10 @@ function buildRightTopWidgetSvg(widget, pal) {
       ${yTicksSvg}
       <rect x="${(peakPt.x - 16).toFixed(1)}" y="${chartY}" width="32" height="${chartH}" rx="8" fill="url(#peakBeamAccent)"/>
       <path d="${areaPath}" fill="url(#chartAreaAccent)"/>
-      <path d="${secondaryPath}" fill="none" stroke="#818CF8" stroke-width="2.2" stroke-linecap="round" opacity="0.52"/>
+      <path d="${secondaryPath}" fill="none" stroke="${pal.secondaryLine}" stroke-width="2.2" stroke-linecap="round" opacity="0.55"/>
       <path d="${primaryPath}" fill="none" stroke="${accent}" stroke-width="3.2" stroke-linecap="round"/>
-      <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="9" fill="${accent}" opacity="0.28"/>
-      <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="5" fill="${pal.cardIsLight ? accent : '#F8FAFC'}"/>
+      <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="9" fill="${accent}" opacity="0.24"/>
+      <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="5" fill="${pal.cardIsLight ? accent : '#FFFFFF'}"/>
       <rect x="${badgeX.toFixed(1)}" y="${badgeY.toFixed(1)}" width="${badgeW}" height="28" rx="14" fill="${pal.peakBadgeBg}"/>
       <text x="${(badgeX + badgeW / 2).toFixed(1)}" y="${(badgeY + 19).toFixed(1)}" text-anchor="middle" fill="${pal.peakBadgeText}"
             font-size="13" font-weight="700" font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
@@ -2154,7 +2214,7 @@ function buildRightMidWidgetSvg(widget, pal, hasRevenue3d, hideRevCard = false) 
     const deltaSub = cleanSvgText(widget?.deltaSub || '', hideRevCard ? 28 : 18);
 
     return `
-      ${renderIconSvg(widget?.icon || 'money', 950, 417, accent, 0.92, hexToRgba(accent, 0.16))}
+      ${renderIconSvg(widget?.icon || 'money', 950, 417, accent, 0.92, hexToRgba(accent, 0.14))}
       <text x="980" y="434" fill="${pal.cardMuted}" font-size="17" font-weight="600"
             font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
         ${cleanSvgText(widget?.label || 'Faturamento 30 Dias', 22)}
@@ -2171,7 +2231,7 @@ function buildRightMidWidgetSvg(widget, pal, hasRevenue3d, hideRevCard = false) 
       ${
         hasRevenue3d || hideRevCard
           ? ''
-          : renderIconSvg('bank', REV_IMG_RECT.x + 51, REV_IMG_RECT.y + 53, accent, 2.0, hexToRgba(accent, 0.16))
+          : renderIconSvg('bank', REV_IMG_RECT.x + 51, REV_IMG_RECT.y + 53, accent, 2.0, hexToRgba(accent, 0.14))
       }
     `;
   }
@@ -2200,7 +2260,7 @@ function buildRightMidWidgetSvg(widget, pal, hasRevenue3d, hideRevCard = false) 
     .join('');
 
   return `
-    ${renderIconSvg(widget.icon || 'config', 950, 417, accent, 0.92, hexToRgba(accent, 0.16))}
+    ${renderIconSvg(widget.icon || 'config', 950, 417, accent, 0.92, hexToRgba(accent, 0.14))}
     <text x="980" y="434" fill="${pal.cardMuted}" font-size="17" font-weight="600"
           font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
       ${cleanSvgText(widget.label || '', 28)}
@@ -2213,13 +2273,14 @@ function buildRightMidWidgetSvg(widget, pal, hasRevenue3d, hideRevCard = false) 
   `;
 }
 
-// -------------------- SVG CAMADA OVERLAY (TEXTOS + WIDGETS + CONTRASTE TOTAL) --------------------
+// -------------------- SVG CAMADA OVERLAY (ESFUMADO CINEMATOGRÁFICO + CONTRASTE) --------------------
 
 function buildOverlaySvg(data, pal, flags = {}) {
   const { hasSidebarLogo, hasHeaderLogo, hasHeroDockBlur, hasRevenue3d, rowHasBanner = [] } = flags;
   const dashTheme = data.dashTheme;
   const isLiquid = dashTheme.effect === 'liquid_glass';
   const hideRevCard = String(dashTheme.revenueImageUrl || '').toUpperCase() === 'OFF';
+  const scrimHex = pal.bgIsLight ? '#09090B' : dashTheme.bgColor;
 
   const topTabs = TABS.filter((t) => !t.bottom);
   const bottomTabs = TABS.filter((t) => t.bottom);
@@ -2228,7 +2289,7 @@ function buildOverlaySvg(data, pal, flags = {}) {
     const isActive = t.key === data.tab;
     const iconColor = isActive ? pal.accentOnSidebar : pal.sidebarIconMuted;
     const textColor = isActive ? pal.sidebarTextActive : pal.sidebarTextMuted;
-    const fillTint = isActive ? hexToRgba(pal.accentOnSidebar, 0.18) : 'none';
+    const fillTint = isActive ? hexToRgba(pal.accentOnSidebar, 0.16) : 'none';
 
     return `
       <g>
@@ -2236,7 +2297,7 @@ function buildOverlaySvg(data, pal, flags = {}) {
           isActive
             ? `
               <rect x="0" y="${boxY + 14}" width="4" height="38" rx="2" fill="${pal.accentOnSidebar}"/>
-              <rect x="18" y="${boxY}" width="96" height="66" rx="16" fill="${hexToRgba(pal.accentOnSidebar, pal.sidebarIsLight ? 0.14 : 0.16)}"/>
+              <rect x="18" y="${boxY}" width="96" height="66" rx="16" fill="${hexToRgba(pal.accentOnSidebar, pal.sidebarIsLight ? 0.12 : 0.12)}"/>
             `
             : ''
         }
@@ -2263,9 +2324,9 @@ function buildOverlaySvg(data, pal, flags = {}) {
       const valFont = valStr.length > 9 ? 21 : valStr.length > 7 ? 24 : 29;
       const divider =
         idx > 0
-          ? `<line x1="${colLeft.toFixed(1)}" y1="${DOCK_RECT.y + 26}" x2="${colLeft.toFixed(1)}" y2="${DOCK_RECT.y + DOCK_RECT.h - 26}" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>`
+          ? `<line x1="${colLeft.toFixed(1)}" y1="${DOCK_RECT.y + 26}" x2="${colLeft.toFixed(1)}" y2="${DOCK_RECT.y + DOCK_RECT.h - 26}" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>`
           : '';
-      const kColor = getLuminance(k.color || pal.heroAccent) < 0.12 ? '#60A5FA' : k.color || pal.heroAccent;
+      const kColor = getLuminance(k.color || pal.heroAccent) < 0.12 ? '#E4E4E7' : k.color || pal.heroAccent;
 
       return `
         ${divider}
@@ -2275,11 +2336,11 @@ function buildOverlaySvg(data, pal, flags = {}) {
             ${valStr}
           </text>
           ${renderIconSvg(k.icon || 'pulse', Math.round(cx), DOCK_RECT.y + 87, kColor, 0.78, 'none')}
-          <text x="${(cx + 25).toFixed(1)}" y="${DOCK_RECT.y + 102}" fill="#E2E8F0" font-size="14.5" font-weight="600"
+          <text x="${(cx + 25).toFixed(1)}" y="${DOCK_RECT.y + 102}" fill="#E4E4E7" font-size="14.5" font-weight="600"
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${cleanSvgText(k.label, 12)}
           </text>
-          <rect x="${cx.toFixed(1)}" y="${DOCK_RECT.y + 118}" width="32" height="3" rx="1.5" fill="${kColor}" opacity="0.82"/>
+          <rect x="${cx.toFixed(1)}" y="${DOCK_RECT.y + 118}" width="32" height="3" rx="1.5" fill="${kColor}" opacity="0.80"/>
         </g>
       `;
     })
@@ -2304,16 +2365,16 @@ function buildOverlaySvg(data, pal, flags = {}) {
       const thumbFallback = hasBanner
         ? ''
         : `
-          <rect x="186" y="${ry + 12}" width="106" height="64" rx="14" fill="${hexToRgba(pal.accentOnCard, 0.14)}"/>
-          ${renderIconSvg(row.icon || data.tab, 227, ry + 32, pal.accentOnCard, 1.05, hexToRgba(pal.accentOnCard, 0.18))}
+          <rect x="186" y="${ry + 12}" width="106" height="64" rx="14" fill="${hexToRgba(pal.accentOnCard, 0.12)}"/>
+          ${renderIconSvg(row.icon || data.tab, 227, ry + 32, pal.accentOnCard, 1.05, hexToRgba(pal.accentOnCard, 0.16))}
         `;
 
       return `
         ${divider}
         <g>
           ${thumbFallback}
-          <rect x="252" y="${ry + 55}" width="34" height="16" rx="6" fill="rgba(8,10,16,0.86)"/>
-          <text x="269" y="${ry + 67}" text-anchor="middle" fill="#F8FAFC" font-size="9.5" font-weight="700"
+          <rect x="252" y="${ry + 55}" width="34" height="16" rx="6" fill="rgba(5,5,7,0.88)"/>
+          <text x="269" y="${ry + 67}" text-anchor="middle" fill="#F4F4F5" font-size="9.5" font-weight="700"
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${cleanSvgText(row.tag || 'BOT', 4)}
           </text>
@@ -2355,37 +2416,49 @@ function buildOverlaySvg(data, pal, flags = {}) {
     .join('');
 
   const serverUpper = `BOT • ${cleanSvgText(data.serverName, 24).toUpperCase()}`;
-  const dockTopOpacity = isLiquid ? '0.24' : hasHeroDockBlur ? '0.12' : '0.10';
-  const dockBottomOpacity = isLiquid ? '0.26' : hasHeroDockBlur ? '0.38' : '0.58';
+  const dockTopOpacity = isLiquid ? '0.22' : hasHeroDockBlur ? '0.10' : '0.08';
+  const dockBottomOpacity = isLiquid ? '0.28' : hasHeroDockBlur ? '0.46' : '0.68';
 
   return `
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
      shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
-    <linearGradient id="heroScrim" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#090D16" stop-opacity="0.86"/>
-      <stop offset="52%" stop-color="#090D16" stop-opacity="0.48"/>
-      <stop offset="100%" stop-color="#090D16" stop-opacity="0.08"/>
+    <!-- Esfumado multi-estágio horizontal (dissolve suave sem corte) -->
+    <linearGradient id="heroScrimH" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="${scrimHex}" stop-opacity="0.92"/>
+      <stop offset="24%" stop-color="${scrimHex}" stop-opacity="0.76"/>
+      <stop offset="48%" stop-color="${scrimHex}" stop-opacity="0.44"/>
+      <stop offset="74%" stop-color="${scrimHex}" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="${scrimHex}" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- Esfumado multi-estágio vertical (derrete no preto da base como no recibo) -->
+    <linearGradient id="heroScrimV" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="${scrimHex}" stop-opacity="0.28"/>
+      <stop offset="36%" stop-color="${scrimHex}" stop-opacity="0.10"/>
+      <stop offset="64%" stop-color="${scrimHex}" stop-opacity="0.52"/>
+      <stop offset="84%" stop-color="${scrimHex}" stop-opacity="0.86"/>
+      <stop offset="100%" stop-color="${scrimHex}" stop-opacity="0.98"/>
     </linearGradient>
 
     <linearGradient id="dockGlassTint" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="#FFFFFF" stop-opacity="${dockTopOpacity}"/>
-      <stop offset="100%" stop-color="#080A12" stop-opacity="${dockBottomOpacity}"/>
+      <stop offset="100%" stop-color="#040405" stop-opacity="${dockBottomOpacity}"/>
     </linearGradient>
 
     <linearGradient id="dockSpecularRim" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62"/>
-      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.58"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.28"/>
     </linearGradient>
 
     <linearGradient id="chartAreaAccent" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="${pal.accentOnCard}" stop-opacity="0.28"/>
+      <stop offset="0%" stop-color="${pal.accentOnCard}" stop-opacity="${pal.isMonochrome ? '0.20' : '0.28'}"/>
       <stop offset="100%" stop-color="${pal.accentOnCard}" stop-opacity="0"/>
     </linearGradient>
 
     <linearGradient id="peakBeamAccent" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="${pal.accentOnCard}" stop-opacity="0.24"/>
+      <stop offset="0%" stop-color="${pal.accentOnCard}" stop-opacity="${pal.isMonochrome ? '0.16' : '0.24'}"/>
       <stop offset="100%" stop-color="${pal.accentOnCard}" stop-opacity="0.01"/>
     </linearGradient>
   </defs>
@@ -2394,7 +2467,7 @@ function buildOverlaySvg(data, pal, flags = {}) {
     hasSidebarLogo
       ? ''
       : `
-        <rect x="${SIDEBAR_LOGO_RECT.x}" y="${SIDEBAR_LOGO_RECT.y}" width="${SIDEBAR_LOGO_RECT.w}" height="${SIDEBAR_LOGO_RECT.h}" rx="${SIDEBAR_LOGO_RECT.r}" fill="${hexToRgba(pal.accentOnSidebar, 0.16)}"/>
+        <rect x="${SIDEBAR_LOGO_RECT.x}" y="${SIDEBAR_LOGO_RECT.y}" width="${SIDEBAR_LOGO_RECT.w}" height="${SIDEBAR_LOGO_RECT.h}" rx="${SIDEBAR_LOGO_RECT.r}" fill="${hexToRgba(pal.accentOnSidebar, 0.14)}"/>
         <text x="${SIDEBAR_LOGO_RECT.x + 29}" y="${SIDEBAR_LOGO_RECT.y + 36}" text-anchor="middle" fill="${pal.accentOnSidebar}" font-size="18" font-weight="800" font-family="Inter, DejaVu Sans, Arial, sans-serif">BOT</text>
       `
   }
@@ -2428,13 +2501,15 @@ function buildOverlaySvg(data, pal, flags = {}) {
     hasHeaderLogo
       ? ''
       : `
-        <circle cx="${HEADER_LOGO_RECT.x + 24}" cy="${HEADER_LOGO_RECT.y + 24}" r="24" fill="${hexToRgba(pal.accentOnSidebar, 0.16)}"/>
+        <circle cx="${HEADER_LOGO_RECT.x + 24}" cy="${HEADER_LOGO_RECT.y + 24}" r="24" fill="${hexToRgba(pal.accentOnSidebar, 0.14)}"/>
         <text x="${HEADER_LOGO_RECT.x + 24}" y="${HEADER_LOGO_RECT.y + 30}" text-anchor="middle" fill="${pal.accentOnSidebar}" font-size="16" font-weight="800" font-family="Inter, DejaVu Sans, Arial, sans-serif">B</text>
       `
   }
   <circle cx="${HEADER_LOGO_RECT.x + 42}" cy="${HEADER_LOGO_RECT.y + 42}" r="6" fill="#22C55E"/>
 
-  <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroScrim)"/>
+  <!-- Hero com dupla fusão suave -->
+  <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroScrimH)"/>
+  <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroScrimV)"/>
 
   <rect x="194" y="150" width="22" height="4" rx="2" fill="${pal.heroAccent}"/>
   <text x="226" y="157" fill="${pal.heroAccent}" font-size="14.5" font-weight="700" letter-spacing="1.1"
@@ -2446,14 +2521,14 @@ function buildOverlaySvg(data, pal, flags = {}) {
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.heroLine1, 22)}
   </text>
-  <text x="194" y="276" fill="#E2E8F0" font-size="43" font-weight="700"
+  <text x="194" y="276" fill="#E4E4E7" font-size="43" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.heroLine2, 22)}
   </text>
 
-  <rect x="194" y="312" width="276" height="48" rx="24" fill="#F8FAFC"/>
-  <circle cx="220" cy="336" r="5" fill="${pal.heroAccent}"/>
-  <text x="236" y="342" fill="#0F172A" font-size="16" font-weight="700"
+  <rect x="194" y="312" width="276" height="48" rx="24" fill="#FAFAFA"/>
+  <circle cx="220" cy="336" r="5" fill="${pal.heroPillDot}"/>
+  <text x="236" y="342" fill="#09090B" font-size="16" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.heroBadge, 24)}
   </text>
@@ -2469,7 +2544,7 @@ function buildOverlaySvg(data, pal, flags = {}) {
   ${buildRightTopWidgetSvg(data.rightTop, pal)}
   ${buildRightMidWidgetSvg(data.rightMid, pal, hasRevenue3d, hideRevCard)}
 
-  <rect x="186" y="634" width="34" height="30" rx="9" fill="${hexToRgba(pal.accentOnCard, 0.16)}"/>
+  <rect x="186" y="634" width="34" height="30" rx="9" fill="${hexToRgba(pal.accentOnCard, 0.13)}"/>
   ${renderIconSvg(data.tab, 193, 639, pal.accentOnCard, 0.84, 'none')}
   <text x="234" y="656" fill="${pal.cardTitle}" font-size="24" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
