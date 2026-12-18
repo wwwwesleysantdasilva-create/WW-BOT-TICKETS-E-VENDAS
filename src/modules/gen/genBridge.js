@@ -1,9 +1,10 @@
 const path = require('path');
-const { getDb, getSetting, getSettingJson } = require('../../database/db');
+const { getDb, getSetting, getSettingNumber, getSettingJson } = require('../../database/db');
 const { paths } = require('../../config/env');
 const theme = require('../../ui/theme');
 const { ensureLogChannel, grantBotAccessToAutoLogChannels } = require('../../utils/logChannelManager');
 const dataCross = require('../dataCross');
+const salesService = require('../salesService');
 const ticketService = require('../ticketService');
 const telegramService = require('../telegramService');
 
@@ -151,6 +152,159 @@ function getTelegramAccessForOrder(order) {
   return null;
 }
 
+// -------------------- CATÁLOGO, PREÇOS, ESTOQUE E OPERAÇÃO AO VIVO --------------------
+
+function getLiveCatalogEntries() {
+  try {
+    const products = salesService.listProducts(true) || [];
+    const entries = [];
+
+    for (const p of products) {
+      const full = salesService.getProductWithVariations(p.id);
+      if (!full || !Array.isArray(full.variations) || full.variations.length === 0) continue;
+
+      for (const v of full.variations) {
+        const showVar =
+          v.name && String(v.name).trim().toLowerCase() !== String(full.name).trim().toLowerCase();
+        const displayName = showVar ? `${full.name} (${v.name})` : full.name;
+        const available = Number(v.stock?.available || 0);
+        const stockText =
+          available <= 0
+            ? 'ESGOTADO'
+            : available >= 999999
+              ? 'Disponível'
+              : `Disponível (${available} em estoque)`;
+        const deliveryMode =
+          Number(full.auto_delivery) === 0
+            ? 'Entrega manual'
+            : v.telegram_group_id
+              ? 'Entrega automática (link único Telegram)'
+              : 'Entrega automática';
+
+        entries.push({
+          productId: full.id,
+          displayName,
+          priceFormatted: theme.formatCurrency(v.price_cents),
+          priceCents: v.price_cents,
+          available,
+          stockText,
+          deliveryMode,
+          panelChannelId: full.panel_channel_id || null,
+        });
+      }
+    }
+
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+function buildLivePricesForVerifier() {
+  const entries = getLiveCatalogEntries();
+  if (!entries.length) return '';
+
+  return entries
+    .map((e) => `- ${e.displayName}: ${e.priceFormatted} | ${e.stockText} | ${e.deliveryMode}`)
+    .join('\n');
+}
+
+function buildCouponContextLines(messageText = '') {
+  const db = getDb();
+  const disclosePublic = (process.env.GEN_DISCLOSE_COUPONS || 'false').toLowerCase() === 'true';
+  const lines = [];
+
+  try {
+    const activeCoupons = db
+      .prepare('SELECT * FROM coupons WHERE is_active = 1 ORDER BY created_at DESC')
+      .all()
+      .filter((c) => {
+        if (c.expires_at && new Date(c.expires_at).getTime() < Date.now()) return false;
+        if (c.max_uses && Number(c.uses_count || 0) >= Number(c.max_uses)) return false;
+        return true;
+      });
+
+    if (disclosePublic) {
+      if (activeCoupons.length > 0) {
+        lines.push('- Cupons ativos divulgáveis:');
+        for (const c of activeCoupons.slice(0, 6)) {
+          const disc =
+            c.discount_type === 'PERCENT'
+              ? `${c.discount_value}% OFF`
+              : `${theme.formatCurrency(c.discount_value)} OFF`;
+          lines.push(
+            `  * Código \`${c.code}\`: ${disc}${c.expires_at ? ` (válido até ${theme.formatDateBR(c.expires_at)})` : ''}`
+          );
+        }
+      } else {
+        lines.push('- Cupons ativos: nenhum cupom promocional ativo no momento.');
+      }
+      return lines;
+    }
+
+    // Modo protegido (padrão): só valida se o cliente citar o código na mensagem
+    const upperMsg = String(messageText || '').toUpperCase();
+    const matched = activeCoupons.filter((c) => {
+      const escaped = String(c.code || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return escaped && new RegExp(`(^|[^A-Z0-9])${escaped}([^A-Z0-9]|$)`).test(upperMsg);
+    });
+
+    if (matched.length > 0) {
+      lines.push('- Cupom citado pelo cliente (VERIFICADO NO SISTEMA):');
+      for (const c of matched) {
+        const disc =
+          c.discount_type === 'PERCENT'
+            ? `${c.discount_value}% de desconto`
+            : `${theme.formatCurrency(c.discount_value)} de desconto`;
+        lines.push(
+          `  * \`${c.code}\`: VÁLIDO (${disc}; limite de ${c.max_uses_per_user || 1} uso(s) por cliente). Oriente aplicar no botão de cupom dentro do carrinho.`
+        );
+      }
+    } else {
+      lines.push(
+        '- Cupons: NÃO revele nem invente códigos de cupom. Se o cliente perguntar por desconto, informe os preços atuais acima e diga que caso possua um cupom promocional, pode aplicá-lo diretamente no carrinho.'
+      );
+    }
+  } catch {}
+
+  return lines;
+}
+
+function buildLiveStoreContextBlock({ messageText = '' } = {}) {
+  const entries = getLiveCatalogEntries();
+  const storeName = getSetting('store_name', 'WW SENSI') || 'WW SENSI';
+  const pixExp = getSettingNumber('pix_expiration_minutes', 15);
+  const cartCloseMin = getSettingNumber('cart_close_after_delivery_minutes', 10);
+  const ticketPanelCh = String(getSetting('ticket_panel_channel_id', '') || '').trim();
+  const ticketCats = (ticketService.getTicketCategories() || []).map((c) => c.label).filter(Boolean);
+
+  const lines = [
+    '[CATÁLOGO E OPERAÇÃO AO VIVO DA LOJA — FONTE OFICIAL DO BANCO DE DADOS]',
+    '- PRIORIDADE ABSOLUTA: para preços atuais, promoções, disponibilidade de estoque e modo de entrega, os dados abaixo SEMPRE vencem qualquer preço antigo escrito na base de texto.',
+    '- Nunca revele conteúdo interno de estoque, links de produto ou dados privados.',
+    `- Loja: ${storeName} | Expiração do Pix: ${pixExp} min | Fechamento do carrinho após entrega: ${cartCloseMin} min | Entrega simultânea na DM e no tópico do carrinho.${
+      ticketPanelCh ? ` | Canal de suporte/tickets: <#${ticketPanelCh}>.` : ''
+    }`,
+  ];
+
+  if (ticketCats.length > 0) {
+    lines.push(`- Categorias de ticket ativas: ${ticketCats.join(', ')}.`);
+  }
+
+  if (entries.length > 0) {
+    lines.push('- Produtos, preços atuais e estoque em tempo real:');
+    for (const e of entries) {
+      const chNote = e.panelChannelId ? ` | Vitrine: <#${e.panelChannelId}>` : '';
+      lines.push(`  * ${e.displayName}: ${e.priceFormatted} | ${e.stockText} | ${e.deliveryMode}${chNote}`);
+    }
+  }
+
+  lines.push(...buildCouponContextLines(messageText));
+  return lines.join('\n');
+}
+
+// -------------------- CONSULTA DE STAFF DO TITULAR DO ATENDIMENTO --------------------
+
 function buildStaffSystemContextBlock({ channelId, mode, speakerDiscordId, messageText = '' }) {
   const db = getDb();
   let ticket = null;
@@ -211,7 +365,6 @@ function buildStaffSystemContextBlock({ channelId, mode, speakerDiscordId, messa
     );
   }
 
-  // Pedidos recentes do titular (incluindo pendentes/cancelados recentes)
   let recentOrders = [];
   try {
     recentOrders = db
@@ -227,7 +380,6 @@ function buildStaffSystemContextBlock({ channelId, mode, speakerDiscordId, messa
       .all(customerDiscordId);
   } catch {}
 
-  // Se o cliente citou um PED-XXXX específico na mensagem, confere se pertence a ele
   const mentionedOrders = String(messageText || '').match(/\bPED-[A-Z0-9-]+\b/gi) || [];
   for (const rawPed of mentionedOrders.slice(0, 2)) {
     const cleanPed = rawPed.toUpperCase();
@@ -283,6 +435,18 @@ function buildStaffSystemContextBlock({ channelId, mode, speakerDiscordId, messa
     lines.push('- Pedidos do cliente: nenhuma compra registrada nesta conta.');
   }
 
+  if (dossier?.tickets?.length > 0) {
+    const prevTickets = dossier.tickets.filter((t) => !ticket || t.ticket_id !== ticket.ticket_id).slice(0, 3);
+    if (prevTickets.length > 0) {
+      lines.push('- Tickets anteriores deste cliente:');
+      for (const t of prevTickets) {
+        lines.push(
+          `  * #${t.ticket_id} | ${t.category_label} | Status: ${t.status}${t.close_reason ? ` | Encerramento: ${t.close_reason}` : ''}`
+        );
+      }
+    }
+  }
+
   if (dossier?.medCases?.length > 0) {
     lines.push('- Registros de MED do cliente:');
     for (const m of dossier.medCases.slice(0, 4)) {
@@ -292,7 +456,6 @@ function buildStaffSystemContextBlock({ channelId, mode, speakerDiscordId, messa
     }
   }
 
-  // Lista resumida de acessos Telegram gerais do cliente (caso tenha resgatado via estoque manual)
   if (dossier?.telegramAccesses?.length > 0) {
     lines.push('- Acessos recentes no Telegram vinculados a esta conta:');
     for (const tg of dossier.telegramAccesses.slice(0, 4)) {
@@ -318,6 +481,8 @@ function createGenBridge(mainClient) {
     isKnownSalesThread,
     getScheduleStatus,
     getCartDeliveryModeFromDb,
+    buildLivePricesForVerifier,
+    buildLiveStoreContextBlock,
     buildStaffSystemContextBlock,
 
     async setGenBotUserId(uid) {
@@ -353,7 +518,10 @@ function createGenBridge(mainClient) {
       return String(getSetting('log_gen_learning_channel_id', '') || process.env.LEARNING_CHANNEL_ID || '').trim();
     },
 
-    async closeTicketWithTranscript(channelId, { closedBy = 'GEN', reason = 'Atendimento concluído pela IA', sendRatingDm = true } = {}) {
+    async closeTicketWithTranscript(
+      channelId,
+      { closedBy = 'GEN', reason = 'Atendimento concluído pela IA', sendRatingDm = true } = {}
+    ) {
       return ticketService.closeTicketByChannelId(mainClient, channelId, {
         closedBy,
         reason,
