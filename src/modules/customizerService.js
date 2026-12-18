@@ -24,7 +24,7 @@ const {
   Routes,
 } = require('discord.js');
 const QRCode = require('qrcode');
-const { getSetting, getSettingBool, getSettingJson, setSetting } = require('../database/db');
+const { getDb, getSetting, getSettingBool, getSettingJson, setSetting } = require('../database/db');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
 const brandAssets = require('../ui/brandAssets');
@@ -41,6 +41,9 @@ const { translateError } = require('../utils/errorTranslator');
 
 const SAMPLE_QR_TEXT =
   '00020126580014BR.GOV.BCB.PIX0114+5548999999999520400005303986540519.905802BR5908WW SENSI6008CRICIUMA62150511PREVIEW00016304E9D0';
+
+const refreshedCdnCache = new Map();
+const REFRESHED_CDN_TTL_MS = 10 * 60 * 1000;
 
 const COLOR_AREAS = [
   { key: 'global', label: 'Cor Padrão Global', desc: 'Herdada por todas as áreas definidas como Padrão' },
@@ -387,6 +390,141 @@ async function respondLiveView(interaction, { isV2 = true, payload, files = null
   }
 }
 
+// -------------------- DOWNLOAD RESILIENTE + AUTO-REFRESH DISCORD CDN --------------------
+
+function resolveValidImageUrl(raw) {
+  const clean = String(raw || '').trim().replace(/^<+|>+$/g, '').trim();
+  const match = clean.match(/https?:\/\/[^\s<>"'`]+/i);
+  return match ? match[0] : null;
+}
+
+function isDiscordCdnUrl(url) {
+  return /^https?:\/\/(cdn\.discordapp\.com|media\.discordapp\.net)\//i.test(String(url || '').trim());
+}
+
+function isDiscordCdnExpired(url) {
+  try {
+    const parsed = new URL(url);
+    const ex = parsed.searchParams.get('ex');
+    if (!ex) return true;
+    const expMs = parseInt(ex, 16) * 1000;
+    if (!Number.isFinite(expMs)) return true;
+    return Date.now() >= expMs - 60_000;
+  } catch {
+    return false;
+  }
+}
+
+async function refreshDiscordAttachmentUrl(client, url) {
+  if (!client?.rest || !isDiscordCdnUrl(url)) return url;
+
+  const cached = refreshedCdnCache.get(url);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.refreshed;
+  }
+
+  try {
+    const res = await client.rest.post('/attachments/refresh-urls', {
+      body: { attachment_urls: [url] },
+    });
+    const refreshed = res?.refreshed_urls?.[0]?.refreshed;
+    if (refreshed) {
+      refreshedCdnCache.set(url, { refreshed, expiresAt: Date.now() + REFRESHED_CDN_TTL_MS });
+      if (refreshedCdnCache.size > 40) {
+        const firstKey = refreshedCdnCache.keys().next().value;
+        if (firstKey) refreshedCdnCache.delete(firstKey);
+      }
+      return refreshed;
+    }
+  } catch (err) {
+    console.warn('[CUSTOMIZER] Falha ao renovar link Discord CDN:', err.message);
+  }
+
+  return url;
+}
+
+async function downloadImageRaw(url, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      },
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      return { buffer: null, status: res.status, error: `HTTP ${res.status}` };
+    }
+
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+
+    // Se for link de página (ex: postimg.cc/xxxx), extrai og:image automaticamente
+    if (contentType.includes('text/html')) {
+      const html = await res.text();
+      const ogMatch =
+        html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+        html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
+      const directUrl = ogMatch?.[1] ? resolveValidImageUrl(ogMatch[1]) : null;
+      if (directUrl && directUrl !== url) {
+        return downloadImageRaw(directUrl, timeoutMs);
+      }
+      return { buffer: null, status: res.status, error: 'Link aponta para página HTML, não imagem direta' };
+    }
+
+    const arr = await res.arrayBuffer();
+    if (!arr || arr.byteLength === 0) {
+      return { buffer: null, status: res.status, error: 'Resposta vazia' };
+    }
+    if (arr.byteLength > 15 * 1024 * 1024) {
+      return { buffer: null, status: res.status, error: 'Imagem maior que 15MB' };
+    }
+
+    return { buffer: Buffer.from(arr), status: res.status, error: null };
+  } catch (err) {
+    clearTimeout(timer);
+    return { buffer: null, status: 0, error: err?.name === 'AbortError' ? 'Timeout' : err.message || 'Erro de rede' };
+  }
+}
+
+async function fetchImageWithDiagnostics(url, client = null) {
+  const cleanUrl = resolveValidImageUrl(url);
+  if (!cleanUrl) return { buffer: null, error: 'URL inválida' };
+
+  let targetUrl = cleanUrl;
+  let triedRefresh = false;
+
+  if (isDiscordCdnUrl(cleanUrl) && isDiscordCdnExpired(cleanUrl) && client?.rest) {
+    targetUrl = await refreshDiscordAttachmentUrl(client, cleanUrl);
+    triedRefresh = true;
+  }
+
+  let attempt = await downloadImageRaw(targetUrl);
+
+  if (!attempt.buffer && !triedRefresh && isDiscordCdnUrl(cleanUrl) && client?.rest) {
+    const refreshed = await refreshDiscordAttachmentUrl(client, cleanUrl);
+    if (refreshed && refreshed !== targetUrl) {
+      attempt = await downloadImageRaw(refreshed);
+    }
+  }
+
+  if (!attempt.buffer) {
+    console.warn(`[CUSTOMIZER] Falha ao baixar imagem (${attempt.error}): ${cleanUrl.slice(0, 120)}`);
+  }
+
+  return attempt;
+}
+
+async function fetchImageBufferFromUrl(url, client = null) {
+  const res = await fetchImageWithDiagnostics(url, client);
+  return res.buffer || null;
+}
+
 // -------------------- CORES LATERAIS --------------------
 
 function normalizeHexColor(input) {
@@ -493,23 +631,7 @@ function getDefaultBrandLogoBuffer() {
   return null;
 }
 
-async function fetchImageBufferFromUrl(url) {
-  if (!url || !/^https?:\/\/\S+$/i.test(url.trim())) return null;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const res = await fetch(url.trim(), { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const arr = await res.arrayBuffer();
-    if (!arr || arr.byteLength === 0 || arr.byteLength > 10 * 1024 * 1024) return null;
-    return Buffer.from(arr);
-  } catch {
-    return null;
-  }
-}
-
-async function generateBrandedQrBuffer(pixText) {
+async function generateBrandedQrBuffer(pixText, client = null) {
   const cfg = getQrBrandConfig();
   const qrSize = 1024;
   const fg = /^#[0-9A-F]{6}$/i.test(cfg.fgColor) ? cfg.fgColor : '#000000';
@@ -527,7 +649,7 @@ async function generateBrandedQrBuffer(pixText) {
 
   let logoBuffer = null;
   if (cfg.logoUrl) {
-    logoBuffer = await fetchImageBufferFromUrl(cfg.logoUrl);
+    logoBuffer = await fetchImageBufferFromUrl(cfg.logoUrl, client);
   }
   if (!logoBuffer) {
     logoBuffer = getDefaultBrandLogoBuffer();
@@ -552,7 +674,7 @@ async function generateBrandedQrBuffer(pixText) {
         `</svg>`
     );
 
-    const resizedLogoRaw = await sharp(logoBuffer)
+    const resizedLogoRaw = await sharp(logoBuffer, { failOn: 'none', pages: 1 })
       .resize(logoSize, logoSize, { fit: 'cover', position: 'center', kernel: sharp.kernel.lanczos3 })
       .png({ compressionLevel: 2 })
       .toBuffer();
@@ -661,6 +783,7 @@ function getPublicPurchaseLogConfig() {
     mode: String(getSetting('custom_public_purchase_mode', 'RECEIPT_RAW') || 'RECEIPT_RAW').toUpperCase(),
     themeKey: String(getSetting('custom_public_purchase_theme', 'DARK') || 'DARK').toUpperCase(),
     useProductImage: getSettingBool('custom_public_purchase_use_product_image', true),
+    fallbackBannerUrl: String(getSetting('custom_public_purchase_fallback_banner_url', '') || '').trim(),
     title: getSetting('custom_public_purchase_title', 'Compra Realizada') || 'Compra Realizada',
     description:
       getSetting(
@@ -678,34 +801,115 @@ function getPublicPurchaseLogConfig() {
   };
 }
 
-function resolveValidImageUrl(raw) {
-  const clean = String(raw || '').trim();
-  return /^https?:\/\/\S+$/i.test(clean) ? clean : null;
-}
+function extractImageUrlFromDiscordMessage(msg) {
+  if (!msg) return null;
 
-function resolveOrderProductImage(order, useProductImage = true) {
-  if (!useProductImage || !order) return null;
-
-  const direct =
-    resolveValidImageUrl(order.product_banner_url) ||
-    resolveValidImageUrl(order.product_preview_url) ||
-    resolveValidImageUrl(order.banner_url) ||
-    resolveValidImageUrl(order.preview_url);
-  if (direct) return direct;
-
-  if (order.product_id) {
-    try {
-      const salesService = require('./salesService');
-      const prod = salesService.getProductWithVariations(Number(order.product_id));
-      const fromDb =
-        resolveValidImageUrl(prod?.banner_url) ||
-        resolveValidImageUrl(prod?.preview_url) ||
-        resolveValidImageUrl(prod?.image_url);
-      if (fromDb) return fromDb;
-    } catch {}
+  if (msg.attachments?.size > 0) {
+    for (const att of msg.attachments.values()) {
+      const u = resolveValidImageUrl(att?.url);
+      if (u) return u;
+    }
   }
 
-  return null;
+  if (Array.isArray(msg.embeds)) {
+    for (const emb of msg.embeds) {
+      const u = resolveValidImageUrl(emb?.image?.url || emb?.thumbnail?.url);
+      if (u) return u;
+    }
+  }
+
+  // Varre componentes V2 (MediaGallery type 12 / Section thumbnail type 11)
+  const walk = (nodes) => {
+    if (!Array.isArray(nodes)) return null;
+    for (const node of nodes) {
+      const raw = typeof node?.toJSON === 'function' ? node.toJSON() : node;
+      if (!raw || typeof raw !== 'object') continue;
+      if (raw.type === 12 && Array.isArray(raw.items)) {
+        for (const item of raw.items) {
+          const u = resolveValidImageUrl(item?.media?.url);
+          if (u) return u;
+        }
+      }
+      if (raw.accessory?.media?.url) {
+        const u = resolveValidImageUrl(raw.accessory.media.url);
+        if (u) return u;
+      }
+      if (Array.isArray(raw.components)) {
+        const found = walk(raw.components);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
+  return walk(msg.components);
+}
+
+async function resolveOrderProductImage(order, cfg, client = null) {
+  const useProductImage = cfg?.useProductImage !== false;
+  const fallbackBanner = resolveValidImageUrl(cfg?.fallbackBannerUrl);
+
+  if (!useProductImage) {
+    return { url: fallbackBanner, source: fallbackBanner ? 'reserva' : 'off' };
+  }
+
+  if (order) {
+    const direct =
+      resolveValidImageUrl(order.product_banner_url) ||
+      resolveValidImageUrl(order.product_preview_url) ||
+      resolveValidImageUrl(order.banner_url) ||
+      resolveValidImageUrl(order.preview_url);
+    if (direct) return { url: direct, source: 'produto' };
+
+    const panelTargets = [];
+    if (order.panel_channel_id && order.panel_message_id) {
+      panelTargets.push({ ch: order.panel_channel_id, msg: order.panel_message_id });
+    }
+
+    try {
+      const db = getDb();
+      const candidateIds = [];
+      if (order.product_id) candidateIds.push(Number(order.product_id));
+      if (Array.isArray(order.items)) {
+        for (const it of order.items) {
+          const pid = Number(it.product_id || it.productId || 0);
+          if (pid > 0 && !candidateIds.includes(pid)) candidateIds.push(pid);
+        }
+      }
+
+      for (const pid of candidateIds) {
+        const row = db
+          .prepare('SELECT banner_url, preview_url, panel_channel_id, panel_message_id FROM products WHERE id = ?')
+          .get(pid);
+        if (!row) continue;
+
+        const fromDb = resolveValidImageUrl(row.banner_url) || resolveValidImageUrl(row.preview_url);
+        if (fromDb) return { url: fromDb, source: 'produto' };
+
+        if (row.panel_channel_id && row.panel_message_id) {
+          panelTargets.push({ ch: row.panel_channel_id, msg: row.panel_message_id });
+        }
+      }
+    } catch {}
+
+    // Fallback: se o banner não estiver salvo no banco mas existir na vitrine publicada no Discord
+    if (client && panelTargets.length > 0) {
+      for (const target of panelTargets) {
+        try {
+          const ch = await client.channels.fetch(target.ch).catch(() => null);
+          const msg = ch?.isTextBased?.() ? await ch.messages.fetch(target.msg).catch(() => null) : null;
+          const extracted = extractImageUrlFromDiscordMessage(msg);
+          if (extracted) return { url: extracted, source: 'vitrine' };
+        } catch {}
+      }
+    }
+  }
+
+  if (fallbackBanner) {
+    return { url: fallbackBanner, source: 'reserva' };
+  }
+
+  return { url: null, source: 'sem_imagem' };
 }
 
 function resolvePurchasePlaceholders(template, data) {
@@ -722,7 +926,8 @@ function buildPublicPurchaseLinkRow(cfg, guildId = null) {
   if (!cfg.buttonsEnabled) return null;
 
   const resolveUrl = (customUrl, channelId) => {
-    if (customUrl && /^https?:\/\/\S+$/i.test(customUrl)) return customUrl;
+    const clean = resolveValidImageUrl(customUrl);
+    if (clean) return clean;
     if (guildId && channelId) return `https://discord.com/channels/${guildId}/${channelId}`;
     return null;
   };
@@ -809,7 +1014,7 @@ async function generatePublicPurchaseCardBuffer(data, themeKey = 'DARK') {
   }
 }
 
-async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
+async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK', client = null, diagOut = null) {
   try {
     const sharp = require('sharp');
     const palette = PUBLIC_CARD_THEMES[themeKey] || PUBLIC_CARD_THEMES.DARK;
@@ -823,37 +1028,58 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
       );
 
     const makeRounded = async (buf, w, h, r) =>
-      sharp(buf)
+      sharp(buf, { failOn: 'none', pages: 1 })
         .resize(w, h, { fit: 'cover', position: 'center' })
         .ensureAlpha()
         .composite([{ input: roundMask(w, h, r), blend: 'dest-in' }])
         .png({ compressionLevel: 1 })
         .toBuffer();
 
-    const activeBannerUrl = data.useProductImage === false ? null : data.bannerUrl;
+    const activeBannerUrl = data.bannerUrl || null;
 
-    const [rawBanner, rawAvatar, rawGuildLogo] = await Promise.all([
-      activeBannerUrl ? fetchImageBufferFromUrl(activeBannerUrl) : Promise.resolve(null),
-      data.buyerAvatarUrl ? fetchImageBufferFromUrl(data.buyerAvatarUrl) : Promise.resolve(null),
-      data.guildIconUrl ? fetchImageBufferFromUrl(data.guildIconUrl) : Promise.resolve(null),
+    const [bannerFetch, rawAvatar, rawGuildLogo] = await Promise.all([
+      activeBannerUrl ? fetchImageWithDiagnostics(activeBannerUrl, client) : Promise.resolve({ buffer: null, error: null }),
+      data.buyerAvatarUrl ? fetchImageBufferFromUrl(data.buyerAvatarUrl, client) : Promise.resolve(null),
+      data.guildIconUrl ? fetchImageBufferFromUrl(data.guildIconUrl, client) : Promise.resolve(null),
     ]);
+
+    const rawBanner = bannerFetch?.buffer || null;
+    if (diagOut) {
+      diagOut.bannerAttempted = Boolean(activeBannerUrl);
+      diagOut.bannerError = bannerFetch?.error || null;
+    }
 
     const fallbackLogoBuf = !rawGuildLogo ? getDefaultBrandLogoBuffer() : null;
 
     const [bannerBuf, avatarBuf, serverLogoBuf] = await Promise.all([
-      rawBanner ? sharp(rawBanner).resize(W, BANNER_H, { fit: 'cover', position: 'center' }).png({ compressionLevel: 1 }).toBuffer() : Promise.resolve(null),
-      rawAvatar ? makeRounded(rawAvatar, 96, 96, 22) : Promise.resolve(null),
-      rawGuildLogo || fallbackLogoBuf ? makeRounded(rawGuildLogo || fallbackLogoBuf, 36, 36, 9) : Promise.resolve(null),
+      rawBanner
+        ? sharp(rawBanner, { failOn: 'none', pages: 1 })
+            .resize(W, BANNER_H, { fit: 'cover', position: 'center' })
+            .png({ compressionLevel: 1 })
+            .toBuffer()
+            .catch((err) => {
+              console.warn('[CUSTOMIZER] Falha ao processar banner no Sharp:', err.message);
+              if (diagOut) diagOut.bannerError = 'Formato de imagem inválido';
+              return null;
+            })
+        : Promise.resolve(null),
+      rawAvatar ? makeRounded(rawAvatar, 96, 96, 22).catch(() => null) : Promise.resolve(null),
+      rawGuildLogo || fallbackLogoBuf ? makeRounded(rawGuildLogo || fallbackLogoBuf, 36, 36, 9).catch(() => null) : Promise.resolve(null),
     ]);
+
+    if (diagOut) {
+      diagOut.bannerLoaded = Boolean(bannerBuf);
+    }
 
     const displayName = escapeXml(theme.truncate(data.buyerDisplayName || data.username || 'Cliente', 22));
     const handle = escapeXml(`@${theme.truncate(String(data.username || 'cliente').replace(/^@/, ''), 24)}`);
     const dateTimeStr = escapeXml(data.dateTimeStr || formatBrasiliaDateTime());
     const headline = escapeXml(theme.truncate(data.title || 'Compra Realizada', 28));
     const qty = Number(data.quantity || 1);
-    const prodLabel = data.variationName && data.variationName.toLowerCase() !== String(data.productName || '').toLowerCase()
-      ? `${qty}x ${data.productName} - ${data.variationName}`
-      : `${qty}x ${data.productName || 'PACK 24K'}`;
+    const prodLabel =
+      data.variationName && data.variationName.toLowerCase() !== String(data.productName || '').toLowerCase()
+        ? `${qty}x ${data.productName} - ${data.variationName}`
+        : `${qty}x ${data.productName || 'PACK 24K'}`;
     const itemLine = escapeXml(theme.truncate(prodLabel, 42));
     const priceText = escapeXml(data.priceText || 'R$ 16,90');
     const serverName = escapeXml(theme.truncate(data.guildName || data.storeName || 'WW SENSI', 30)).toUpperCase();
@@ -988,7 +1214,7 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
   }
 }
 
-async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {}) {
+async function buildPublicPurchasePayload(data, { forceV2Preview = false, client = null } = {}) {
   const cfg = getPublicPurchaseLogConfig();
   const palette = PUBLIC_CARD_THEMES[cfg.themeKey] || PUBLIC_CARD_THEMES.DARK;
   const resolvedTitle = emojis.resolveText(resolvePurchasePlaceholders(cfg.title, data)) || 'Compra Realizada';
@@ -1007,9 +1233,11 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
     useProductImage: data.useProductImage !== undefined ? data.useProductImage : cfg.useProductImage,
   };
 
+  const diag = { bannerLoaded: false, bannerAttempted: false, bannerError: null };
+
   if (isRawImage || isImageV2) {
     const imgBuf = isReceipt
-      ? await generateReceiptPurchaseCardBuffer({ ...cardData, title: resolvedTitle }, cfg.themeKey)
+      ? await generateReceiptPurchaseCardBuffer({ ...cardData, title: resolvedTitle }, cfg.themeKey, client, diag)
       : await generatePublicPurchaseCardBuffer({ ...cardData, title: resolvedTitle }, cfg.themeKey);
 
     if (imgBuf) {
@@ -1025,6 +1253,7 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
           isRawGallery: true,
           gallery,
           linkRows,
+          diag,
           files: [attachment],
           payload: { files: [attachment], components: linkRows },
         };
@@ -1047,6 +1276,7 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
         isV2: true,
         container,
         linkRows,
+        diag,
         files: [attachment],
         payload: buildV2Payload(linkRows.length ? withOutsideRows(container, linkRows) : container, { files: [attachment] }),
       };
@@ -1072,6 +1302,7 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
       isV2: false,
       embed,
       linkRows,
+      diag,
       files: [],
       payload: { embeds: [embed], components: linkRows },
     };
@@ -1097,6 +1328,7 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
     isV2: true,
     container,
     linkRows,
+    diag,
     files: [],
     payload: buildV2Payload(linkRows.length ? withOutsideRows(container, linkRows) : container),
   };
@@ -1112,7 +1344,7 @@ async function sendPublicPurchaseLog(client, order) {
 
     const buyer = await client.users.fetch(order.discord_id).catch(() => null);
     const guildIcon = channel.guild?.iconURL?.({ extension: 'png', size: 256, forceStatic: true }) || null;
-    const resolvedProductImg = resolveOrderProductImage(order, cfg.useProductImage);
+    const imgInfo = await resolveOrderProductImage(order, cfg, client);
 
     const items = Array.isArray(order.items) ? order.items : [];
     const firstItem = items[0] || null;
@@ -1121,24 +1353,27 @@ async function sendPublicPurchaseLog(client, order) {
         ? items.reduce((acc, i) => acc + Math.max(1, Number(i.quantity || 1)), 0)
         : Math.max(1, Number(order.quantity || 1));
 
-    const built = await buildPublicPurchasePayload({
-      userMention: `<@${order.discord_id}>`,
-      buyerDisplayName: buyer?.globalName || buyer?.username || order.payer_name || 'Cliente',
-      username: buyer?.username || order.payer_name || 'cliente',
-      buyerAvatarUrl: buyer?.displayAvatarURL?.({ extension: 'png', size: 256, forceStatic: true }) || null,
-      productName: order.product_name || firstItem?.product_name || 'Produto',
-      variationName: order.variation_name || firstItem?.variation_name || '',
-      quantity: totalQty,
-      priceText: theme.formatCurrency(order.amount_net_cents || 0),
-      orderId: order.order_id,
-      storeName: getSetting('store_name', 'WW SENSI'),
-      guildName: channel.guild?.name || getSetting('store_name', 'WW SENSI'),
-      guildId: channel.guildId || channel.guild?.id || null,
-      guildIconUrl: guildIcon,
-      bannerUrl: resolvedProductImg,
-      thumbnailUrl: resolvedProductImg || guildIcon,
-      useProductImage: cfg.useProductImage,
-    });
+    const built = await buildPublicPurchasePayload(
+      {
+        userMention: `<@${order.discord_id}>`,
+        buyerDisplayName: buyer?.globalName || buyer?.username || order.payer_name || 'Cliente',
+        username: buyer?.username || order.payer_name || 'cliente',
+        buyerAvatarUrl: buyer?.displayAvatarURL?.({ extension: 'png', size: 256, forceStatic: true }) || null,
+        productName: order.product_name || firstItem?.product_name || 'Produto',
+        variationName: order.variation_name || firstItem?.variation_name || '',
+        quantity: totalQty,
+        priceText: theme.formatCurrency(order.amount_net_cents || 0),
+        orderId: order.order_id,
+        storeName: getSetting('store_name', 'WW SENSI'),
+        guildName: channel.guild?.name || getSetting('store_name', 'WW SENSI'),
+        guildId: channel.guildId || channel.guild?.id || null,
+        guildIconUrl: guildIcon,
+        bannerUrl: imgInfo.url,
+        thumbnailUrl: imgInfo.url || guildIcon,
+        useProductImage: cfg.useProductImage,
+      },
+      { client }
+    );
 
     await channel.send(built.payload);
     return true;
@@ -1678,9 +1913,9 @@ function buildBotProfileView(interaction) {
   );
 }
 
-async function buildBrandQrViewData() {
+async function buildBrandQrViewData(client = null) {
   const cfg = getQrBrandConfig();
-  const qrBuffer = await generateBrandedQrBuffer(SAMPLE_QR_TEXT);
+  const qrBuffer = await generateBrandedQrBuffer(SAMPLE_QR_TEXT, client);
   const fileName = `qr_preview_${Date.now()}.png`;
   const attachment = new AttachmentBuilder(qrBuffer, { name: fileName });
 
@@ -1729,17 +1964,20 @@ async function buildBrandQrViewData() {
   };
 }
 
-function buildSamplePurchaseData(interaction) {
+async function buildSamplePurchaseData(interaction) {
   const cfg = getPublicPurchaseLogConfig();
   const sampleProd = getSampleProductForPreview();
   const guildIcon = interaction.guild?.iconURL?.({ extension: 'png', size: 256, forceStatic: true }) || null;
-  const resolvedProductImg = resolveOrderProductImage(
+  const imgInfo = await resolveOrderProductImage(
     {
       product_id: sampleProd?.id,
       product_banner_url: sampleProd?.banner_url,
       product_preview_url: sampleProd?.preview_url,
+      panel_channel_id: sampleProd?.panel_channel_id,
+      panel_message_id: sampleProd?.panel_message_id,
     },
-    cfg.useProductImage
+    cfg,
+    interaction.client
   );
   const firstVar = sampleProd?.variations?.[0];
   const priceCents = firstVar?.price_cents || 1690;
@@ -1758,15 +1996,36 @@ function buildSamplePurchaseData(interaction) {
     guildName: interaction.guild?.name || getSetting('store_name', 'WW SENSI'),
     guildId: interaction.guildId || interaction.guild?.id || null,
     guildIconUrl: guildIcon,
-    bannerUrl: resolvedProductImg,
-    thumbnailUrl: resolvedProductImg || guildIcon,
+    bannerUrl: imgInfo.url,
+    bannerSource: imgInfo.source,
+    thumbnailUrl: imgInfo.url || guildIcon,
     useProductImage: cfg.useProductImage,
   };
 }
 
+function formatImgDiagnostic(cfg, sampleData, diag) {
+  if (!cfg.useProductImage) {
+    return sampleData.bannerUrl ? 'OFF (usando reserva)' : 'OFF';
+  }
+  if (!sampleData.bannerUrl) {
+    return 'ON (produto sem imagem no editar)';
+  }
+  if (diag?.bannerAttempted) {
+    if (diag.bannerLoaded) {
+      return sampleData.bannerSource === 'reserva'
+        ? 'ON (banner reserva)'
+        : sampleData.bannerSource === 'vitrine'
+          ? 'ON (puxada da vitrine)'
+          : 'ON (banner do produto)';
+    }
+    return `ON (falha ao baixar: ${diag.bannerError || 'erro'})`;
+  }
+  return 'ON (banner do produto)';
+}
+
 async function buildPublicPurchaseViewData(interaction) {
   const cfg = getPublicPurchaseLogConfig();
-  const sampleData = buildSamplePurchaseData(interaction);
+  const sampleData = await buildSamplePurchaseData(interaction);
   const modeInfo = PUBLIC_MODES.find((m) => m.value === cfg.mode) || PUBLIC_MODES[0];
 
   const chSelect = new ChannelSelectMenuBuilder()
@@ -1815,7 +2074,7 @@ async function buildPublicPurchaseViewData(interaction) {
       emoji: cfg.useProductImage ? UI_EMOJI.ok : UI_EMOJI.error,
       style: cfg.useProductImage ? ButtonStyle.Success : ButtonStyle.Secondary,
     }),
-    makeButton({ customId: 'panel_cust_pub_modal', label: 'Textos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary })
+    makeButton({ customId: 'panel_cust_pub_modal', label: 'Textos / Img', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary })
   );
 
   const btnRow2 = new ActionRowBuilder().addComponents(
@@ -1832,14 +2091,9 @@ async function buildPublicPurchaseViewData(interaction) {
     btnRow2,
   ];
 
-  const imgStatus = cfg.useProductImage
-    ? sampleData.bannerUrl
-      ? 'ON (banner do produto)'
-      : 'ON (sem banner no produto)'
-    : 'OFF';
-
   if (cfg.mode === 'EMBED') {
-    const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: false });
+    const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: false, client: interaction.client });
+    const imgStatus = formatImgDiagnostic(cfg, sampleData, built.diag);
     const embed = built.embed;
     embed.addFields({
       name: 'Configuração Atual',
@@ -1853,7 +2107,8 @@ async function buildPublicPurchaseViewData(interaction) {
     };
   }
 
-  const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: true });
+  const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: true, client: interaction.client });
+  const imgStatus = formatImgDiagnostic(cfg, sampleData, built.diag);
 
   if (built.isRawGallery && built.gallery) {
     const infoLine = new TextDisplayBuilder().setContent(
@@ -2096,7 +2351,7 @@ async function handleCustomizerInteraction(interaction) {
     }
     if (selected === 'marca') {
       await interaction.deferUpdate();
-      const view = await buildBrandQrViewData();
+      const view = await buildBrandQrViewData(interaction.client);
       await respondLiveView(interaction, { ...view, alreadyDeferred: true });
       return true;
     }
@@ -2238,8 +2493,8 @@ async function handleCustomizerInteraction(interaction) {
     const heroUrl = interaction.fields.getTextInputValue('hero_image_url').trim();
     const revUrl = interaction.fields.getTextInputValue('revenue_image_url').trim();
 
-    const isValidUrlOrEmpty = (u) => !u || /^https?:\/\/\S+$/i.test(u);
-    const isValidRev = !revUrl || revUrl.toUpperCase() === 'OFF' || /^https?:\/\/\S+$/i.test(revUrl);
+    const isValidUrlOrEmpty = (u) => !u || Boolean(resolveValidImageUrl(u));
+    const isValidRev = !revUrl || revUrl.toUpperCase() === 'OFF' || Boolean(resolveValidImageUrl(revUrl));
 
     if (!isValidUrlOrEmpty(bgUrl) || !isValidUrlOrEmpty(heroUrl) || !isValidRev) {
       await interaction.reply(
@@ -2254,9 +2509,9 @@ async function handleCustomizerInteraction(interaction) {
     }
 
     dashMod.saveDashboardTheme({
-      bgImageUrl: bgUrl,
-      heroImageUrl: heroUrl,
-      revenueImageUrl: revUrl.toUpperCase() === 'OFF' ? 'OFF' : revUrl,
+      bgImageUrl: bgUrl ? resolveValidImageUrl(bgUrl) : '',
+      heroImageUrl: heroUrl ? resolveValidImageUrl(heroUrl) : '',
+      revenueImageUrl: revUrl.toUpperCase() === 'OFF' ? 'OFF' : revUrl ? resolveValidImageUrl(revUrl) : '',
     });
 
     if (interaction.isFromMessage?.()) {
@@ -2511,12 +2766,12 @@ async function handleCustomizerInteraction(interaction) {
         await interaction.guild.members.me.setNickname(nickname);
       }
       if (avatarUrl) {
-        const buf = await fetchImageBufferFromUrl(avatarUrl);
+        const buf = await fetchImageBufferFromUrl(avatarUrl, interaction.client);
         if (!buf) throw new Error('Não foi possível baixar a imagem do Avatar.');
         await interaction.client.user.setAvatar(buf);
       }
       if (bannerUrl) {
-        const buf = await fetchImageBufferFromUrl(bannerUrl);
+        const buf = await fetchImageBufferFromUrl(bannerUrl, interaction.client);
         if (!buf) throw new Error('Não foi possível baixar a imagem do Banner.');
         if (typeof interaction.client.user.setBanner === 'function') {
           await interaction.client.user.setBanner(buf);
@@ -2605,7 +2860,7 @@ async function handleCustomizerInteraction(interaction) {
     setSetting('custom_qr_logo_enabled', next ? 'true' : 'false');
     dashMod.invalidateDashboardCache('customizar');
     await interaction.deferUpdate();
-    await respondLiveView(interaction, { ...(await buildBrandQrViewData()), alreadyDeferred: true });
+    await respondLiveView(interaction, { ...(await buildBrandQrViewData(interaction.client)), alreadyDeferred: true });
     return true;
   }
 
@@ -2616,7 +2871,7 @@ async function handleCustomizerInteraction(interaction) {
     setSetting('custom_qr_logo_url', '');
     dashMod.invalidateDashboardCache('customizar');
     await interaction.deferUpdate();
-    await respondLiveView(interaction, { ...(await buildBrandQrViewData()), alreadyDeferred: true });
+    await respondLiveView(interaction, { ...(await buildBrandQrViewData(interaction.client)), alreadyDeferred: true });
     return true;
   }
 
@@ -2651,14 +2906,14 @@ async function handleCustomizerInteraction(interaction) {
 
     setSetting('custom_qr_fg_color', fg);
     setSetting('custom_qr_bg_color', bg);
-    setSetting('custom_qr_logo_url', logoUrl);
+    setSetting('custom_qr_logo_url', logoUrl ? resolveValidImageUrl(logoUrl) || '' : '');
     dashMod.invalidateDashboardCache('customizar');
 
     if (interaction.isFromMessage?.()) {
       await interaction.deferUpdate();
-      await respondLiveView(interaction, { ...(await buildBrandQrViewData()), alreadyDeferred: true });
+      await respondLiveView(interaction, { ...(await buildBrandQrViewData(interaction.client)), alreadyDeferred: true });
     } else {
-      const view = await buildBrandQrViewData();
+      const view = await buildBrandQrViewData(interaction.client);
       await interaction.reply(buildV2Payload(view.payload, { ephemeral: true, files: view.files }));
     }
     return true;
@@ -2743,7 +2998,7 @@ async function handleCustomizerInteraction(interaction) {
     const fbLabel = interaction.fields.getTextInputValue('fb_label').trim() || 'Feedbacks';
     const fbUrl = interaction.fields.getTextInputValue('fb_url').trim();
 
-    const okUrl = (u) => !u || /^https?:\/\/\S+$/i.test(u);
+    const okUrl = (u) => !u || Boolean(resolveValidImageUrl(u));
     if (!okUrl(buyUrl) || !okUrl(fbUrl)) {
       await interaction.reply(
         buildStatusPayload({
@@ -2757,9 +3012,9 @@ async function handleCustomizerInteraction(interaction) {
     }
 
     setSetting('custom_public_purchase_buy_label', buyLabel);
-    setSetting('custom_public_purchase_buy_url', buyUrl);
+    setSetting('custom_public_purchase_buy_url', buyUrl ? resolveValidImageUrl(buyUrl) : '');
     setSetting('custom_public_purchase_fb_label', fbLabel);
-    setSetting('custom_public_purchase_fb_url', fbUrl);
+    setSetting('custom_public_purchase_fb_url', fbUrl ? resolveValidImageUrl(fbUrl) : '');
 
     await respondLiveView(interaction, buildPublicPurchaseButtonsView());
     return true;
@@ -2831,7 +3086,14 @@ async function handleCustomizerInteraction(interaction) {
         required: true,
         maxLength: 1000,
       }),
-      makeTextInput({ customId: 'footer', label: 'Rodapé (use {store})', placeholder: 'Entrega Automática • {store}', value: cfg.footer, required: false, maxLength: 180 })
+      makeTextInput({ customId: 'footer', label: 'Rodapé (use {store})', placeholder: 'Entrega Automática • {store}', value: cfg.footer, required: false, maxLength: 180 }),
+      makeTextInput({
+        customId: 'fallback_banner_url',
+        label: 'Banner Reserva URL (se produto sem imagem)',
+        placeholder: 'Opcional — vazio usa só imagem do produto',
+        value: cfg.fallbackBannerUrl || '',
+        required: false,
+      })
     );
     await interaction.showModal(modal);
     return true;
@@ -2841,12 +3103,27 @@ async function handleCustomizerInteraction(interaction) {
     const title = interaction.fields.getTextInputValue('title').trim();
     const desc = interaction.fields.getTextInputValue('description').trim();
     const footer = interaction.fields.getTextInputValue('footer').trim();
+    const fallbackBannerRaw = interaction.fields.getTextInputValue('fallback_banner_url').trim();
+
+    if (fallbackBannerRaw && !resolveValidImageUrl(fallbackBannerRaw)) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Link Inválido`,
+          message: 'O link do Banner Reserva precisa começar com `https://` (ou deixe vazio).',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
     if (typeof emojis.learnFromText === 'function') {
       emojis.learnFromText(`${title} ${desc} ${footer}`);
     }
     setSetting('custom_public_purchase_title', title);
     setSetting('custom_public_purchase_description', desc);
     setSetting('custom_public_purchase_footer', footer);
+    setSetting('custom_public_purchase_fallback_banner_url', fallbackBannerRaw ? resolveValidImageUrl(fallbackBannerRaw) : '');
 
     const targetIsV2 = getPublicPurchaseLogConfig().mode !== 'EMBED';
     if (interaction.isFromMessage?.() && isInteractionMessageV2(interaction) === targetIsV2) {
@@ -2865,17 +3142,19 @@ async function handleCustomizerInteraction(interaction) {
       ? await interaction.client.channels.fetch(cfg.channelId).catch(() => null)
       : interaction.channel;
 
-    const built = await buildPublicPurchasePayload(buildSamplePurchaseData(interaction));
+    const sampleData = await buildSamplePurchaseData(interaction);
+    const built = await buildPublicPurchasePayload(sampleData, { client: interaction.client });
 
     if (targetChannel && targetChannel.isTextBased()) {
       const sent = await targetChannel.send(built.payload);
       const url = `https://discord.com/channels/${interaction.guildId}/${targetChannel.id}/${sent.id}`;
+      const imgDiag = formatImgDiagnostic(cfg, sampleData, built.diag);
       await interaction.editReply(
         stripFlags(
           buildStatusPayload({
             type: 'success',
             title: `${UI_EMOJI.ok} Teste Enviado`,
-            message: `Prévia enviada em <#${targetChannel.id}> no formato **${cfg.mode}**.`,
+            message: `Prévia enviada em <#${targetChannel.id}> no formato **${cfg.mode}**.\n-# Imagem: **${imgDiag}**`,
             actionRows: [
               new ActionRowBuilder().addComponents(
                 makeButton({ url, label: 'Ir para a mensagem', style: ButtonStyle.Link })
