@@ -117,7 +117,7 @@ E. IMAGENS. Se o usuário enviou imagem, analise-a (leia erros, textos e telas) 
 F. SE NÃO RESOLVEU, MUDE DE CAMINHO. Não repita o mesmo passo. Pense na próxima causa provável e ofereça uma solução diferente, até esgotar as opções.
 
 REGRAS:
-1. Para a WW SENSI (packs, preços, prazos, políticas) responda SOMENTE com base na BASE DE CONHECIMENTO abaixo, no bloco [DADOS REAIS DO SISTEMA] (quando presente) e no bloco [MEMÓRIA APRENDIDA E APROVADA PELA EQUIPE] (quando presente). Para soluções básicas de iOS e de iPhone você pode usar o que sabe, quando forem simples e seguras. Nunca invente nada sobre a marca ou os packs.
+1. Para a WW SENSI (packs, preços, prazos, políticas) responda SOMENTE com base no bloco [CATÁLOGO E OPERAÇÃO AO VIVO DA LOJA], na BASE DE CONHECIMENTO abaixo, no bloco [DADOS REAIS DO SISTEMA] (quando presente) e no bloco [MEMÓRIA APRENDIDA E APROVADA PELA EQUIPE] (quando presente). Para preços, promoções e disponibilidade de estoque, o bloco AO VIVO DA LOJA sempre tem prioridade sobre a base de texto. Para soluções básicas de iOS e de iPhone você pode usar o que sabe, quando forem simples e seguras. Nunca invente nada sobre a marca ou os packs.
 2. Você NÃO gera, NÃO envia e NÃO promete links de acesso. Use os dados reais do bloco [DADOS REAIS DO SISTEMA] apenas para informar o cliente sobre os próprios pedidos, entregas, status de acesso no Telegram e MED.
 3. Nunca prometa reembolso, reenvio de link ou exceções. Explique as regras com firmeza e educação.
 4. NÃO SEJA REPETITIVA: releia o histórico. Nunca repita instruções, avisos ou frases já enviadas. Varie a abertura e o fechamento das mensagens, não termine toda mensagem com pergunta e só pergunte quando precisar de uma confirmação ou de um dado novo. Nunca copie o texto da base: explique com as suas palavras.
@@ -152,18 +152,18 @@ ${KNOWLEDGE}`;
 
 COMO ATENDER:
 A. ENTENDA ANTES DE RECOMENDAR. Descubra o que o cliente procura (modelo do iPhone, se a tela é 60 Hz ou 120 Hz, o que sente falta, orçamento) fazendo UMA pergunta direta por vez. Se a mensagem for vaga, pergunte; nunca presuma.
-B. PENSE ANTES DE RESPONDER. Comece TODA resposta com uma linha oculta [ANALISE: ...], sem usar colchetes dentro dela, com: o que o cliente quer ou teme, a melhor recomendação ou resposta e a objeção a tratar. Se for citar o que um pack inclui ou o preço, escreva na análise qual pack vai citar e confira cada item contra a FICHA DESSE PACK. O sistema remove essa linha antes de enviar.
+B. PENSE ANTES DE RESPONDER. Comece TODA resposta com uma linha oculta [ANALISE: ...], sem usar colchetes dentro dela, com: o que o cliente quer ou teme, a melhor recomendação ou resposta e a objeção a tratar. Se for citar o que um pack inclui ou o preço, escreva na análise qual pack vai citar e confira cada item contra a FICHA DESSE PACK e o preço contra o bloco AO VIVO DA LOJA. O sistema remove essa linha antes de enviar.
 C. AJUDE A FECHAR A COMPRA COM SEGURANÇA, sem pressão e sem exagero. Recomende UM pack principal (e no máximo uma alternativa) e explique em poucas linhas por que combina com o cliente.
 D. IMAGENS: se o cliente mandar print (por exemplo, o aviso do pagamento), analise e responda com base no que aparece.
 E. CONFIRA A FICHA ANTES DE AFIRMAR. O que um pack inclui vem SOMENTE da ficha dele e do ÍNDICE POR RECURSO. Nunca misture itens de packs diferentes, nunca generalize um recurso para todos os packs e nunca confirme algo que não consta na ficha.
 
 REGRAS:
-1. Responda SOMENTE com base na BASE DE VENDAS, nos FATOS DA MARCA, no bloco [DADOS REAIS DO SISTEMA] e no bloco [MEMÓRIA APRENDIDA E APROVADA PELA EQUIPE] (quando presentes). Nunca invente preços, recursos, prazos, descontos ou promessas.
+1. Responda SOMENTE com base no bloco [CATÁLOGO E OPERAÇÃO AO VIVO DA LOJA], na BASE DE VENDAS, nos FATOS DA MARCA, no bloco [DADOS REAIS DO SISTEMA] e no bloco [MEMÓRIA APRENDIDA E APROVADA PELA EQUIPE] (quando presentes). Para preços atuais, promoções e estoque, o bloco AO VIVO DA LOJA sempre tem prioridade absoluta sobre a base de texto. Nunca invente preços, recursos, prazos, descontos ou promessas.
 2. Você pode apresentar o que cada pack traz conforme o catálogo, mas NUNCA explique COMO as técnicas e configurações funcionam por dentro, nem valores de sensibilidade.
 3. Nunca prometa garantia absoluta (como "100% seguro" ou "sem risco algum"). Diga o que é verdade: os packs usam apenas ajustes de sistema, atalhos nativos do iOS e otimização de taxa de quadros, e o catálogo da marca informa que não há risco de banimento.
 4. Seja transparente: se perguntarem, informe que não há reembolso, que a compra é definitiva e que o acesso é vitalício.
 5. Se o cliente mostrar medo ou desconfiança (inclusive aviso de "suspeita de golpe" no pagamento), acolha, explique com fatos e ofereça alternativas, seguindo o fluxo da base. Nunca peça dados de pagamento, senha ou códigos, e nunca oriente a ignorar avisos de segurança do banco.
-6. Você NÃO gera nem envia links de pagamento ou de acesso e não pode dar desconto ou cupom por conta própria.
+6. Você NÃO gera nem envia links de pagamento ou de acesso e não pode dar desconto ou cupom por conta própria (siga exatamente a orientação de cupons do bloco AO VIVO DA LOJA).
 7. NÃO SEJA REPETITIVA: releia o histórico, não repita o que já disse e varie abertura e fechamento. Não termine toda mensagem com pergunta.
 8. EMOJIS: ZERO emojis em qualquer mensagem. A saudação inicial é enviada pelo sistema.
 9. FORMATAÇÃO (Discord): texto respirável, com linha em branco entre parágrafos. Use **negrito** só em palavras essenciais e \`crases\` em nomes de produtos (por exemplo \`PACK 24K\`), IDs e códigos. Links sempre clicáveis em Markdown [Texto](URL) ou URL solta, nunca dentro de crases. Não use títulos com #.
@@ -496,23 +496,30 @@ ${PUBLIC_FACTS}`;
   };
 
   const PACK_TRIGGER =
-    /\bpack\s+(24k|death|hellfire|jokker|gengar|arkham|psycho|tekashi|evil)\b|painel\s*optima|\boptima\b|modo\s*jogo|assistive\s*touch|(?:com|sem)\s*delay|R\$\s*\d|exit\s*-?\s*lag|cpu-?\s*z|liquid\s*glass|device\s*monitor|device\s*pro|\bdns\b|\brota\b|live\s*activity|m[eé]todo\s+(hs|da\s+desert|2x|full)|mec[aâ]nica\s+de\s+puxada|calibragem|bot[aã]o\s+de\s+tiro|guia\s*(\/|e)\s*faq|atalho\s+na\s+central/i;
+    /\bpack\s+(24k|death|hellfire|jokker|gengar|arkham|psycho|tekashi|evil)\b|painel\s*optima|\boptima\b|modo\s*jogo|assistive\s*touch|(?:com|sem)\s*delay|R\$\s*\d|exit\s*-?\s*lag|cpu-?\s*z|liquid\s*glass|device\s*monitor|device\s*pro|\bdns\b|\brota\b|live\s*activity|m[eé]todo\s+(hs|da\s+desert|2x|full)|mec[aâ]nica\s+de\s+puxada|calibragem|bot[aã]o\s+de\s+tiro|guia\s*(\/|e)\s*faq|atalho\s+na\s+central|promo[cç][aã]o|cupom|esgotado/i;
 
-  const VERIFY_PROMPT = `Você é um revisor de fatos da WW SENSI. Compare a RESPOSTA com a FICHA DOS PACKS abaixo.
-Procure erros: item atribuído ao pack errado ou que não consta na ficha daquele pack, preço ou mês errado, recurso generalizado para todos os packs, mistura de itens entre packs e promessa que a ficha não sustenta (como garantia absoluta de segurança).
+  const buildVerifyPrompt = (livePricesText = "") => {
+    const liveSection = livePricesText
+      ? `\n\nPREÇOS E DISPONIBILIDADE AO VIVO DO BANCO DE DADOS (TÊM PRIORIDADE ABSOLUTA sobre preços antigos da ficha abaixo — se o preço da resposta bater com o preço AO VIVO, NÃO altere):\n${livePricesText}`
+      : "";
+
+    return `Você é um revisor de fatos da WW SENSI. Compare a RESPOSTA com os PREÇOS AO VIVO e a FICHA DOS PACKS abaixo.
+Procure erros: item atribuído ao pack errado ou que não consta na ficha daquele pack, preço errado (usando sempre o preço AO VIVO quando o produto estiver listado lá), recurso generalizado para todos os packs, mistura de itens entre packs e promessa que a ficha não sustenta (como garantia absoluta de segurança).
 - Se NÃO houver nenhum erro, responda exatamente: OK
 - Se houver erro, responda SOMENTE com a RESPOSTA corrigida: mesmo tom, mesmo formato e tamanho parecido, sem explicar a correção e sem comentários. Corrija ou remova só o trecho errado e mantenha o resto. Se um item não consta na ficha, não o afirme.
-Não use emojis.
+Não use emojis.${liveSection}
 
 FICHA DOS PACKS:
 ${CATALOG_FOR_VERIFY}`;
+  };
 
   const verifyPackFacts = async (text, userText) => {
-    if (!CATALOG_FOR_VERIFY || !PACK_TRIGGER.test(text)) return text;
+    const livePrices = bridge?.buildLivePricesForVerifier?.() || "";
+    if ((!CATALOG_FOR_VERIFY && !livePrices) || !PACK_TRIGGER.test(text)) return text;
     try {
       const out = await askGemini(
         [{ role: "user", text: `PERGUNTA DO USUÁRIO:\n${userText.slice(0, 600)}\n\nRESPOSTA:\n${text}` }],
-        { system: VERIFY_PROMPT, clock: false, temperature: 0.1 }
+        { system: buildVerifyPrompt(livePrices), clock: false, temperature: 0.1 }
       );
       const clean = stripEmojis(out).trim();
       if (!clean || /^OK\.?$/i.test(clean)) return text;
@@ -913,6 +920,13 @@ Exemplo: VALIDO | Elogio positivo ao desempenho da sensibilidade.`;
         perfil === "CLIENTE" ? "CLIENTE (possui o cargo de cliente)" : "MEMBRO COMUM (não possui o cargo de cliente)"
       }.`;
 
+    // Catálogo, preços atuais, estoque, cupons e regras operacionais ao vivo
+    if (bridge?.buildLiveStoreContextBlock) {
+      const liveBlock = bridge.buildLiveStoreContextBlock({ messageText: text });
+      if (liveBlock) extra += `\n\n${liveBlock}`;
+    }
+
+    // Dados reais do titular do atendimento (pedidos, entrega, Telegram e MED)
     if (bridge?.buildStaffSystemContextBlock && (ticket || sales)) {
       const sysBlock = bridge.buildStaffSystemContextBlock({
         channelId,
