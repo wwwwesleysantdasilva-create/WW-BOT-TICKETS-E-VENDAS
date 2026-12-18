@@ -1,15 +1,14 @@
-const path = require('path');
 const { getDb, getSetting, getSettingNumber, getSettingJson } = require('../../database/db');
-const { paths } = require('../../config/env');
 const theme = require('../../ui/theme');
 const { ensureLogChannel, grantBotAccessToAutoLogChannels } = require('../../utils/logChannelManager');
 const dataCross = require('../dataCross');
 const salesService = require('../salesService');
 const ticketService = require('../ticketService');
 const telegramService = require('../telegramService');
+const genConfig = require('./genConfig');
 
 function getGenDataDir() {
-  return process.env.LEARNING_DATA_DIR || path.join(paths.dataDir, 'gen');
+  return genConfig.getGenDataDir();
 }
 
 function getTeamRoleIds() {
@@ -39,9 +38,11 @@ function isTeamMember(member) {
   return false;
 }
 
-function isKnownTicketThread(channel, envSupportIds = []) {
+function isKnownTicketThread(channel, extraSupportIds = []) {
   if (!channel?.isThread?.()) return false;
-  if (envSupportIds.includes(channel.parentId)) return true;
+  const cfg = genConfig.getGenSettings();
+  const allIds = [...new Set([...(extraSupportIds || []), ...(cfg.supportChannelIds || [])])];
+  if (allIds.includes(channel.parentId)) return true;
 
   const panelChId = String(getSetting('ticket_panel_channel_id', '') || '').trim();
   if (panelChId && channel.parentId === panelChId) return true;
@@ -53,9 +54,11 @@ function isKnownTicketThread(channel, envSupportIds = []) {
   return false;
 }
 
-function isKnownSalesThread(channel, envSalesIds = []) {
+function isKnownSalesThread(channel, extraSalesIds = []) {
   if (!channel?.isThread?.()) return false;
-  if (envSalesIds.includes(channel.parentId)) return true;
+  const cfg = genConfig.getGenSettings();
+  const allIds = [...new Set([...(extraSalesIds || []), ...(cfg.salesChannelIds || [])])];
+  if (allIds.includes(channel.parentId)) return true;
 
   try {
     const db = getDb();
@@ -121,16 +124,19 @@ function getCartDeliveryModeFromDb(channelId) {
   try {
     const row = getDb()
       .prepare(
-        `SELECT p.auto_delivery
+        `SELECT p.auto_delivery, v.delivery_mode, v.stock_type, v.telegram_group_id
          FROM orders o
          JOIN products p ON p.id = o.product_id
+         LEFT JOIN product_variations v ON v.id = o.variation_id
          WHERE o.cart_channel_id = ?
          ORDER BY o.created_at DESC
          LIMIT 1`
       )
       .get(String(channelId));
     if (!row) return null;
-    return Number(row.auto_delivery) === 0 ? 'manual' : 'automatic';
+    const mode = salesService.getEffectiveDeliveryMode(row);
+    if (Number(row.auto_delivery) === 0 || mode === 'MANUAL') return 'manual';
+    return 'automatic';
   } catch {
     return null;
   }
@@ -168,6 +174,7 @@ function getLiveCatalogEntries() {
           v.name && String(v.name).trim().toLowerCase() !== String(full.name).trim().toLowerCase();
         const displayName = showVar ? `${full.name} (${v.name})` : full.name;
         const available = Number(v.stock?.available || 0);
+        const mode = salesService.getEffectiveDeliveryMode(v);
         const stockText =
           available <= 0
             ? 'ESGOTADO'
@@ -175,11 +182,13 @@ function getLiveCatalogEntries() {
               ? 'Disponível'
               : `Disponível (${available} em estoque)`;
         const deliveryMode =
-          Number(full.auto_delivery) === 0
+          Number(full.auto_delivery) === 0 || mode === 'MANUAL'
             ? 'Entrega manual'
-            : v.telegram_group_id
+            : mode === 'TELEGRAM_AUTO'
               ? 'Entrega automática (link único Telegram)'
-              : 'Entrega automática';
+              : mode === 'FIXO'
+                ? 'Entrega automática (fixa)'
+                : 'Entrega automática';
 
         entries.push({
           productId: full.id,
@@ -211,7 +220,7 @@ function buildLivePricesForVerifier() {
 
 function buildCouponContextLines(messageText = '') {
   const db = getDb();
-  const disclosePublic = (process.env.GEN_DISCLOSE_COUPONS || 'false').toLowerCase() === 'true';
+  const disclosePublic = genConfig.getGenSettings().discloseCoupons;
   const lines = [];
 
   try {
@@ -242,7 +251,6 @@ function buildCouponContextLines(messageText = '') {
       return lines;
     }
 
-    // Modo protegido (padrão): só valida se o cliente citar o código na mensagem
     const upperMsg = String(messageText || '').toUpperCase();
     const matched = activeCoupons.filter((c) => {
       const escaped = String(c.code || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -414,7 +422,7 @@ function buildStaffSystemContextBlock({ channelId, mode, speakerDiscordId, messa
         o.status === 'DELIVERED'
           ? `DM: ${o.delivery_dm_ok ? 'enviada' : 'bloqueada'}, Tópico: ${o.delivery_channel_ok ? 'enviado' : 'falhou'}, Cargo: ${o.delivery_role_ok ? 'sim' : 'nao'}`
           : o.status === 'PAID'
-            ? 'PAGO MAS ENTREGA PENDENTE (estoque/convite esgotou na hora — escalar para equipe)'
+            ? 'PAGO MAS ENTREGA PENDENTE OU MANUAL (aguardando equipe)'
             : o.status === 'PENDING'
               ? 'Pix gerado aguardando pagamento'
               : o.status === 'MED'
@@ -474,6 +482,10 @@ function createGenBridge(mainClient) {
   return {
     mainClient,
     getGenDataDir,
+    getGenSettings: () => genConfig.getGenSettings(),
+    getKnowledgeText: (kind) => genConfig.getKnowledgeText(kind),
+    onGenConfigChange: (fn) => genConfig.onGenConfigChange(fn),
+    registerGenRuntime: (rt) => genConfig.registerGenRuntime(rt),
     getTeamRoleIds,
     getPrimaryStaffRoleId,
     isTeamMember,
@@ -515,7 +527,7 @@ function createGenBridge(mainClient) {
     },
 
     getLearningChannelId() {
-      return String(getSetting('log_gen_learning_channel_id', '') || process.env.LEARNING_CHANNEL_ID || '').trim();
+      return genConfig.getGenSettings().learningChannelId;
     },
 
     async closeTicketWithTranscript(
