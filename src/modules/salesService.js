@@ -9,7 +9,7 @@ const {
   ButtonBuilder,
   ButtonStyle,
 } = require('discord.js');
-const { getDb, getSetting, getSettingNumber } = require('../database/db');
+const { getDb, getSetting, getSettingNumber, getSettingJson } = require('../database/db');
 const { generateId, sha256 } = require('../utils/crypto');
 const theme = require('../ui/theme');
 const emojis = require('../ui/emojis');
@@ -28,6 +28,15 @@ const CART_STATUS_EMOJI = {
   DELIVERED: '✅',
 };
 
+const DELIVERY_MODES = ['TELEGRAM_AUTO', 'UNITARIO', 'FIXO', 'MANUAL'];
+
+const DELIVERY_MODE_LABELS = {
+  TELEGRAM_AUTO: 'Telegram Automático',
+  UNITARIO: 'Estoque Unitário',
+  FIXO: 'Entrega Fixa',
+  MANUAL: 'Entrega Manual',
+};
+
 const DELIVERY_EMOJI = {
   done: '<a:scriptescadaverde:1582575818713075842>',
   pkg: '<:package1:1571125254733041725>',
@@ -38,6 +47,23 @@ const DELIVERY_EMOJI = {
   productBelowGrid:
     '<:emoji_93:1582567402594504784><:emoji_94:1582567732925440061><:emoji_95:1582567780190920774><:emoji_96:1582567821450280960><:emoji_97:1582567861321474160><:emoji_98:1582567900722765965><:emoji_99:1582567946969161888><:emoji_100:1582567981995663390>',
 };
+
+function getEffectiveDeliveryMode(variation) {
+  if (!variation) return 'UNITARIO';
+  const dm = String(variation.delivery_mode || '').trim().toUpperCase();
+  if (DELIVERY_MODES.includes(dm)) return dm;
+  if (variation.telegram_group_id) return 'TELEGRAM_AUTO';
+  return String(variation.stock_type || 'UNITARIO').toUpperCase() === 'FIXO' ? 'FIXO' : 'UNITARIO';
+}
+
+function getDeliveryModeLabel(mode) {
+  return DELIVERY_MODE_LABELS[String(mode || '').toUpperCase()] || 'Estoque Unitário';
+}
+
+function supportsMultiQuantity(variation) {
+  const mode = getEffectiveDeliveryMode(variation);
+  return mode === 'UNITARIO' || mode === 'TELEGRAM_AUTO';
+}
 
 function getEmoji(key, fallback = '') {
   return (typeof emojis.get === 'function' ? emojis.get(key) : emojis[key]) || fallback;
@@ -215,6 +241,9 @@ function ensureExtraSchemaColumns() {
   if (!varCols.includes('telegram_group_id')) {
     db.exec('ALTER TABLE product_variations ADD COLUMN telegram_group_id TEXT');
   }
+  if (!varCols.includes('delivery_mode')) {
+    db.exec('ALTER TABLE product_variations ADD COLUMN delivery_mode TEXT');
+  }
 
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   if (!orderCols.includes('cart_items_json')) {
@@ -339,30 +368,43 @@ function listProducts(onlyActive = true) {
 
 function getVariationStockInfo(variation) {
   const db = getDb();
-  if (!variation) return { available: 0, label: '0' };
+  if (!variation) return { available: 0, label: '0', mode: 'UNITARIO' };
 
-  if (variation.telegram_group_id) {
+  const mode = getEffectiveDeliveryMode(variation);
+
+  if (mode === 'TELEGRAM_AUTO') {
+    if (!variation.telegram_group_id) {
+      return { available: 0, label: 'Vincule um grupo Telegram', mode };
+    }
     if (variation.max_sales && variation.max_sales > 0) {
       const remaining = Math.max(0, variation.max_sales - Number(variation.sold_count || 0));
-      return { available: remaining, label: `${remaining}/${variation.max_sales} vaga(s) (Telegram)` };
+      return { available: remaining, label: `${remaining}/${variation.max_sales} vaga(s) (Telegram)`, mode };
     }
-    return { available: 999999, label: 'Ilimitado (Telegram Auto)' };
+    return { available: 999999, label: 'Ilimitado (Telegram Auto)', mode };
   }
 
-  if (variation.stock_type === 'UNITARIO') {
+  if (mode === 'MANUAL') {
+    if (variation.max_sales && variation.max_sales > 0) {
+      const remaining = Math.max(0, variation.max_sales - Number(variation.sold_count || 0));
+      return { available: remaining, label: `${remaining}/${variation.max_sales} vaga(s) (Manual)`, mode };
+    }
+    return { available: 999999, label: 'Ilimitado (Entrega Manual)', mode };
+  }
+
+  if (mode === 'UNITARIO') {
     const row = db
       .prepare("SELECT COUNT(*) AS cnt FROM stock_items WHERE variation_id = ? AND status = 'AVAILABLE'")
       .get(variation.id);
     const count = Number(row?.cnt || 0);
-    return { available: count, label: `${count} unidade(s)` };
+    return { available: count, label: `${count} unidade(s)`, mode };
   }
 
   if (variation.max_sales && variation.max_sales > 0) {
     const remaining = Math.max(0, variation.max_sales - Number(variation.sold_count || 0));
-    return { available: remaining, label: `${remaining}/${variation.max_sales} vaga(s)` };
+    return { available: remaining, label: `${remaining}/${variation.max_sales} vaga(s)`, mode };
   }
 
-  return { available: 999999, label: 'Ilimitado (Entrega Fixa)' };
+  return { available: 999999, label: 'Ilimitado (Entrega Fixa)', mode };
 }
 
 function getProductWithVariations(productId) {
@@ -376,10 +418,16 @@ function getProductWithVariations(productId) {
     .all(productId)
     .map((v) => ({
       ...v,
+      delivery_mode: getEffectiveDeliveryMode(v),
       stock: getVariationStockInfo(v),
     }));
 
   return { ...product, variations };
+}
+
+function mapModeToDbStockType(mode) {
+  const clean = String(mode || 'UNITARIO').trim().toUpperCase();
+  return clean === 'FIXO' || clean === 'MANUAL' ? 'FIXO' : 'UNITARIO';
 }
 
 function createVariation({
@@ -387,7 +435,8 @@ function createVariation({
   name,
   description = '',
   priceCents,
-  stockType,
+  stockType = 'UNITARIO',
+  deliveryMode = null,
   fixedContent = null,
   maxSales = null,
   roleId = null,
@@ -396,25 +445,33 @@ function createVariation({
 }) {
   ensureExtraSchemaColumns();
   const db = getDb();
+  const resolvedMode = DELIVERY_MODES.includes(String(deliveryMode || stockType || '').toUpperCase())
+    ? String(deliveryMode || stockType).toUpperCase()
+    : telegramGroupId
+      ? 'TELEGRAM_AUTO'
+      : 'UNITARIO';
+  const dbStockType = mapModeToDbStockType(resolvedMode);
+
   const res = db
     .prepare(
       `INSERT INTO product_variations
-       (product_id, name, description, price_cents, stock_type, fixed_content, max_sales, role_id, low_stock_alert, telegram_group_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (product_id, name, description, price_cents, stock_type, delivery_mode, fixed_content, max_sales, role_id, low_stock_alert, telegram_group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       productId,
       name.trim(),
       description ? description.trim() : null,
       Math.round(Number(priceCents)),
-      stockType,
+      dbStockType,
+      resolvedMode,
       fixedContent ? fixedContent.trim() : null,
       maxSales ? Number(maxSales) : null,
       roleId ? roleId.trim() : null,
       Number(lowStockAlert || 3),
       telegramGroupId ? String(telegramGroupId).trim() : null
     );
-  return db.prepare('SELECT * FROM product_variations WHERE id = ?').get(res.lastInsertRowid);
+  return getVariationById(res.lastInsertRowid);
 }
 
 function updateVariation(variationId, patch = {}) {
@@ -423,24 +480,42 @@ function updateVariation(variationId, patch = {}) {
   const current = db.prepare('SELECT * FROM product_variations WHERE id = ?').get(variationId);
   if (!current) throw new Error('Variação não encontrada.');
 
+  const nextMode =
+    patch.delivery_mode !== undefined
+      ? DELIVERY_MODES.includes(String(patch.delivery_mode || '').toUpperCase())
+        ? String(patch.delivery_mode).toUpperCase()
+        : getEffectiveDeliveryMode(current)
+      : patch.stock_type !== undefined && DELIVERY_MODES.includes(String(patch.stock_type).toUpperCase())
+        ? String(patch.stock_type).toUpperCase()
+        : getEffectiveDeliveryMode(current);
+
+  const dbStockType = mapModeToDbStockType(nextMode);
+  const nextTgGroup =
+    patch.telegram_group_id !== undefined
+      ? patch.telegram_group_id
+      : nextMode === 'TELEGRAM_AUTO'
+        ? current.telegram_group_id ?? null
+        : null;
+
   db.prepare(
     `UPDATE product_variations
-     SET name = ?, description = ?, price_cents = ?, stock_type = ?, fixed_content = ?, max_sales = ?, role_id = ?, low_stock_alert = ?, telegram_group_id = ?, is_active = ?
+     SET name = ?, description = ?, price_cents = ?, stock_type = ?, delivery_mode = ?, fixed_content = ?, max_sales = ?, role_id = ?, low_stock_alert = ?, telegram_group_id = ?, is_active = ?
      WHERE id = ?`
   ).run(
     patch.name ?? current.name,
     patch.description !== undefined ? patch.description : current.description,
     patch.price_cents !== undefined ? Math.round(Number(patch.price_cents)) : current.price_cents,
-    patch.stock_type ?? current.stock_type,
+    dbStockType,
+    nextMode,
     patch.fixed_content !== undefined ? patch.fixed_content : current.fixed_content,
     patch.max_sales !== undefined ? patch.max_sales : current.max_sales,
     patch.role_id !== undefined ? patch.role_id : current.role_id,
     patch.low_stock_alert !== undefined ? patch.low_stock_alert : current.low_stock_alert,
-    patch.telegram_group_id !== undefined ? patch.telegram_group_id : (current.telegram_group_id ?? null),
+    nextTgGroup,
     patch.is_active !== undefined ? (patch.is_active ? 1 : 0) : current.is_active,
     variationId
   );
-  return db.prepare('SELECT * FROM product_variations WHERE id = ?').get(variationId);
+  return getVariationById(variationId);
 }
 
 function deleteVariation(variationId) {
@@ -477,7 +552,11 @@ function getVariationById(variationId) {
   const db = getDb();
   const v = db.prepare('SELECT * FROM product_variations WHERE id = ?').get(variationId);
   if (!v) return null;
-  return { ...v, stock: getVariationStockInfo(v) };
+  return {
+    ...v,
+    delivery_mode: getEffectiveDeliveryMode(v),
+    stock: getVariationStockInfo(v),
+  };
 }
 
 // -------------------- ESTOQUE --------------------
@@ -620,7 +699,7 @@ function validateCoupon(code, discordId, productIds, grossCents) {
   };
 }
 
-// -------------------- PEDIDOS E CARRINHO (SUPORTE A 1 OU VÁRIOS PRODUTOS) --------------------
+// -------------------- PEDIDOS E CARRINHO --------------------
 
 function getOrderItems(order) {
   if (!order) return [];
@@ -630,9 +709,7 @@ function getOrderItems(order) {
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed;
       }
-    } catch {
-      // fallback abaixo
-    }
+    } catch {}
   }
 
   const qty = Math.max(1, Number(order.quantity || 1));
@@ -646,6 +723,7 @@ function getOrderItems(order) {
       price_cents: unitPrice,
       quantity: qty,
       stock_type: order.stock_type || 'UNITARIO',
+      delivery_mode: getEffectiveDeliveryMode(order),
     },
   ];
 }
@@ -656,7 +734,8 @@ function getOrderById(orderId) {
   const row = db
     .prepare(
       `SELECT o.*, p.name AS product_name, p.banner_url AS product_banner_url, p.preview_url AS product_preview_url,
-              v.name AS variation_name, v.stock_type, v.role_id, v.low_stock_alert, v.fixed_content, v.telegram_group_id
+              p.auto_delivery AS product_auto_delivery,
+              v.name AS variation_name, v.stock_type, v.delivery_mode, v.role_id, v.low_stock_alert, v.fixed_content, v.telegram_group_id
        FROM orders o
        LEFT JOIN products p ON p.id = o.product_id
        LEFT JOIN product_variations v ON v.id = o.variation_id
@@ -689,7 +768,7 @@ function createCartOrder({ orderId = null, discordId, productId, variationId, qu
   const variation = getVariationById(variationId);
   if (!product || !variation) throw new Error('Produto ou variação não encontrada.');
 
-  const qty = variation.stock_type === 'FIXO' ? 1 : Math.max(1, Number(quantity || 1));
+  const qty = supportsMultiQuantity(variation) ? Math.max(1, Number(quantity || 1)) : 1;
   const grossCents = variation.price_cents * qty;
   const finalOrderId = orderId ? String(orderId).trim() : generateId('PED');
 
@@ -702,6 +781,7 @@ function createCartOrder({ orderId = null, discordId, productId, variationId, qu
       price_cents: variation.price_cents,
       quantity: qty,
       stock_type: variation.stock_type,
+      delivery_mode: variation.delivery_mode,
     },
   ];
 
@@ -738,10 +818,9 @@ function persistOrderItemsAndTotals(order, items, couponCodeOverride = undefined
       throw new Error(`Item indisponível no momento: ${rawItem.product_name || rawItem.variation_id}.`);
     }
 
-    const qty =
-      variation.stock_type === 'FIXO'
-        ? 1
-        : Math.max(1, Math.min(25, Number(rawItem.quantity || 1)));
+    const qty = supportsMultiQuantity(variation)
+      ? Math.max(1, Math.min(25, Number(rawItem.quantity || 1)))
+      : 1;
 
     if (variation.stock.available < qty) {
       throw new Error(`Estoque insuficiente para ${product.name} (${variation.name}). Disponível: ${variation.stock.available}.`);
@@ -757,6 +836,7 @@ function persistOrderItemsAndTotals(order, items, couponCodeOverride = undefined
       price_cents: variation.price_cents,
       quantity: qty,
       stock_type: variation.stock_type,
+      delivery_mode: variation.delivery_mode,
     });
   }
 
@@ -833,14 +913,15 @@ function adjustOrderQuantity(orderId, delta) {
   const items = getOrderItems(order).map((i) => ({ ...i }));
   let targetIdx = -1;
   for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].stock_type === 'UNITARIO') {
+    const v = getVariationById(items[i].variation_id);
+    if (v && supportsMultiQuantity(v)) {
       targetIdx = i;
       break;
     }
   }
 
   if (targetIdx === -1) {
-    throw new Error('Este produto possui entrega fixa e quantidade única (1 unidade).');
+    throw new Error('Este produto possui entrega fixa/manual e quantidade única (1 unidade).');
   }
 
   const nextQty = Number(items[targetIdx].quantity || 1) + Number(delta);
@@ -875,7 +956,7 @@ function addItemToCartOrder(orderId, productId, variationId) {
   const existingIdx = items.findIndex((i) => Number(i.variation_id) === Number(variation.id));
 
   if (existingIdx >= 0) {
-    if (variation.stock_type === 'FIXO') {
+    if (!supportsMultiQuantity(variation)) {
       throw new Error('Este produto já está no seu carrinho.');
     }
     items[existingIdx].quantity = Number(items[existingIdx].quantity || 1) + 1;
@@ -888,6 +969,7 @@ function addItemToCartOrder(orderId, productId, variationId) {
       price_cents: variation.price_cents,
       quantity: 1,
       stock_type: variation.stock_type,
+      delivery_mode: variation.delivery_mode,
     });
   }
 
@@ -1009,9 +1091,7 @@ function formatDeliveryProductHeadline(order) {
             if (Number(row?.cnt || 0) <= 1) {
               showVariation = false;
             }
-          } catch {
-            // mantem exibicao se consulta falhar
-          }
+          } catch {}
         }
       }
 
@@ -1132,7 +1212,7 @@ function buildDeliveryCartComponents({
   return withOutsideRows(container, rows);
 }
 
-// -------------------- LOGS DE VENDA E ESTOQUE (VISUAL PADRÃO) --------------------
+// -------------------- LOGS DE VENDA E ESTOQUE --------------------
 
 async function sendSalesLog(client, order, deliverySummary) {
   try {
@@ -1172,14 +1252,18 @@ async function sendSalesLog(client, order, deliverySummary) {
       `-# Gateway: ${gatewayManager.getGatewayLabel(order.gateway)} • TxID: \`${order.txid || 'N/A'}\``,
       `-# EndToEnd: \`${order.end_to_end_id || 'N/A'}\``,
       `-# Pagador: ${order.payer_name || 'N/A'} • Doc: \`${order.payer_document || 'N/A'}\` • Banco: ${order.payer_bank || 'N/A'}`,
-      `-# Entrega: DM ${deliverySummary.dmOk ? 'Enviada' : 'Falhou'} • Tópico ${deliverySummary.channelOk ? 'Enviada' : 'Falhou'} • Cargo: ${deliverySummary.roleStatus}`,
+      `-# Entrega: ${deliverySummary.manual ? 'MANUAL (aguardando equipe)' : `DM ${deliverySummary.dmOk ? 'Enviada' : 'Falhou'} • Tópico ${deliverySummary.channelOk ? 'Enviada' : 'Falhou'}`} • Cargo: ${deliverySummary.roleStatus}`,
       `-# Hash SHA-256: \`${proofShort}\``,
     ].join('\n');
 
     const container = createContainer({
-      color: customizerService.getAccentColor('logs_sales', theme.colors.success),
-      title: `${getEmoji('delivered', '<:pedidoentregue:1582187978262843422>')} Venda Aprovada e Entregue`,
-      subtitle: 'Pagamento confirmado automaticamente e produto entregue ao comprador.',
+      color: customizerService.getAccentColor('logs_sales', deliverySummary.manual ? theme.colors.warning : theme.colors.success),
+      title: deliverySummary.manual
+        ? `${getEmoji('warn', '<:warn:1539069654922952774>')} Venda Aprovada (Entrega Manual)`
+        : `${getEmoji('delivered', '<:pedidoentregue:1582187978262843422>')} Venda Aprovada e Entregue`,
+      subtitle: deliverySummary.manual
+        ? 'Pagamento confirmado automaticamente. Aguardando liberação manual da equipe no carrinho.'
+        : 'Pagamento confirmado automaticamente e produto entregue ao comprador.',
       sections: [saleDetails, paymentDetails],
       thumbnailUrl: productThumb,
       footer: getOfficialFooter(`Confirmado em ${formatDotDateBR(order.paid_at || new Date())}`),
@@ -1195,7 +1279,8 @@ async function sendStockAlertIfNeeded(client, variationId) {
   try {
     const variation = getVariationById(variationId);
     if (!variation) return;
-    if ((variation.stock_type === 'FIXO' || variation.telegram_group_id) && !variation.max_sales) return;
+    const mode = getEffectiveDeliveryMode(variation);
+    if (mode !== 'UNITARIO' && !variation.max_sales) return;
 
     if (variation.stock.available > variation.low_stock_alert) return;
 
@@ -1229,7 +1314,7 @@ async function sendStockAlertIfNeeded(client, variationId) {
           '**Detalhes do Estoque:**',
           `-# Produto: **${productName}**`,
           ...(showVar ? [`-# Variação: **${variation.name}**`] : []),
-          `-# Restante: \`${variation.stock.available} unidade(s)\` • Limite de alerta: \`${variation.low_stock_alert}\``,
+          `-# Modo: \`${getDeliveryModeLabel(mode)}\` • Restante: \`${variation.stock.available} unidade(s)\``,
         ].join('\n'),
       ],
       thumbnailUrl: productThumb,
@@ -1242,7 +1327,7 @@ async function sendStockAlertIfNeeded(client, variationId) {
   }
 }
 
-// -------------------- APROVAÇÃO IDEMPOTENTE E ENTREGA DUPLA --------------------
+// -------------------- APROVAÇÃO IDEMPOTENTE E ENTREGA --------------------
 
 async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', onCartDeliveredCallback = null) {
   ensureExtraSchemaColumns();
@@ -1254,7 +1339,8 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
 
     const order = db
       .prepare(
-        `SELECT o.*, p.name AS product_name, v.name AS variation_name, v.stock_type, v.fixed_content, v.max_sales, v.sold_count, v.role_id, v.telegram_group_id
+        `SELECT o.*, p.name AS product_name, p.auto_delivery AS product_auto_delivery,
+                v.name AS variation_name, v.stock_type, v.delivery_mode, v.fixed_content, v.max_sales, v.sold_count, v.role_id, v.telegram_group_id
          FROM orders o
          JOIN products p ON p.id = o.product_id
          JOIN product_variations v ON v.id = o.variation_id
@@ -1275,11 +1361,14 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     const orderItems = getOrderItems(order);
     const deliveredBlocks = [];
     const pendingTelegramItems = [];
+    const manualNotes = [];
     const roleIds = new Set();
     const touchedVariationIds = [];
     let stockInsufficient = false;
+    let hasManualDelivery = false;
 
     for (const cartItem of orderItems) {
+      const pRow = db.prepare('SELECT auto_delivery FROM products WHERE id = ?').get(cartItem.product_id);
       const vRow = db.prepare('SELECT * FROM product_variations WHERE id = ?').get(cartItem.variation_id);
       if (!vRow) {
         stockInsufficient = true;
@@ -1289,10 +1378,22 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       touchedVariationIds.push(vRow.id);
       if (vRow.role_id) roleIds.add(vRow.role_id);
 
-      const qty = vRow.stock_type === 'FIXO' ? 1 : Math.max(1, Number(cartItem.quantity || 1));
+      const mode = getEffectiveDeliveryMode(vRow);
+      const forceManual = mode === 'MANUAL' || Number(pRow?.auto_delivery ?? 1) === 0;
+      const qty = supportsMultiQuantity(vRow) ? Math.max(1, Number(cartItem.quantity || 1)) : 1;
 
-      if (vRow.telegram_group_id) {
+      if (forceManual) {
         if (vRow.max_sales && Number(vRow.sold_count || 0) + qty > Number(vRow.max_sales)) {
+          stockInsufficient = true;
+        } else {
+          hasManualDelivery = true;
+          db.prepare('UPDATE product_variations SET sold_count = sold_count + ? WHERE id = ?').run(qty, vRow.id);
+          if (vRow.fixed_content) {
+            manualNotes.push(vRow.fixed_content);
+          }
+        }
+      } else if (mode === 'TELEGRAM_AUTO') {
+        if (!vRow.telegram_group_id || (vRow.max_sales && Number(vRow.sold_count || 0) + qty > Number(vRow.max_sales))) {
           stockInsufficient = true;
         } else {
           db.prepare('UPDATE product_variations SET sold_count = sold_count + ? WHERE id = ?').run(qty, vRow.id);
@@ -1306,7 +1407,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
             multiItem: orderItems.length > 1,
           });
         }
-      } else if (vRow.stock_type === 'UNITARIO') {
+      } else if (mode === 'UNITARIO') {
         const stockRows = db
           .prepare(
             `SELECT id, content FROM stock_items
@@ -1391,6 +1492,8 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       status: 'APPROVED',
       orderId: order.order_id,
       stockInsufficient,
+      hasManualDelivery,
+      manualNotes,
       deliveredBlocks,
       pendingTelegramItems,
       roleIds: [...roleIds],
@@ -1445,6 +1548,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
   }
 
   let deliveryPending = Boolean(txResult.stockInsufficient);
+  const isManualOrder = Boolean(txResult.hasManualDelivery);
   const finalDeliveredBlocks = [...txResult.deliveredBlocks];
 
   if (!deliveryPending && Array.isArray(txResult.pendingTelegramItems) && txResult.pendingTelegramItems.length > 0) {
@@ -1479,9 +1583,17 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     }
   }
 
+  const manualInstruction =
+    txResult.manualNotes.length > 0
+      ? txResult.manualNotes.join('\n')
+      : 'Pagamento confirmado com sucesso! Este item possui entrega manual. Aguarde neste tópico que nossa equipe já foi notificada para realizar a liberação.';
+
+  const needsManualAttention = deliveryPending || isManualOrder;
   const deliveryText = deliveryPending
     ? 'Pagamento confirmado, mas não foi possível liberar o estoque/convite de um ou mais itens no instante exato da aprovação. A equipe foi notificada para realizar sua entrega manualmente.'
-    : finalDeliveredBlocks.join('\n\n');
+    : isManualOrder
+      ? [manualInstruction, ...finalDeliveredBlocks].filter(Boolean).join('\n\n')
+      : finalDeliveredBlocks.join('\n\n');
 
   const deliveredAt = new Date().toISOString();
   const proofHash = sha256({
@@ -1504,20 +1616,22 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     .map((i) => `${i.quantity}x ${i.product_name}${i.variation_name ? ` (${i.variation_name})` : ''}`)
     .join(', ');
 
-  const dmDeliveryPayload = deliveryPending
+  const dmDeliveryPayload = needsManualAttention
     ? createContainer({
         color: theme.colors.warning,
-        title: `${emojis.warn} Pagamento Aprovado — Entrega Pendente`,
+        title: isManualOrder
+          ? `${emojis.warn} Pagamento Aprovado — Entrega Manual`
+          : `${emojis.warn} Pagamento Aprovado — Entrega Pendente`,
         sections: [
           [
             `${emojis.order} **Pedido:** ${order.order_id}`,
             `${emojis.products} **Produtos:** ${productsSummary}`,
             `${emojis.price} **Valor:** \`${theme.formatCurrency(order.amount_net_cents)}\``,
           ].join('\n'),
-          `${emojis.stock} **Conteúdo Entregue:**\n${FENCE}\n${theme.truncate(deliveryText, 1500)}\n${FENCE}`,
+          `${emojis.stock} **Instruções:**\n${FENCE}\n${theme.truncate(deliveryText, 1500)}\n${FENCE}`,
           `${emojis.audit} **Recibo Criptográfico (SHA-256):** ${proofHash}`,
         ],
-        footer: `Guarde seu produto com segurança | ${theme.formatDateBR(deliveredAt)}`,
+        footer: `Guarde seu protocolo com segurança | ${theme.formatDateBR(deliveredAt)}`,
       })
     : buildDeliveryApprovedContainer({
         order,
@@ -1541,8 +1655,6 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     } catch (err) {
       console.warn(`[DELIVERY] DM falhou para ${order.discord_id}:`, err.message);
     }
-  } else {
-    console.warn(`[DELIVERY] Não foi possível buscar usuário ${order.discord_id} para envio na DM.`);
   }
 
   let channelOk = false;
@@ -1557,7 +1669,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
         const cartGuildIconUrl = cartChannel.guild?.iconURL?.({ extension: 'png', size: 512 }) || guildIconUrl;
         let cartPayloadComponents;
 
-        if (deliveryPending) {
+        if (needsManualAttention) {
           const closeBtn = new ButtonBuilder()
             .setCustomId(`cart_close_delivered:${order.order_id}`)
             .setLabel('Fechar carrinho')
@@ -1566,19 +1678,31 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
           if (verifyEmoji) closeBtn.setEmoji(verifyEmoji);
           const closeRow = new ActionRowBuilder().addComponents(closeBtn);
 
+          const teamRoleIds = [
+            ...new Set([
+              ...(getSettingJson('staff_role_ids', []) || []),
+              ...(getSettingJson('admin_role_ids', []) || []),
+            ].filter(Boolean)),
+          ];
+          const staffPingLine = teamRoleIds.length ? `${teamRoleIds.map((id) => `<@&${id}>`).join(' ')}\n` : '';
+
           const pendingCartContainer = createContainer({
             color: theme.colors.warning,
-            title: `${emojis.warn} Pagamento Confirmado — Entrega Pendente`,
+            title: isManualOrder
+              ? `${emojis.warn} Pagamento Confirmado — Entrega Manual`
+              : `${emojis.warn} Pagamento Confirmado — Entrega Pendente`,
             sections: [
               [
-                `${emojis.arrow} **Comprador:** <@${order.discord_id}>`,
+                `${staffPingLine}${emojis.arrow} **Comprador:** <@${order.discord_id}>`,
                 `${emojis.order} **Pedido:** ${order.order_id}`,
-                `${emojis.notify} **Status DM:** ${dmOk ? 'Cópia na sua DM' : 'DM bloqueada — entregue aqui'}`,
+                `${emojis.notify} **Status DM:** ${dmOk ? 'Aviso enviado na DM' : 'DM bloqueada — acompanhando aqui'}`,
               ].join('\n'),
-              `${emojis.stock} **Conteúdo Entregue:**\n${FENCE}\n${theme.truncate(deliveryText, 1500)}\n${FENCE}`,
+              `${emojis.stock} **Detalhes:**\n${FENCE}\n${theme.truncate(deliveryText, 1500)}\n${FENCE}`,
               `${emojis.audit} **Protocolo SHA-256:** ${proofHash}`,
             ],
-            footer: `Este tópico será encerrado automaticamente em ${getSettingNumber('cart_close_after_delivery_minutes', 10)} minuto(s).`,
+            footer: isManualOrder
+              ? 'Este tópico permanece aberto até a entrega manual ser concluída pela equipe.'
+              : `Este tópico será encerrado automaticamente em ${getSettingNumber('cart_close_after_delivery_minutes', 10)} minuto(s).`,
           });
 
           cartPayloadComponents = withOutsideRows(pendingCartContainer, [closeRow]);
@@ -1639,7 +1763,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
          delivered_at = ?
      WHERE order_id = ?`
   ).run(
-    deliveryPending ? 'PAID' : 'DELIVERED',
+    needsManualAttention ? 'PAID' : 'DELIVERED',
     dmOk ? 1 : 0,
     dmMsgId,
     channelOk ? 1 : 0,
@@ -1651,7 +1775,7 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     order.order_id
   );
 
-  if (cartChannelRef && !deliveryPending && typeof cartChannelRef.setName === 'function') {
+  if (cartChannelRef && !needsManualAttention && typeof cartChannelRef.setName === 'function') {
     const deliveredThreadName = buildCartThreadName(
       CART_STATUS_EMOJI.DELIVERED,
       buyerUser || order.payer_name || order.discord_id,
@@ -1672,13 +1796,14 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
       channelOk,
       channelMsgId,
       roleOk,
+      manualDelivery: isManualOrder,
       stockInsufficient: deliveryPending,
       proofHash,
     },
   });
 
   const updatedOrder = getOrderById(order.order_id);
-  await sendSalesLog(client, updatedOrder, { dmOk, channelOk, roleStatus });
+  await sendSalesLog(client, updatedOrder, { dmOk, channelOk, roleStatus, manual: isManualOrder });
   await customizerService.sendPublicPurchaseLog(client, updatedOrder).catch(() => {});
   for (const vId of txResult.touchedVariationIds) {
     await sendStockAlertIfNeeded(client, vId);
@@ -1688,11 +1813,16 @@ async function processConfirmedPayment(client, paymentInfo, source = 'WEBHOOK', 
     await onCartDeliveredCallback(updatedOrder).catch(() => {});
   }
 
-  return { status: 'DELIVERED', order: updatedOrder };
+  return { status: needsManualAttention ? 'PAID' : 'DELIVERED', order: updatedOrder };
 }
 
 module.exports = {
   CART_STATUS_EMOJI,
+  DELIVERY_MODES,
+  DELIVERY_MODE_LABELS,
+  getEffectiveDeliveryMode,
+  getDeliveryModeLabel,
+  supportsMultiQuantity,
   buildCartThreadName,
   createProduct,
   updateProduct,
