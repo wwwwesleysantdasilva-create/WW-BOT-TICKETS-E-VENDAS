@@ -1,13 +1,13 @@
 const sharp = require('sharp');
-const { getDb, getSetting } = require('../database/db');
+const { getDb } = require('../database/db');
 const emojis = require('../ui/emojis');
 const { logEvent } = require('./auditService');
+const { ensureLogChannel } = require('../utils/logChannelManager');
 
 const TELEGRAM_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || process.env.BOT_TOKEN || '').trim();
 const MASTER_ADMIN = Number(process.env.TELEGRAM_MASTER_ADMIN || 8235876348);
 const LOG_GROUP_ID = String(process.env.TELEGRAM_LOG_GROUP_ID || '-1003713776395').trim();
 const DISCORD_WEBHOOK_URL = String(process.env.DISCORD_WEBHOOK_URL || '').trim();
-const ENV_DISCORD_ACCESS_CHANNEL_ID = String(process.env.DISCORD_ACCESS_LOG_CHANNEL_ID || '').trim();
 const LINK_EM_MENSAGEM_SEPARADA = true;
 
 let discordClientRef = null;
@@ -322,7 +322,7 @@ async function createOrderInviteLink({
   return { inviteLink, groupId: String(groupId) };
 }
 
-// -------------------- LOG NO DISCORD (CANAL DIRETO OU WEBHOOK) --------------------
+// -------------------- LOG AUTOMÁTICA NO DISCORD (VIA logChannelManager) --------------------
 
 function buildDiscordAccessContainerJson(log) {
   const doneIcon = getEmoji('delivered', '<:1299199732358582336:1571735242283417631>');
@@ -397,13 +397,10 @@ async function postDiscordWebhook(body, withComponents = false, tries = 0) {
 
 async function sendDiscordAccessLog(log) {
   const containerJson = buildDiscordAccessContainerJson(log);
-  const channelId = String(
-    getSetting('log_telegram_access_channel_id', '') || ENV_DISCORD_ACCESS_CHANNEL_ID || ''
-  ).trim();
 
-  if (channelId && discordClientRef) {
+  if (discordClientRef) {
     try {
-      const ch = await discordClientRef.channels.fetch(channelId).catch(() => null);
+      const ch = await ensureLogChannel(discordClientRef, 'log_telegram_access_channel_id');
       if (ch && ch.isTextBased()) {
         if (LINK_EM_MENSAGEM_SEPARADA) {
           await ch.send({
@@ -414,13 +411,15 @@ async function sendDiscordAccessLog(log) {
         }
         await ch.send({
           flags: 32768,
-          components: LINK_EM_MENSAGEM_SEPARADA ? [containerJson] : [{ type: 10, content: log.linkUrl }, containerJson],
+          components: LINK_EM_MENSAGEM_SEPARADA
+            ? [containerJson]
+            : [{ type: 10, content: log.linkUrl }, containerJson],
           allowedMentions: { parse: [] },
         });
         return;
       }
     } catch (err) {
-      console.warn('[TELEGRAM] Falha ao enviar log no canal do Discord (tentando webhook):', err.message);
+      console.warn('[TELEGRAM] Falha ao enviar log no canal automático do Discord:', err.message);
     }
   }
 
@@ -585,10 +584,14 @@ async function handleStartCommand(msg) {
     ]);
   }
 
-  await sendTgMessage(msg.chat.id, '🛠 <b>Painel Estoquista — WW SENSI</b>\n\nIntegrado ao banco do Discord. O que deseja fazer?', {
-    parse_mode: 'HTML',
-    reply_markup: { inline_keyboard: buttons },
-  });
+  await sendTgMessage(
+    msg.chat.id,
+    '🛠 <b>Painel Estoquista — WW SENSI</b>\n\nIntegrado ao banco do Discord. O que deseja fazer?',
+    {
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: buttons },
+    }
+  );
 }
 
 async function handleBatchGenerate(chatId, product) {
@@ -1162,6 +1165,10 @@ async function pollLoop() {
 async function startTelegramBot(discordClient = null) {
   discordClientRef = discordClient || discordClientRef;
   ensureTelegramSchema();
+
+  if (discordClientRef) {
+    await ensureLogChannel(discordClientRef, 'log_telegram_access_channel_id').catch(() => {});
+  }
 
   if (!TELEGRAM_TOKEN) {
     console.log('[TELEGRAM] TELEGRAM_BOT_TOKEN não configurado — integração Telegram em standby.');
