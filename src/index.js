@@ -23,6 +23,7 @@ const emojis = require('./ui/emojis');
 const { createContainer, buildV2Payload, buildStatusPayload } = require('./ui/containerHelper');
 const { ensureStaff } = require('./utils/permissions');
 const { translateError } = require('./utils/errorTranslator');
+const { ensureAllAutoLogChannels } = require('./utils/logChannelManager');
 const dataCross = require('./modules/dataCross');
 const salesService = require('./modules/salesService');
 const cartHandler = require('./modules/cartHandler');
@@ -31,11 +32,15 @@ const medDefense = require('./modules/medDefense');
 const customizerService = require('./modules/customizerService');
 const modService = require('./modules/modService');
 const telegramService = require('./modules/telegramService');
+const { createGenBridge } = require('./modules/gen/genBridge');
 const { handlePanelInteraction } = require('./handlers/panelHandler');
 
 validateEnv();
 ensureStorageDirectories();
 initDatabase();
+
+let genHandle = null;
+let genBridge = null;
 
 function buildLoadingPayload(text = 'Carregando...', ephemeral = true) {
   const loadingEmoji = emojis.loading || '<a:loading:1562856824267472906>';
@@ -214,6 +219,11 @@ client.once(Events.ClientReady, async (readyClient) => {
     console.error('[DEPLOY] Aviso ao registrar comandos na inicializacao:', err.message);
   }
 
+  // Cria automaticamente os canais de log extras (acessos-telegram, aprendizado-ia, logs-ia)
+  await ensureAllAutoLogChannels(readyClient).catch((err) => {
+    console.warn('[LOG-CHANNELS] Aviso ao inicializar canais automaticos:', err.message);
+  });
+
   startWebhookServer({
     client: readyClient,
     onPaymentConfirmed: async (paymentInfo, source) => {
@@ -238,6 +248,38 @@ client.once(Events.ClientReady, async (readyClient) => {
   telegramService.startTelegramBot(readyClient).catch((err) => {
     console.warn('[TELEGRAM] Aviso ao iniciar bot Telegram:', err.message);
   });
+
+  // Inicializa o módulo Gen (IA) integrado ao WW BOT
+  try {
+    genBridge = createGenBridge(readyClient);
+    const { startGenModule } = await import('./modules/gen/genCore.mjs');
+    genHandle = await startGenModule({ mainClient: readyClient, bridge: genBridge });
+
+    if (genHandle) {
+      ticketService.setTicketLifecycleHooks({
+        onClaimed: ({ channelId, staffId }) => {
+          genHandle?.silenceThread?.(channelId, staffId);
+        },
+        onClosed: async (info) => {
+          await genHandle?.onTicketBeforeClose?.(info);
+        },
+      });
+    }
+  } catch (err) {
+    console.error('[GEN] Erro ao inicializar modulo Gen:', err);
+  }
+});
+
+// Garante que a Gen (se rodando com token separado) entre automaticamente nos tópicos privados de ticket/carrinho
+client.on(Events.ThreadCreate, async (thread, newlyCreated) => {
+  if (!newlyCreated || !genHandle?.isSeparateBot || !genHandle?.botUserId || !genBridge) return;
+  if (genHandle.botUserId === client.user?.id) return;
+
+  const isRelevant =
+    genBridge.isKnownTicketThread(thread, []) || genBridge.isKnownSalesThread(thread, []);
+  if (!isRelevant) return;
+
+  await thread.members.add(genHandle.botUserId).catch(() => {});
 });
 
 for (const ev of [Events.GuildEmojiCreate, Events.GuildEmojiUpdate, Events.GuildEmojiDelete]) {
@@ -290,6 +332,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
+    if (genHandle && (await genHandle.handleInteraction(interaction))) return;
     if (await handlePanelInteraction(interaction)) return;
     if (await cartHandler.handleCartInteraction(interaction)) return;
     if (await ticketService.handleTicketInteraction(interaction)) return;
@@ -326,6 +369,7 @@ async function gracefulShutdown(signal) {
   stopAutoBackupJob();
   modService.stopModSchedulers();
   telegramService.stopTelegramBot();
+  genHandle?.stop?.();
   await stopWebhookServer();
   try {
     client.destroy();
