@@ -1,7 +1,11 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { ensureAdmin } = require('../utils/permissions');
-const { buildV2Payload } = require('../ui/containerHelper');
-const { buildHomeView } = require('../handlers/panelHandler');
+const {
+  buildV2Payload,
+  buildLoadingPayload,
+  stripFlags,
+} = require('../ui/containerHelper');
+const { buildHomeViewAsync } = require('../handlers/panelHandler');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -10,6 +14,9 @@ module.exports = {
 
   async execute(interaction) {
     if (!(await ensureAdmin(interaction))) return;
-    await interaction.reply(buildV2Payload(buildHomeView(), { ephemeral: true }));
+
+    await interaction.reply(buildLoadingPayload('Carregando dashboard...', true));
+    const view = await buildHomeViewAsync(interaction.guild);
+    await interaction.editReply(stripFlags(buildV2Payload(view, { ephemeral: true })));
   },
 };
