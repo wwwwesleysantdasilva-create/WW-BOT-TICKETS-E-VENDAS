@@ -52,6 +52,16 @@ let scheduleWatcherStarted = false;
 let scheduleCheckRunning = false;
 let ticketSchemaChecked = false;
 
+const lifecycleHooks = {
+  onClaimed: null,
+  onClosed: null,
+};
+
+function setTicketLifecycleHooks(hooks = {}) {
+  if (typeof hooks.onClaimed === 'function') lifecycleHooks.onClaimed = hooks.onClaimed;
+  if (typeof hooks.onClosed === 'function') lifecycleHooks.onClosed = hooks.onClosed;
+}
+
 function ensureTicketExtraColumns() {
   if (ticketSchemaChecked) return;
   const db = getDb();
@@ -63,6 +73,14 @@ function ensureTicketExtraColumns() {
     db.exec('ALTER TABLE tickets ADD COLUMN linked_order_id TEXT');
   }
   ticketSchemaChecked = true;
+}
+
+function getTicketByChannelId(channelId) {
+  if (!channelId) return null;
+  ensureTicketExtraColumns();
+  return getDb()
+    .prepare('SELECT * FROM tickets WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1')
+    .get(String(channelId));
 }
 
 function getEmoji(key, fallback = '') {
@@ -325,7 +343,8 @@ function getUserConfirmedOrders(discordId, limit = 10) {
     return db
       .prepare(
         `SELECT o.order_id, o.amount_net_cents, o.status, o.gateway, o.paid_at, o.delivered_at, o.created_at,
-                p.name AS product_name, p.description AS product_description, p.banner_url AS product_banner_url,
+                p.name AS product_name, p.description AS product_description,
+                COALESCE(p.banner_url, p.preview_url) AS product_banner_url,
                 p.panel_channel_id AS product_panel_channel_id, p.panel_message_id AS product_panel_message_id,
                 v.name AS variation_name
          FROM orders o
@@ -348,7 +367,8 @@ function getOrderSummaryById(orderId) {
     return db
       .prepare(
         `SELECT o.order_id, o.discord_id, o.amount_net_cents, o.status, o.gateway, o.paid_at, o.delivered_at, o.created_at,
-                p.name AS product_name, p.description AS product_description, p.banner_url AS product_banner_url,
+                p.name AS product_name, p.description AS product_description,
+                COALESCE(p.banner_url, p.preview_url) AS product_banner_url,
                 v.name AS variation_name
          FROM orders o
          LEFT JOIN products p ON p.id = o.product_id
@@ -810,7 +830,7 @@ async function refreshTicketPanel(client, { strict = false } = {}) {
   }
 }
 
-// -------------------- FEEDBACK DE AVALIAÇÃO NA DM (CUSTOMIZÁVEL + LAYOUT DO PRINT) --------------------
+// -------------------- FEEDBACK DE AVALIAÇÃO NA DM --------------------
 
 function buildTicketRatingDmContainer({ ticket, serverName = null, preview = false } = {}) {
   const cfg = customizerService.getFeedbackDmConfig();
@@ -876,7 +896,7 @@ function buildTicketRatingDmContainer({ ticket, serverName = null, preview = fal
   return container;
 }
 
-// -------------------- PAINEL VISUAL DE DETECÇÃO DE COMPRAS (COM MINIATURA DO PRODUTO) --------------------
+// -------------------- PAINEL VISUAL DE DETECÇÃO DE COMPRAS --------------------
 
 function buildPurchaseDetectionComponents(ticket, orders, { guildId = null, guildIconUrl = null, isThreadPanel = true } = {}) {
   const storeName = getSetting('store_name', 'WW SENSI');
@@ -989,7 +1009,7 @@ function buildPurchaseDetectionComponents(ticket, orders, { guildId = null, guil
   return withOutsideRows(container, outsideRows);
 }
 
-// -------------------- CONTROLES INTERNOS DO TICKET (JSON EXATO + VER MAIS OPÇÕES) --------------------
+// -------------------- CONTROLES INTERNOS DO TICKET --------------------
 
 function applyOpenTicketPlaceholders(template, { ticket, storeName, dateStr }) {
   return String(template || '')
@@ -1233,13 +1253,14 @@ async function refreshTicketControlMessage(client, ticket) {
   await msg.edit(buildTicketControlUpdatePayload(ticket)).catch(() => {});
 }
 
-// -------------------- SCAN DO CLIENTE (STAFF ONLY — COM AVATAR NA MINIATURA) --------------------
+// -------------------- SCAN DO CLIENTE (STAFF ONLY — COM AVATAR + ACESSOS TELEGRAM) --------------------
 
 async function buildCustomerScanContainer(interaction, ticket) {
   const db = getDb();
   const discordId = ticket.discord_id;
   const dossier = dataCross.buildDossierData(discordId);
   const orders = getUserConfirmedOrders(discordId, 5);
+  const tgAccesses = Array.isArray(dossier?.telegramAccesses) ? dossier.telegramAccesses : [];
   const member = await interaction.guild.members.fetch(discordId).catch(() => null);
   const userObj = member?.user || (await interaction.client.users.fetch(discordId).catch(() => null));
   const avatarUrl =
@@ -1305,6 +1326,20 @@ async function buildCustomerScanContainer(interaction, ticket) {
       ].join('\n')
     : '**Últimos Pedidos:**\n-# Nenhuma compra confirmada encontrada nesta conta.';
 
+  const sections = [profileSection, statsSection, ordersSection];
+
+  if (tgAccesses.length > 0) {
+    sections.push(
+      [
+        `**Acessos Telegram Resgatados (${tgAccesses.length}):**`,
+        ...tgAccesses.slice(0, 4).map(
+          (tg) =>
+            `-# ${arrowEmoji} **${tg.product_name}** • TG: \`${tg.user_name}\` (\`${tg.user_id}\`)${tg.order_id ? ` • \`#${tg.order_id}\`` : ''} • ${tg.used_at}`
+        ),
+      ].join('\n')
+    );
+  }
+
   const accentColor =
     isBlacklisted || riskScore >= 70
       ? theme.colors.danger
@@ -1315,7 +1350,7 @@ async function buildCustomerScanContainer(interaction, ticket) {
   return buildStandardContainer({
     accentColor,
     header: `### ${getEmoji('scan', '<:lupa_Ghost:1457210126573244579>')} Scan do Cliente\n-# Consulta interna referente ao protocolo \`#${ticket.ticket_id}\``,
-    sections: [profileSection, statsSection, ordersSection],
+    sections,
     thumbnailUrl: avatarUrl,
     footer: `${getEmoji('shield')} Visível apenas para a equipe.`,
   });
@@ -1516,7 +1551,11 @@ async function openTicket(interaction, categoryKey) {
   );
 }
 
-async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason = 'Atendimento encerrado' } = {}) {
+async function closeTicketById(
+  client,
+  ticketId,
+  { closedBy = 'SYSTEM', reason = 'Atendimento encerrado', sendRatingDm = true } = {}
+) {
   const db = getDb();
   const ticket = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
   if (!ticket || ticket.status === 'CLOSED') return null;
@@ -1539,13 +1578,18 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
           Ticket: `#${ticket.ticket_id}`,
           Categoria: ticket.category_label,
           Cliente: ticket.discord_id,
-          Atendente: ticket.claimed_by || 'Não assumido',
+          Atendente: ticket.claimed_by || (closedBy === 'GEN' ? 'Gen (IA)' : 'Não assumido'),
           FechadoPor: closedBy,
           Motivo: reason,
         },
       });
     } catch (err) {
       console.error(`[TICKET] Erro ao gerar transcript do ticket ${ticketId}:`, err.message);
+    }
+
+    // Dispara gancho de aprendizado da Gen antes de deletar o tópico
+    if (typeof lifecycleHooks.onClosed === 'function') {
+      await lifecycleHooks.onClosed({ client, ticket, channel, closedBy, reason, transcriptPath }).catch(() => {});
     }
   }
 
@@ -1568,6 +1612,12 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
   });
 
   const closedDateStr = formatTicketDateBR(new Date());
+  const closedByLabel =
+    closedBy === 'SYSTEM'
+      ? 'Sistema (Inatividade)'
+      : closedBy === 'GEN'
+        ? 'Gen (IA de Suporte)'
+        : `<@${closedBy}>`;
 
   const logChannelId = getSetting('log_tickets_channel_id', '');
   if (logChannelId) {
@@ -1586,8 +1636,8 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
             `-# Protocolo: \`#${ticket.ticket_id}\``,
             `-# Cliente: <@${ticket.discord_id}> (\`${ticket.discord_id}\`)`,
             `-# Categoria: ${ticket.category_label}`,
-            `-# Atendente: ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : 'Não assumido'}`,
-            `-# Fechado por: ${closedBy === 'SYSTEM' ? 'Sistema (Inatividade)' : `<@${closedBy}>`}`,
+            `-# Atendente: ${ticket.claimed_by ? `<@${ticket.claimed_by}>` : closedBy === 'GEN' ? 'Gen (IA de Suporte)' : 'Não assumido'}`,
+            `-# Fechado por: ${closedByLabel}`,
             `-# Motivo: ${reason}`,
           ].join('\n'),
         ],
@@ -1600,7 +1650,7 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
   }
 
   const fbCfg = customizerService.getFeedbackDmConfig();
-  if (userObj && fbCfg.enabled) {
+  if (sendRatingDm && userObj && fbCfg.enabled) {
     try {
       const dmContainer = buildTicketRatingDmContainer({
         ticket,
@@ -1621,6 +1671,27 @@ async function closeTicketById(client, ticketId, { closedBy = 'SYSTEM', reason =
   }
 
   return transcriptPath;
+}
+
+async function closeTicketByChannelId(
+  client,
+  channelId,
+  { closedBy = 'GEN', reason = 'Atendimento concluído pela IA', sendRatingDm = true } = {}
+) {
+  const ticket = getTicketByChannelId(channelId);
+  if (!ticket || ticket.status === 'CLOSED') return null;
+
+  const transcriptPath = await closeTicketById(client, ticket.ticket_id, {
+    closedBy,
+    reason,
+    sendRatingDm,
+  });
+
+  return {
+    closed: true,
+    ticketId: ticket.ticket_id,
+    transcriptPath,
+  };
 }
 
 function recordTicketMessageActivity(channelId) {
@@ -1898,6 +1969,10 @@ async function handleTicketInteraction(interaction) {
     const updated = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
     await refreshTicketControlMessage(interaction.client, updated);
 
+    if (typeof lifecycleHooks.onClaimed === 'function') {
+      lifecycleHooks.onClaimed({ channelId: ticket.channel_id, ticketId, staffId: newStaffId });
+    }
+
     logEvent({
       eventType: 'TICKET_TRANSFERRED',
       discordId: ticket.discord_id,
@@ -2001,6 +2076,10 @@ async function handleTicketInteraction(interaction) {
         ticketId
       );
       const updated = db.prepare('SELECT * FROM tickets WHERE ticket_id = ?').get(ticketId);
+
+      if (typeof lifecycleHooks.onClaimed === 'function') {
+        lifecycleHooks.onClaimed({ channelId: ticket.channel_id, ticketId, staffId: interaction.user.id });
+      }
 
       const customerUser = await interaction.client.users.fetch(ticket.discord_id).catch(() => null);
       await interaction.channel.setName(buildTicketThreadName('Atendimento', customerUser)).catch(() => {});
@@ -2285,6 +2364,9 @@ async function handleTicketInteraction(interaction) {
 }
 
 module.exports = {
+  setTicketLifecycleHooks,
+  getTicketByChannelId,
+  getUserConfirmedOrders,
   getTicketCategories,
   upsertTicketCategory,
   removeTicketCategoryByKey,
@@ -2304,6 +2386,7 @@ module.exports = {
   publishTicketPanel,
   refreshTicketPanel,
   closeTicketById,
+  closeTicketByChannelId,
   recordTicketMessageActivity,
   handleTicketInteraction,
 };
