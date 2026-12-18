@@ -14,6 +14,7 @@ const {
   getSettingBool,
   getSettingNumber,
   getSettingJson,
+  setSetting,
 } = require('../database/db');
 const { paths } = require('../config/env');
 const theme = require('./theme');
@@ -22,7 +23,6 @@ const { attachFiles } = require('./containerHelper');
 const gatewayManager = require('../gateways/gatewayManager');
 const salesService = require('../modules/salesService');
 const ticketService = require('../modules/ticketService');
-const customizerService = require('../modules/customizerService');
 const pkg = require('../../package.json');
 
 const BOT_VERSION = pkg?.version ? `v${pkg.version}` : 'v1.0.0';
@@ -35,6 +35,7 @@ const MAX_CACHE_ENTRIES = 50;
 const renderCache = new Map();
 const inFlight = new Map();
 const remoteImageCache = new Map();
+const heroCustomCache = new Map();
 
 let staticAssetsPromise = null;
 
@@ -47,11 +48,117 @@ let lastGuildMeta = {
 const W = 1440;
 const H = 960;
 
-const HERO_RECT = { x: 166, y: 118, w: 730, h: 468, r: 28 };
-const DOCK_RECT = { x: 190, y: 422, w: 682, h: 140, r: 22 };
-const REV_IMG_RECT = { x: 1222, y: 414, w: 156, h: 154, r: 22 };
-const SIDEBAR_LOGO_RECT = { x: 46, y: 34, w: 58, h: 58, r: 16 };
-const HEADER_LOGO_RECT = { x: 1350, y: 42, w: 46, h: 46, r: 23 };
+// Layout full-bleed (zero borda externa, zero contornos)
+const HERO_RECT = { x: 158, y: 108, w: 744, h: 476, r: 26 };
+const DOCK_RECT = { x: 182, y: 418, w: 696, h: 142, r: 20 };
+const REV_IMG_RECT = { x: 1244, y: 412, w: 150, h: 154, r: 20 };
+const SIDEBAR_LOGO_RECT = { x: 37, y: 28, w: 58, h: 58, r: 16 };
+const HEADER_LOGO_RECT = { x: 1360, y: 34, w: 48, h: 48, r: 24 };
+
+const DASHBOARD_THEME_PRESETS = {
+  cyan_graphite: {
+    label: 'Grafite Ciano (Padrão)',
+    desc: 'Grafite neutro escuro com destaque azul ciano',
+    bgColor: '#111318',
+    sidebarColor: '#0C0E13',
+    cardColor: '#1B1F28',
+    accentColor: '#38BDF8',
+    cardOpacity: 0.9,
+    effect: 'glass',
+  },
+  onyx_clean: {
+    label: 'Ônix Neutro',
+    desc: 'Preto fosco minimalista com destaque branco gelo',
+    bgColor: '#0C0D10',
+    sidebarColor: '#08090B',
+    cardColor: '#16181E',
+    accentColor: '#E2E8F0',
+    cardOpacity: 0.92,
+    effect: 'clean',
+  },
+  midnight_violet: {
+    label: 'Midnight Roxo',
+    desc: 'Base escura azulada com acento violeta neon',
+    bgColor: '#0F0D18',
+    sidebarColor: '#0A0812',
+    cardColor: '#1A1629',
+    accentColor: '#A855F7',
+    cardOpacity: 0.88,
+    effect: 'glow',
+  },
+  emerald_tech: {
+    label: 'Esmeralda Tech',
+    desc: 'Grafite escuro com acento verde esmeralda vivo',
+    bgColor: '#0D1412',
+    sidebarColor: '#080E0C',
+    cardColor: '#15211D',
+    accentColor: '#10B981',
+    cardOpacity: 0.9,
+    effect: 'glass',
+  },
+  crimson_dark: {
+    label: 'Carmesim Dark',
+    desc: 'Chumbo escuro com destaque vermelho rubi',
+    bgColor: '#140E10',
+    sidebarColor: '#0E090B',
+    cardColor: '#21161A',
+    accentColor: '#F43F5E',
+    cardOpacity: 0.88,
+    effect: 'glow',
+  },
+  arctic_glass: {
+    label: 'Liquid Glass Forte',
+    desc: 'Cards translúcidos com desfoque intenso',
+    bgColor: '#0E121A',
+    sidebarColor: '#0A0D14',
+    cardColor: '#1A2232',
+    accentColor: '#60A5FA',
+    cardOpacity: 0.62,
+    effect: 'glass_strong',
+  },
+};
+
+const DASHBOARD_OPACITY_OPTIONS = [
+  { value: '1.0', label: '100% — Sólido', desc: 'Cards totalmente opacos sem transparência' },
+  { value: '0.9', label: '90% — Equilibrado (Padrão)', desc: 'Contraste alto com leve profundidade' },
+  { value: '0.75', label: '75% — Translúcido', desc: 'Deixa o fundo aparecer suavemente' },
+  { value: '0.58', label: '58% — Vidro Fosco', desc: 'Ideal para usar com imagem de fundo' },
+  { value: '0.42', label: '42% — Liquid Glass', desc: 'Transparência máxima estilo vidro' },
+];
+
+const DASHBOARD_EFFECT_OPTIONS = [
+  { value: 'clean', label: 'Limpo (Sem Efeitos)', desc: 'Visual flat sem glow ou desfoque extra' },
+  { value: 'glow', label: 'Glow Ambiente', desc: 'Iluminação suave no topo + vidro leve na dock' },
+  { value: 'glass', label: 'Vidro Fosco (Padrão)', desc: 'Blur equilibrado na dock e no fundo custom' },
+  { value: 'glass_strong', label: 'Liquid Glass Intenso', desc: 'Blur forte + brilho de vidro nas camadas' },
+];
+
+const DASHBOARD_COLOR_SWATCHES = [
+  { value: '#111318', label: 'Grafite Escuro (#111318)' },
+  { value: '#0A0B0E', label: 'Ônix Profundo (#0A0B0E)' },
+  { value: '#1B1F28', label: 'Chumbo Card (#1B1F28)' },
+  { value: '#161C2C', label: 'Azul Noite (#161C2C)' },
+  { value: '#1A1629', label: 'Roxo Escuro (#1A1629)' },
+  { value: '#15211D', label: 'Verde Petróleo (#15211D)' },
+  { value: '#38BDF8', label: 'Ciano Elétrico (#38BDF8)' },
+  { value: '#60A5FA', label: 'Azul Safira (#60A5FA)' },
+  { value: '#A855F7', label: 'Violeta Neon (#A855F7)' },
+  { value: '#10B981', label: 'Esmeralda (#10B981)' },
+  { value: '#F43F5E', label: 'Carmesim (#F43F5E)' },
+  { value: '#E2E8F0', label: 'Prata Gelo (#E2E8F0)' },
+];
+
+const DEFAULT_DASHBOARD_THEME = {
+  preset: 'cyan_graphite',
+  bgColor: '#111318',
+  sidebarColor: '#0C0E13',
+  cardColor: '#1B1F28',
+  accentColor: '#38BDF8',
+  cardOpacity: 0.9,
+  effect: 'glass',
+  bgImageUrl: '',
+  heroImageUrl: '',
+};
 
 const TABS = [
   { key: 'home', label: 'Visão Geral', nav: 'Início', icon: 'home', bottom: false },
@@ -67,6 +174,73 @@ const TABS = [
 
 const PT_DAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
+// -------------------- TEMA EDITÁVEL DA DASHBOARD --------------------
+
+function sanitizeHex(input, fallback) {
+  const raw = String(input || '').trim().toUpperCase().replace(/^#/, '');
+  if (/^[0-9A-F]{6}$/.test(raw)) return `#${raw}`;
+  return fallback;
+}
+
+function hexToRgba(hex, alpha = 1) {
+  const clean = sanitizeHex(hex, '#1B1F28').slice(1);
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const a = Math.max(0, Math.min(1, Number(alpha)));
+  return `rgba(${r},${g},${b},${a.toFixed(2)})`;
+}
+
+function getDashboardTheme() {
+  const saved = getSettingJson('custom_dashboard_theme', null);
+  const merged = {
+    ...DEFAULT_DASHBOARD_THEME,
+    ...(saved && typeof saved === 'object' ? saved : {}),
+  };
+
+  const op = Number(merged.cardOpacity);
+  return {
+    preset: String(merged.preset || 'custom'),
+    bgColor: sanitizeHex(merged.bgColor, DEFAULT_DASHBOARD_THEME.bgColor),
+    sidebarColor: sanitizeHex(merged.sidebarColor, DEFAULT_DASHBOARD_THEME.sidebarColor),
+    cardColor: sanitizeHex(merged.cardColor, DEFAULT_DASHBOARD_THEME.cardColor),
+    accentColor: sanitizeHex(merged.accentColor, DEFAULT_DASHBOARD_THEME.accentColor),
+    cardOpacity: Number.isFinite(op) ? Math.max(0.35, Math.min(1, op)) : DEFAULT_DASHBOARD_THEME.cardOpacity,
+    effect: ['clean', 'glow', 'glass', 'glass_strong'].includes(merged.effect) ? merged.effect : 'glass',
+    bgImageUrl: typeof merged.bgImageUrl === 'string' ? merged.bgImageUrl.trim() : '',
+    heroImageUrl: typeof merged.heroImageUrl === 'string' ? merged.heroImageUrl.trim() : '',
+  };
+}
+
+function saveDashboardTheme(patch = {}) {
+  const current = getDashboardTheme();
+  const next = { ...current, ...patch };
+  const cleaned = {
+    preset: String(next.preset || 'custom'),
+    bgColor: sanitizeHex(next.bgColor, current.bgColor),
+    sidebarColor: sanitizeHex(next.sidebarColor, current.sidebarColor),
+    cardColor: sanitizeHex(next.cardColor, current.cardColor),
+    accentColor: sanitizeHex(next.accentColor, current.accentColor),
+    cardOpacity: Number.isFinite(Number(next.cardOpacity))
+      ? Math.max(0.35, Math.min(1, Number(next.cardOpacity)))
+      : current.cardOpacity,
+    effect: ['clean', 'glow', 'glass', 'glass_strong'].includes(next.effect) ? next.effect : current.effect,
+    bgImageUrl: typeof next.bgImageUrl === 'string' ? next.bgImageUrl.trim() : '',
+    heroImageUrl: typeof next.heroImageUrl === 'string' ? next.heroImageUrl.trim() : '',
+  };
+  setSetting('custom_dashboard_theme', cleaned);
+  invalidateDashboardCache();
+  return cleaned;
+}
+
+function resetDashboardTheme() {
+  setSetting('custom_dashboard_theme', { ...DEFAULT_DASHBOARD_THEME });
+  invalidateDashboardCache();
+  return { ...DEFAULT_DASHBOARD_THEME };
+}
+
+// -------------------- HELPERS DE TEXTO & ESCALA --------------------
+
 function cleanSvgText(input, maxLen = 36) {
   const raw = String(input ?? '')
     .replace(/<a?:[a-zA-Z0-9_]+:\d+>/g, '')
@@ -81,6 +255,12 @@ function cleanSvgText(input, maxLen = 36) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function shortGatewayName(label) {
+  const raw = String(label || 'Pix').trim();
+  const stripped = raw.replace(/\s*\([^)]*\)\s*/g, '').trim();
+  return stripped || raw;
 }
 
 function pluralize(count, singular, plural) {
@@ -100,6 +280,7 @@ function formatAxisLabel(cents = 0) {
   return `R$ ${Math.round(reais)}`;
 }
 
+// Escala ajustada para a curva sempre preencher ~75-95% da altura sem ficar achatada
 function computeAxisScale(rawMaxCents) {
   const rawReais = Math.max(0, Number(rawMaxCents || 0) / 100);
   if (rawReais <= 0) {
@@ -108,11 +289,17 @@ function computeAxisScale(rawMaxCents) {
   const roughStep = rawReais / 3;
   const pow = Math.pow(10, Math.floor(Math.log10(roughStep)));
   const n = roughStep / pow;
+
   let niceStepReais = 10 * pow;
   if (n <= 1) niceStepReais = 1 * pow;
+  else if (n <= 1.25) niceStepReais = 1.25 * pow;
+  else if (n <= 1.5) niceStepReais = 1.5 * pow;
   else if (n <= 2) niceStepReais = 2 * pow;
   else if (n <= 2.5) niceStepReais = 2.5 * pow;
+  else if (n <= 3) niceStepReais = 3 * pow;
+  else if (n <= 4) niceStepReais = 4 * pow;
   else if (n <= 5) niceStepReais = 5 * pow;
+  else if (n <= 7.5) niceStepReais = 7.5 * pow;
 
   const stepCents = Math.max(100, Math.round(niceStepReais * 100));
   return {
@@ -120,6 +307,8 @@ function computeAxisScale(rawMaxCents) {
     ticks: [stepCents * 3, stepCents * 2, stepCents, 0],
   };
 }
+
+// -------------------- PROCESSAMENTO RASTER (SHARP + BLUR REAL) --------------------
 
 async function resolveAssetPaths() {
   const exts = ['.png', '.jpg', '.jpeg', '.webp'];
@@ -170,13 +359,40 @@ async function makeRoundedBuffer(inputBuffer, width, height, radius) {
     .toBuffer();
 }
 
+async function buildHeroAndDockFromBuffer(rawBuffer, blurSigma = 18) {
+  const heroResized = await sharp(rawBuffer)
+    .resize(HERO_RECT.w, HERO_RECT.h, { fit: 'cover', position: 'center' })
+    .png()
+    .toBuffer();
+
+  const heroBg = await makeRoundedBuffer(heroResized, HERO_RECT.w, HERO_RECT.h, HERO_RECT.r);
+
+  let dockPipeline = sharp(heroResized).extract({
+    left: DOCK_RECT.x - HERO_RECT.x,
+    top: DOCK_RECT.y - HERO_RECT.y,
+    width: DOCK_RECT.w,
+    height: DOCK_RECT.h,
+  });
+
+  if (blurSigma > 0) {
+    dockPipeline = dockPipeline.blur(blurSigma);
+  }
+
+  const dockSlice = await dockPipeline
+    .modulate({ brightness: 0.7, saturation: 1.1 })
+    .png()
+    .toBuffer();
+
+  const heroDockBlur = await makeRoundedBuffer(dockSlice, DOCK_RECT.w, DOCK_RECT.h, DOCK_RECT.r);
+  return { heroBg, heroDockBlur };
+}
+
 async function loadStaticAssets() {
   if (staticAssetsPromise) return staticAssetsPromise;
 
   staticAssetsPromise = (async () => {
     const out = {
-      heroBg: null,
-      heroDockBlur: null,
+      heroRaw: null,
       revenue3d: null,
       fallbackLogoSidebar: null,
       fallbackLogoHeader: null,
@@ -185,31 +401,8 @@ async function loadStaticAssets() {
     const { heroPath, revPath } = await resolveAssetPaths();
 
     try {
-      if (heroPath) {
-        const heroResized = await sharp(heroPath)
-          .resize(HERO_RECT.w, HERO_RECT.h, { fit: 'cover', position: 'center' })
-          .png()
-          .toBuffer();
-
-        out.heroBg = await makeRoundedBuffer(heroResized, HERO_RECT.w, HERO_RECT.h, HERO_RECT.r);
-
-        const dockSlice = await sharp(heroResized)
-          .extract({
-            left: DOCK_RECT.x - HERO_RECT.x,
-            top: DOCK_RECT.y - HERO_RECT.y,
-            width: DOCK_RECT.w,
-            height: DOCK_RECT.h,
-          })
-          .blur(20)
-          .modulate({ brightness: 0.72, saturation: 1.15 })
-          .png()
-          .toBuffer();
-
-        out.heroDockBlur = await makeRoundedBuffer(dockSlice, DOCK_RECT.w, DOCK_RECT.h, DOCK_RECT.r);
-      }
-    } catch (err) {
-      console.warn('[PanelDashboard] Aviso ao preparar hero-bg:', err.message);
-    }
+      if (heroPath) out.heroRaw = fs.readFileSync(heroPath);
+    } catch {}
 
     try {
       if (revPath) {
@@ -220,9 +413,7 @@ async function loadStaticAssets() {
           REV_IMG_RECT.r
         );
       }
-    } catch (err) {
-      console.warn('[PanelDashboard] Aviso ao preparar revenue-3d:', err.message);
-    }
+    } catch {}
 
     try {
       if (LOGO_BASE64) {
@@ -248,27 +439,21 @@ async function loadStaticAssets() {
   return staticAssetsPromise;
 }
 
-async function fetchRoundedRemoteImage(url, width, height, radius) {
+async function fetchRawRemoteImage(url) {
   if (!url || !/^https?:\/\/\S+$/i.test(String(url).trim())) return null;
   const cleanUrl = String(url).trim();
-  const key = `${cleanUrl}|${width}x${height}r${radius}`;
-
+  const key = `raw|${cleanUrl}`;
   const cached = remoteImageCache.get(key);
-  if (cached && Date.now() < cached.expiresAt) {
-    return cached.buffer;
-  }
+  if (cached && Date.now() < cached.expiresAt) return cached.buffer;
 
   try {
     const res = await axios.get(cleanUrl, {
       responseType: 'arraybuffer',
-      timeout: 2200,
+      timeout: 2600,
       maxContentLength: 8 * 1024 * 1024,
     });
-    const buffer = await makeRoundedBuffer(Buffer.from(res.data), width, height, radius);
-    remoteImageCache.set(key, {
-      buffer,
-      expiresAt: Date.now() + IMAGE_CACHE_TTL_MS,
-    });
+    const buffer = Buffer.from(res.data);
+    remoteImageCache.set(key, { buffer, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
     if (remoteImageCache.size > 60) {
       const firstKey = remoteImageCache.keys().next().value;
       if (firstKey) remoteImageCache.delete(firstKey);
@@ -278,6 +463,66 @@ async function fetchRoundedRemoteImage(url, width, height, radius) {
     return null;
   }
 }
+
+async function fetchRoundedRemoteImage(url, width, height, radius, blurSigma = 0) {
+  if (!url || !/^https?:\/\/\S+$/i.test(String(url).trim())) return null;
+  const cleanUrl = String(url).trim();
+  const key = `${cleanUrl}|${width}x${height}r${radius}b${blurSigma}`;
+  const cached = remoteImageCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) return cached.buffer;
+
+  const raw = await fetchRawRemoteImage(cleanUrl);
+  if (!raw) return null;
+
+  try {
+    let pipe = sharp(raw).resize(width, height, { fit: 'cover', position: 'center' });
+    if (blurSigma > 0) pipe = pipe.blur(blurSigma);
+    const processed = await pipe.png().toBuffer();
+    const buffer = radius > 0 ? await makeRoundedBuffer(processed, width, height, radius) : processed;
+    remoteImageCache.set(key, { buffer, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
+    return buffer;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveHeroLayers(assets, dashTheme) {
+  const blurSigma =
+    dashTheme.effect === 'clean'
+      ? 0
+      : dashTheme.effect === 'glow'
+        ? 10
+        : dashTheme.effect === 'glass_strong'
+          ? 28
+          : 18;
+
+  const cacheKey = `${dashTheme.heroImageUrl || 'local'}|b${blurSigma}`;
+  const cached = heroCustomCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) return cached.layers;
+
+  let sourceBuf = null;
+  if (dashTheme.heroImageUrl) {
+    sourceBuf = await fetchRawRemoteImage(dashTheme.heroImageUrl);
+  }
+  if (!sourceBuf && assets.heroRaw) {
+    sourceBuf = assets.heroRaw;
+  }
+  if (!sourceBuf) return { heroBg: null, heroDockBlur: null };
+
+  try {
+    const layers = await buildHeroAndDockFromBuffer(sourceBuf, blurSigma);
+    heroCustomCache.set(cacheKey, { layers, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
+    if (heroCustomCache.size > 16) {
+      const firstKey = heroCustomCache.keys().next().value;
+      if (firstKey) heroCustomCache.delete(firstKey);
+    }
+    return layers;
+  } catch {
+    return { heroBg: null, heroDockBlur: null };
+  }
+}
+
+// -------------------- METADADOS DO SERVIDOR --------------------
 
 function extractGuildMeta(guild = null) {
   if (guild && typeof guild === 'object') {
@@ -311,6 +556,8 @@ function rememberGuild(guild) {
   return extractGuildMeta(guild);
 }
 
+// -------------------- ÍCONES VETORIAIS --------------------
+
 function getIconPaths(icon, color, strokeWidth = '1.9', fillTint = 'none') {
   const map = {
     home: `<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>`,
@@ -326,6 +573,8 @@ function getIconPaths(icon, color, strokeWidth = '1.9', fillTint = 'none') {
     orders: `<path d="M4 7h16M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a3 3 0 0 1 6 0v2" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>`,
     box: `<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`,
     pulse: `<path d="M3 12h4l2.5-6 4 12 2.5-6H21" fill="none" stroke="${color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`,
+    palette: `<circle cx="12" cy="12" r="9" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}"/><circle cx="9" cy="10" r="1.3" fill="${color}"/><circle cx="12.5" cy="8.5" r="1.3" fill="${color}"/><circle cx="15.5" cy="10.5" r="1.3" fill="${color}"/><circle cx="14.5" cy="14.5" r="1.6" fill="${color}"/>`,
+    clock: `<circle cx="12" cy="12" r="9" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M12 7.5v4.8l3.2 1.8" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
   };
   return map[icon] || map.home;
 }
@@ -333,6 +582,8 @@ function getIconPaths(icon, color, strokeWidth = '1.9', fillTint = 'none') {
 function renderIconSvg(icon, x, y, color, scale = 1, fillTint = 'none') {
   return `<g transform="translate(${x}, ${y}) scale(${scale})">${getIconPaths(icon, color, '1.9', fillTint)}</g>`;
 }
+
+// -------------------- CURVA MONÓTONA (ZERO MERGULHO ABAIXO DO EIXO) --------------------
 
 function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
@@ -404,6 +655,8 @@ function buildSparklineSvg(values, x, y, width, height, strokeColor = '#38BDF8')
   return `<path d="${pathD}" fill="none" stroke="${strokeColor}" stroke-width="2.8" stroke-linecap="round" opacity="0.95"/>`;
 }
 
+// -------------------- CONSULTAS DO BANCO --------------------
+
 function getLast7DaysSeries(db) {
   const rows = db
     .prepare(
@@ -447,7 +700,7 @@ function getMonthlyGrowth(db) {
   const prevTotal = Number(prev.t || 0);
   const currCount = Number(curr.c || 0);
 
-  let deltaMain = `${pluralize(currCount, 'venda', 'vendas')}`;
+  let deltaMain = pluralize(currCount, 'venda', 'vendas');
   let deltaSub = 'nos últimos 30 dias';
   let positive = true;
 
@@ -475,7 +728,7 @@ function getTopProductsTableRows(db) {
         icon: 'ecommerce',
         bannerUrl: null,
         title: 'Nenhum produto cadastrado',
-        subtitle: 'Clique em E-commerce para criar sua primeira vitrine',
+        subtitle: 'Clique em E-commerce para criar sua vitrine',
         col1: '0 vendas',
         col2: 'R$ 0,00',
         statusLabel: 'Aguardando',
@@ -487,7 +740,7 @@ function getTopProductsTableRows(db) {
         icon: 'bank',
         bannerUrl: null,
         title: 'Checkout Pix Automatizado',
-        subtitle: 'Entrega instantânea, QR Code com logo e Logs',
+        subtitle: 'Entrega instantânea, QR Code e Logs',
         col1: 'Auto',
         col2: 'Ativo',
         statusLabel: 'Pronto',
@@ -535,7 +788,7 @@ function getTopProductsTableRows(db) {
       icon: 'ecommerce',
       bannerUrl: item.p.banner_url || null,
       title: item.p.name,
-      subtitle: `${pluralize(item.vars.length, 'variação', 'variações')} • ${isPublished ? stockBadge : 'Não publicado'}`,
+      subtitle: `${pluralize(item.vars.length, 'variação', 'variações')} • ${isPublished ? stockBadge : 'Rascunho'}`,
       col1: pluralize(item.sold, 'venda', 'vendas'),
       col2: item.minPrice ? theme.formatCurrency(item.minPrice) : 'Sem preço',
       statusLabel,
@@ -547,7 +800,7 @@ function getTopProductsTableRows(db) {
   if (rows.length === 1) {
     const lastOrder = db
       .prepare(
-        `SELECT o.order_id, o.amount_net_cents, o.gateway, o.status, p.name AS product_name, p.banner_url
+        `SELECT o.order_id, o.amount_net_cents, o.gateway, p.name AS product_name, p.banner_url
          FROM orders o
          LEFT JOIN products p ON p.id = o.product_id
          WHERE o.status IN ('PAID', 'DELIVERED')
@@ -557,13 +810,13 @@ function getTopProductsTableRows(db) {
       .get();
 
     if (lastOrder) {
-      const gwLabel = lastOrder.gateway ? gatewayManager.getGatewayLabel(lastOrder.gateway) : 'Pix';
+      const gwShort = shortGatewayName(lastOrder.gateway ? gatewayManager.getGatewayLabel(lastOrder.gateway) : 'Pix');
       rows.push({
         tag: 'PED',
         icon: 'bank',
         bannerUrl: lastOrder.banner_url || null,
         title: `Último Pedido • ${lastOrder.product_name || lastOrder.order_id}`,
-        subtitle: `ID ${lastOrder.order_id} • Pago via ${gwLabel}`,
+        subtitle: `${lastOrder.order_id} • Via ${gwShort}`,
         col1: 'Entregue',
         col2: theme.formatCurrency(lastOrder.amount_net_cents || 0),
         statusLabel: 'Aprovado',
@@ -577,7 +830,7 @@ function getTopProductsTableRows(db) {
         icon: 'status',
         bannerUrl: null,
         title: 'Automação de Vendas & Cupons',
-        subtitle: `${pluralize(activeCoupons, 'cupom ativo', 'cupons ativos')} • Entrega imediata via Discord`,
+        subtitle: `${pluralize(activeCoupons, 'cupom ativo', 'cupons ativos')} • Entrega imediata`,
         col1: `${activeCoupons} cup.`,
         col2: 'Auto',
         statusLabel: 'Online',
@@ -590,18 +843,22 @@ function getTopProductsTableRows(db) {
   return rows;
 }
 
+// -------------------- DADOS & WIDGETS ADAPTADOS POR ÁREA --------------------
+
 function collectDashboardData(rawTab = 'home', options = {}) {
   const tab = TABS.some((t) => t.key === rawTab) ? rawTab : 'home';
   const db = getDb();
+  const dashTheme = getDashboardTheme();
   const guildMeta = extractGuildMeta(options.guild || null);
   const serverName = guildMeta.name;
   const tabDef = TABS.find((t) => t.key === tab) || TABS[0];
 
   const activeGw = gatewayManager.getActiveGatewayName();
   const activeLabel = gatewayManager.getGatewayLabel(activeGw) || activeGw;
+  const activeShort = shortGatewayName(activeLabel);
   const rawFallback = gatewayManager.getFallbackGatewayName();
   const fallbackGw = rawFallback && rawFallback !== activeGw ? rawFallback : '';
-  const fallbackLabel = fallbackGw ? gatewayManager.getGatewayLabel(fallbackGw) : 'Desativado';
+  const fallbackShort = fallbackGw ? shortGatewayName(gatewayManager.getGatewayLabel(fallbackGw)) : 'Desativado';
 
   const series7d = getLast7DaysSeries(db);
   const monthly = getMonthlyGrowth(db);
@@ -616,27 +873,36 @@ function collectDashboardData(rawTab = 'home', options = {}) {
   const openTickets = db.prepare("SELECT COUNT(*) AS cnt FROM tickets WHERE status != 'CLOSED'").get().cnt;
 
   let headerTitle = options.headerTitle || tabDef.label;
-  let headerPill = `${activeLabel} • Ativo`;
+  let headerPill = `${activeShort} • Ativo`;
   let heroLine1 = 'Central de Vendas';
   let heroLine2 = '& Automação Pix';
-  let heroBadge = `${activeLabel} • Ativo`;
+  let heroBadge = `${activeShort} • Ativo`;
   let kpis = [
-    { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: '#38BDF8' },
+    { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: dashTheme.accentColor },
     { value: String(today.cnt || 0), label: 'Pedidos', icon: 'orders', color: '#818CF8' },
     { value: String(productsCnt || 0), label: 'Produtos', icon: 'box', color: '#22C55E' },
     { value: String(openTickets || 0), label: 'Tickets', icon: 'tickets', color: '#60A5FA' },
   ];
 
-  let chartTitle = 'Vendas ao Vivo (7d)';
-  let chartLabels = series7d.labels;
-  let chartPrimary = series7d.primary;
-  let chartSecondary = series7d.secondary;
+  // Widget Superior Direito (adaptado por área)
+  let rightTop = {
+    type: 'chart',
+    title: 'Vendas ao Vivo (7d)',
+    labels: series7d.labels,
+    primary: series7d.primary,
+    secondary: series7d.secondary,
+  };
 
-  let highlightLabel = 'Faturamento 30 Dias';
-  let highlightValue = formatCompactMoney(monthly.currTotal);
-  let highlightDeltaMain = monthly.deltaMain;
-  let highlightDeltaSub = monthly.deltaSub;
-  let highlightPositive = monthly.positive;
+  // Widget Médio Direito (adaptado por área)
+  let rightMid = {
+    type: 'revenue',
+    icon: 'money',
+    label: 'Faturamento 30 Dias',
+    value: formatCompactMoney(monthly.currTotal),
+    deltaMain: monthly.deltaMain,
+    deltaSub: monthly.deltaSub,
+    positive: monthly.positive,
+  };
 
   let tableTitle = 'Performance dos Produtos';
   let tableFilter = 'Este mês';
@@ -656,18 +922,23 @@ function collectDashboardData(rawTab = 'home', options = {}) {
       .get();
 
     heroLine1 = 'Catálogo Digital';
-    heroLine2 = '& Estoque Inteligente';
-    heroBadge = `${pluralize(prodStats.pub || 0, 'Vitrine Online', 'Vitrines Online')}`;
+    heroLine2 = '& Estoque Ativo';
+    heroBadge = pluralize(prodStats.pub || 0, 'Vitrine Online', 'Vitrines Online');
     kpis = [
-      { value: String(prodStats.total || 0), label: 'Produtos', icon: 'box', color: '#38BDF8' },
+      { value: String(prodStats.total || 0), label: 'Produtos', icon: 'box', color: dashTheme.accentColor },
       { value: String(varCnt || 0), label: 'Variações', icon: 'ecommerce', color: '#818CF8' },
       { value: String(stockAvail || 0), label: 'Estoque', icon: 'orders', color: '#22C55E' },
       { value: String(couponStats.active || 0), label: 'Cupons', icon: 'money', color: '#60A5FA' },
     ];
-    highlightLabel = 'Receita da Loja (30d)';
-    highlightValue = formatCompactMoney(monthly.currTotal);
-    highlightDeltaMain = `${couponStats.uses || 0} uso(s)`;
-    highlightDeltaSub = 'de cupons aplicados';
+    rightMid = {
+      type: 'revenue',
+      icon: 'money',
+      label: 'Receita da Loja (30d)',
+      value: formatCompactMoney(monthly.currTotal),
+      deltaMain: pluralize(couponStats.uses || 0, 'uso', 'usos'),
+      deltaSub: 'de cupons aplicados',
+      positive: true,
+    };
     tableTitle = 'Catálogo em Destaque';
     tableFilter = `${prodStats.total || 0} ativos`;
   } else if (tab === 'bank') {
@@ -682,21 +953,24 @@ function collectDashboardData(rawTab = 'home', options = {}) {
 
     heroLine1 = 'Gateways Pix';
     heroLine2 = '& Roteamento Seguro';
-    heroBadge = `Principal: ${activeLabel}`;
+    heroBadge = `Principal: ${activeShort}`;
     kpis = [
       { value: `${configuredCnt}/${list.length}`, label: 'Ativos', icon: 'bank', color: '#22C55E' },
-      { value: fallbackGw ? 'ON' : 'OFF', label: 'Fallback', icon: 'pulse', color: '#38BDF8' },
+      { value: fallbackGw ? 'ON' : 'OFF', label: 'Fallback', icon: 'pulse', color: dashTheme.accentColor },
       { value: String(paidCnt || 0), label: 'Aprovados', icon: 'orders', color: '#818CF8' },
       { value: 'AES-256', label: 'Cofre', icon: 'mod', color: '#60A5FA' },
     ];
-    chartTitle = 'Entradas Pix (7d)';
-    highlightLabel = lastPaid ? 'Último Pix Aprovado' : 'Gateway Principal';
-    highlightValue = lastPaid ? formatCompactMoney(lastPaid.amount_net_cents) : activeLabel;
-    highlightDeltaMain = lastPaid ? 'Confirmado' : 'Pronto';
-    highlightDeltaSub = lastPaid
-      ? `via ${gatewayManager.getGatewayLabel(lastPaid.gateway)}`
-      : `• Fallback: ${fallbackLabel}`;
-    highlightPositive = true;
+    rightTop.title = 'Entradas Pix (7d)';
+    const lastGwShort = lastPaid ? shortGatewayName(gatewayManager.getGatewayLabel(lastPaid.gateway)) : fallbackShort;
+    rightMid = {
+      type: 'revenue',
+      icon: 'bank',
+      label: lastPaid ? 'Último Pix Aprovado' : 'Gateway Principal',
+      value: lastPaid ? formatCompactMoney(lastPaid.amount_net_cents) : activeShort,
+      deltaMain: lastPaid ? 'Confirmado' : 'Pronto',
+      deltaSub: lastPaid ? `via ${lastGwShort}` : `• Plano B: ${fallbackShort}`,
+      positive: true,
+    };
 
     const gwRows = list
       .slice()
@@ -718,7 +992,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
           icon: 'bank',
           bannerUrl: null,
           title: g.label,
-          subtitle: `Função: ${role} • Webhook configurado`,
+          subtitle: `Função: ${role} • Webhook ativo`,
           col1: pluralize(gwOrders.c || 0, 'pago', 'pagos'),
           col2: formatCompactMoney(gwOrders.t || 0),
           statusLabel: g.configured ? (g.name === activeGw ? 'Ativo' : 'Pronto') : 'Pendente',
@@ -740,21 +1014,41 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     const hoursCfg =
       typeof ticketService.getTicketHoursConfig === 'function'
         ? ticketService.getTicketHoursConfig()
-        : { start: '10:00', end: '20:00', enabled: false, blockOutside: false };
+        : { start: '10:00', end: '20:00', enabled: false, blockOutside: false, announceEnabled: false, weekend: 'Indefinido' };
 
     heroLine1 = 'Central de Suporte';
     heroLine2 = '& Expediente Auto';
     heroBadge = `${hoursCfg.start} às ${hoursCfg.end} BRT`;
     kpis = [
-      { value: String(openTickets || 0), label: 'Abertos', icon: 'tickets', color: '#38BDF8' },
+      { value: String(openTickets || 0), label: 'Abertos', icon: 'tickets', color: dashTheme.accentColor },
       { value: String(claimedCnt || 0), label: 'Atendendo', icon: 'pulse', color: '#818CF8' },
       { value: String(closedCnt || 0), label: 'Fechados', icon: 'orders', color: '#22C55E' },
       { value: ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(1)}/5` : '--', label: 'Nota', icon: 'status', color: '#60A5FA' },
     ];
-    highlightLabel = 'Avaliação dos Clientes';
-    highlightValue = ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(2)} / 5` : 'Sem notas';
-    highlightDeltaMain = `${ratingStats.cnt || 0}`;
-    highlightDeltaSub = 'avaliações registradas';
+
+    const totalTkt = Math.max(1, openTickets + closedCnt);
+    rightTop = {
+      type: 'bars',
+      title: 'Resumo de Atendimento',
+      badge: ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(1)} / 5` : 'Sem notas',
+      items: [
+        { label: 'Tickets Fechados', value: String(closedCnt || 0), pct: (closedCnt / totalTkt) * 100, color: '#22C55E' },
+        { label: 'Em Atendimento', value: String(claimedCnt || 0), pct: (claimedCnt / totalTkt) * 100, color: dashTheme.accentColor },
+        { label: 'Aguardando Staff', value: String(Math.max(0, openTickets - claimedCnt)), pct: (Math.max(0, openTickets - claimedCnt) / totalTkt) * 100, color: '#818CF8' },
+        { label: 'Avaliações Recebidas', value: String(ratingStats.cnt || 0), pct: Math.min(100, (ratingStats.cnt || 0) * 10), color: '#60A5FA' },
+      ],
+    };
+
+    rightMid = {
+      type: 'info',
+      icon: 'clock',
+      label: 'Expediente & Avisos',
+      value: `${hoursCfg.start} — ${hoursCfg.end}`,
+      rows: [
+        { k: 'Fora do horário', v: hoursCfg.blockOutside ? 'Bloqueado' : 'Permitido', tone: hoursCfg.blockOutside ? 'danger' : 'success' },
+        { k: 'Avisos automáticos', v: hoursCfg.announceEnabled ? 'Ligado' : 'Desligado', tone: hoursCfg.announceEnabled ? 'success' : 'info' },
+      ],
+    };
 
     const recentTickets = db
       .prepare('SELECT ticket_id, category_label, status, rating FROM tickets ORDER BY created_at DESC LIMIT 2')
@@ -780,12 +1074,12 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         : [
             {
               tag: 'HORA',
-              icon: 'tickets',
+              icon: 'clock',
               bannerUrl: null,
               title: `Expediente ${hoursCfg.start} às ${hoursCfg.end}`,
-              subtitle: `Fora do horário: ${hoursCfg.blockOutside ? 'Bloqueado' : 'Permitido'}`,
+              subtitle: `Finais de semana: ${hoursCfg.weekend || 'Indefinido'}`,
               col1: hoursCfg.enabled ? 'Na Embed' : 'Oculto',
-              col2: hoursCfg.weekend || 'FDS',
+              col2: hoursCfg.blockOutside ? 'Restrito' : 'Livre',
               statusLabel: 'Ativo',
               statusTone: 'success',
               trend: [4, 5, 5, 6, 6, 7],
@@ -795,7 +1089,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
               icon: 'status',
               bannerUrl: null,
               title: 'Transcripts Automáticos',
-              subtitle: 'Registro completo salvo em HTML ao encerrar',
+              subtitle: 'Registro completo salvo em HTML',
               col1: 'Ativo',
               col2: 'HTML',
               statusLabel: 'Online',
@@ -814,14 +1108,35 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroBadge = 'Proteção Ativa 24/7';
     kpis = [
       { value: String(blCnt || 0), label: 'Blacklist', icon: 'mod', color: '#F87171' },
-      { value: String(medCnt || 0), label: 'Casos MED', icon: 'pulse', color: '#38BDF8' },
+      { value: String(medCnt || 0), label: 'Casos MED', icon: 'pulse', color: dashTheme.accentColor },
       { value: String(usersCnt || 0), label: 'Contas', icon: 'orders', color: '#22C55E' },
       { value: String(highRiskCnt || 0), label: 'Alto Risco', icon: 'status', color: '#818CF8' },
     ];
-    highlightLabel = 'Base Monitorada';
-    highlightValue = pluralize(usersCnt || 0, 'perfil', 'perfis');
-    highlightDeltaMain = `${blCnt || 0} bloqueio(s)`;
-    highlightDeltaSub = `• ${medCnt || 0} dossiê(s) MED`;
+
+    const safeBase = Math.max(1, usersCnt);
+    rightTop = {
+      type: 'bars',
+      title: 'Radar Antifraude',
+      badge: 'Proteção 24/7',
+      items: [
+        { label: 'Perfis Monitorados', value: String(usersCnt || 0), pct: Math.min(100, 35 + usersCnt * 3), color: '#22C55E' },
+        { label: 'Contas em Blacklist', value: String(blCnt || 0), pct: Math.min(100, (blCnt / safeBase) * 100 + (blCnt > 0 ? 15 : 0)), color: '#F87171' },
+        { label: 'Sinais de Alto Risco', value: String(highRiskCnt || 0), pct: Math.min(100, (highRiskCnt / safeBase) * 100 + (highRiskCnt > 0 ? 15 : 0)), color: '#818CF8' },
+        { label: 'Dossiês MED Salvos', value: String(medCnt || 0), pct: Math.min(100, medCnt * 20), color: dashTheme.accentColor },
+      ],
+    };
+
+    rightMid = {
+      type: 'info',
+      icon: 'mod',
+      label: 'Defesa & Cruzamento',
+      value: pluralize(usersCnt || 0, 'perfil', 'perfis'),
+      rows: [
+        { k: 'Bloqueio automático', v: 'Discord ID + CPF + E-mail', tone: 'success' },
+        { k: 'Dossiês de prova MED', v: `${pluralize(medCnt || 0, 'caso', 'casos')} (SHA-256)`, tone: 'info' },
+      ],
+    };
+
     tableTitle = 'Módulos de Segurança';
     tableFilter = 'Ativo';
     tableCols = ['Módulo', 'Registros', 'Cobertura', 'Status', 'Tendência'];
@@ -831,7 +1146,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         icon: 'mod',
         bannerUrl: null,
         title: 'Blacklist & Cruzamento',
-        subtitle: 'Bloqueio automático por Discord ID, CPF e E-mail',
+        subtitle: 'Bloqueio por Discord ID, CPF e E-mail',
         col1: pluralize(blCnt, 'item', 'itens'),
         col2: 'Automático',
         statusLabel: 'Ativo',
@@ -843,7 +1158,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         icon: 'pulse',
         bannerUrl: null,
         title: 'Dossiês de Contestação MED',
-        subtitle: 'Provas de entrega + Hash SHA-256 + Transcript',
+        subtitle: 'Provas de entrega + Hash SHA-256',
         col1: pluralize(medCnt, 'caso', 'casos'),
         col2: 'HTML + TXT',
         statusLabel: medCnt > 0 ? 'Monitorando' : 'Limpo',
@@ -870,15 +1185,20 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Servidor Railway';
     heroBadge = `Uptime: ${uptimeMin} min`;
     kpis = [
-      { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: '#38BDF8' },
+      { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: dashTheme.accentColor },
       { value: formatCompactMoney(rev7.t), label: '7 Dias', icon: 'status', color: '#818CF8' },
       { value: `${dbSizeKb}KB`, label: 'SQLite', icon: 'box', color: '#22C55E' },
       { value: String(backupsCnt), label: 'Backups', icon: 'mod', color: '#60A5FA' },
     ];
-    highlightLabel = 'Faturamento Total';
-    highlightValue = formatCompactMoney(revAll.t);
-    highlightDeltaMain = `${revAll.c || 0}`;
-    highlightDeltaSub = 'pedidos entregues no total';
+    rightMid = {
+      type: 'revenue',
+      icon: 'money',
+      label: 'Faturamento Total',
+      value: formatCompactMoney(revAll.t),
+      deltaMain: String(revAll.c || 0),
+      deltaSub: 'pedidos entregues',
+      positive: true,
+    };
     tableTitle = 'Infraestrutura & Volume';
     tableFilter = 'Online';
     tableCols = ['Recurso', 'Uso Atual', 'Local', 'Status', 'Tendência'];
@@ -888,7 +1208,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         icon: 'status',
         bannerUrl: null,
         title: 'Banco SQLite (WAL Mode)',
-        subtitle: 'Transações seguras e backups automáticos',
+        subtitle: 'Transações seguras e backups auto',
         col1: `${dbSizeKb} KB`,
         col2: pluralize(backupsCnt, 'backup', 'backups'),
         statusLabel: 'Saudável',
@@ -914,33 +1234,56 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     const minAge = getSettingNumber('min_account_age_days', 7);
     const idleHours = getSettingNumber('ticket_inactivity_hours', 24);
     const requireEmail = getSettingBool('require_email', false);
-    const logKeys = [
-      'cart_category_id',
-      'ticket_category_id',
-      'log_sales_channel_id',
-      'log_stock_channel_id',
-      'log_tickets_channel_id',
-      'log_security_channel_id',
-      'log_med_channel_id',
-      'log_ratings_channel_id',
+
+    const logDefs = [
+      { key: 'cart_category_id', label: 'Cat. Carrinhos' },
+      { key: 'ticket_category_id', label: 'Cat. Tickets' },
+      { key: 'log_sales_channel_id', label: 'Log Vendas' },
+      { key: 'log_stock_channel_id', label: 'Log Estoque' },
+      { key: 'log_tickets_channel_id', label: 'Log Tickets' },
+      { key: 'log_security_channel_id', label: 'Antifraude' },
+      { key: 'log_med_channel_id', label: 'Defesa MED' },
+      { key: 'log_ratings_channel_id', label: 'Avaliações' },
     ];
-    const configuredLogs = logKeys.filter((k) => Boolean(getSetting(k, ''))).length;
+    const checklist = logDefs.map((d) => ({
+      label: d.label,
+      ok: Boolean(getSetting(d.key, '')),
+    }));
+    const configuredLogs = checklist.filter((c) => c.ok).length;
     const staffCnt = getSettingJson('staff_role_ids', []).length;
     const adminCnt = getSettingJson('admin_role_ids', []).length;
+    const adminDesc = adminCnt > 0 ? pluralize(adminCnt, 'cargo Admin', 'cargos Admin') : 'Permissão Admin';
 
     heroLine1 = 'Regras da Loja';
     heroLine2 = '& Canais de Logs';
     heroBadge = `E-mail Pix: ${requireEmail ? 'ON' : 'OFF'}`;
     kpis = [
-      { value: `${pixExp} min`, label: 'Exp. Pix', icon: 'bank', color: '#38BDF8' },
+      { value: `${pixExp} min`, label: 'Exp. Pix', icon: 'clock', color: dashTheme.accentColor },
       { value: `${cartClose} min`, label: 'Carrinho', icon: 'orders', color: '#818CF8' },
       { value: `${configuredLogs}/8`, label: 'Canais', icon: 'config', color: '#22C55E' },
       { value: `${staffCnt}/${adminCnt}`, label: 'Cargos', icon: 'mod', color: '#60A5FA' },
     ];
-    highlightLabel = 'Canais & Logs Ativos';
-    highlightValue = `${configuredLogs} / ${logKeys.length}`;
-    highlightDeltaMain = `Min ${minAge}d`;
-    highlightDeltaSub = `• Ticket inativo: ${idleHours}h`;
+
+    // Área adaptada: Checklist real dos 8 canais (sem gráfico de vendas!)
+    rightTop = {
+      type: 'checklist',
+      title: 'Mapa de Canais & Logs',
+      badge: `${configuredLogs}/8 ativos`,
+      items: checklist,
+    };
+
+    // Área adaptada: Regras e tempos reais (sem ícone $ e sem arte 3D de pagamento!)
+    rightMid = {
+      type: 'info',
+      icon: 'config',
+      label: 'Tempos & Políticas',
+      value: `${configuredLogs} / 8 Canais`,
+      rows: [
+        { k: 'Conta mínima', v: `${minAge} dia(s) • E-mail ${requireEmail ? 'ON' : 'OFF'}`, tone: 'success' },
+        { k: 'Inatividade Ticket', v: `${idleHours}h • Fecha carrinho ${cartClose}m`, tone: 'info' },
+      ],
+    };
+
     tableTitle = 'Resumo das Configurações';
     tableFilter = 'Aplicado';
     tableCols = ['Área', 'Valor Atual', 'Política', 'Status', 'Tendência'];
@@ -950,7 +1293,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         icon: 'config',
         bannerUrl: null,
         title: 'Checkout & Antifraude',
-        subtitle: `Expiração ${pixExp}m • Fecha pós-entrega ${cartClose}m`,
+        subtitle: `Expiração ${pixExp}m • Pós-entrega ${cartClose}m`,
         col1: requireEmail ? 'E-mail ON' : 'E-mail OFF',
         col2: `Min ${minAge}d`,
         statusLabel: 'Ativo',
@@ -962,7 +1305,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         icon: 'mod',
         bannerUrl: null,
         title: 'Canais & Permissões',
-        subtitle: `${pluralize(staffCnt, 'cargo Staff', 'cargos Staff')} • ${adminCnt || 'Admin'} Admin`,
+        subtitle: `${pluralize(staffCnt, 'cargo Staff', 'cargos Staff')} • ${adminDesc}`,
         col1: `${configuredLogs}/8 canais`,
         col2: 'Restrito',
         statusLabel: configuredLogs >= 6 ? 'Completo' : 'Parcial',
@@ -971,33 +1314,75 @@ function collectDashboardData(rawTab = 'home', options = {}) {
       },
     ];
   } else if (tab === 'customizar') {
-    let displayMode = 'Components V2';
+    let displayMode = 'Container V2';
+    let pubOn = false;
+    let qrLogoOn = true;
+    let fbOn = true;
+    let colorsCount = 0;
+
     try {
-      if (typeof customizerService.getProductDisplayMode === 'function') {
-        displayMode = customizerService.getProductDisplayMode() === 'CLASSIC' ? 'Embed Clássico' : 'Components V2';
+      const cust = require('../modules/customizerService');
+      if (typeof cust.getProductDisplayMode === 'function') {
+        displayMode = cust.getProductDisplayMode() === 'CLASSIC' ? 'Embed Clássico' : 'Container V2';
+      }
+      if (typeof cust.getPublicPurchaseLogConfig === 'function') {
+        pubOn = Boolean(cust.getPublicPurchaseLogConfig().enabled);
+      }
+      if (typeof cust.getQrBrandConfig === 'function') {
+        qrLogoOn = Boolean(cust.getQrBrandConfig().logoEnabled);
+      }
+      if (typeof cust.getFeedbackDmConfig === 'function') {
+        fbOn = Boolean(cust.getFeedbackDmConfig().enabled);
+      }
+      if (typeof cust.getCustomColorMap === 'function') {
+        colorsCount = Object.keys(cust.getCustomColorMap() || {}).length;
       }
     } catch {}
 
-    const pubRow = db
-      .prepare(
-        "SELECT value FROM settings WHERE key IN ('public_sales_log_enabled', 'public_log_enabled', 'sales_public_log_enabled') LIMIT 1"
-      )
-      .get();
-    const pubOn = pubRow ? pubRow.value === 'true' || pubRow.value === '1' : false;
+    const effectLabels = {
+      clean: 'Limpo',
+      glow: 'Glow',
+      glass: 'Vidro',
+      glass_strong: 'Glass+',
+    };
 
     heroLine1 = 'Identidade Visual';
-    heroLine2 = '& Aparência do Bot';
+    heroLine2 = '& Tema do Painel';
     heroBadge = `Modo: ${displayMode}`;
     kpis = [
-      { value: displayMode === 'Components V2' ? 'V2' : 'Classic', label: 'Vitrine', icon: 'customizar', color: '#38BDF8' },
-      { value: pubOn ? 'ON' : 'OFF', label: 'Log Púb.', icon: 'pulse', color: '#22C55E' },
-      { value: 'Cyan', label: 'Tema', icon: 'box', color: '#818CF8' },
-      { value: 'HD', label: 'Cards', icon: 'status', color: '#60A5FA' },
+      { value: displayMode === 'Container V2' ? 'V2' : 'Classic', label: 'Vitrine', icon: 'customizar', color: dashTheme.accentColor },
+      { value: `${Math.round(dashTheme.cardOpacity * 100)}%`, label: 'Opacidade', icon: 'palette', color: '#818CF8' },
+      { value: effectLabels[dashTheme.effect] || 'Vidro', label: 'Efeito', icon: 'pulse', color: '#22C55E' },
+      { value: pubOn ? 'ON' : 'OFF', label: 'Log Púb.', icon: 'status', color: '#60A5FA' },
     ];
-    highlightLabel = 'Servidor Vinculado';
-    highlightValue = cleanSvgText(serverName, 14);
-    highlightDeltaMain = 'Sincronizado';
-    highlightDeltaSub = '• Logo + Nome ativos';
+
+    // Área adaptada: Preview ao vivo da paleta atual da dashboard
+    rightTop = {
+      type: 'palette',
+      title: 'Tema da Dashboard',
+      badge: `${Math.round(dashTheme.cardOpacity * 100)}% • ${effectLabels[dashTheme.effect] || 'Vidro'}`,
+      swatches: [
+        { label: 'Fundo', hex: dashTheme.bgColor },
+        { label: 'Sidebar', hex: dashTheme.sidebarColor },
+        { label: 'Cards', hex: dashTheme.cardColor },
+        { label: 'Destaque', hex: dashTheme.accentColor },
+      ],
+      bgMode: dashTheme.bgImageUrl ? 'Imagem URL' : 'Cor Sólida',
+      heroMode: dashTheme.heroImageUrl ? 'Imagem URL' : 'Arte Padrão',
+    };
+
+    // Área adaptada: Status visual do servidor e embeds (sem ícone $ e sem cortar nome)
+    rightMid = {
+      type: 'info',
+      icon: 'palette',
+      label: 'Identidade Sincronizada',
+      value: serverName,
+      rows: [
+        { k: 'Cores de Embeds', v: `${colorsCount} área(s) • QR Logo ${qrLogoOn ? 'ON' : 'OFF'}`, tone: 'info' },
+        { k: 'Feedback DM / Log', v: `DM ${fbOn ? 'ON' : 'OFF'} • Log Pública ${pubOn ? 'ON' : 'OFF'}`, tone: pubOn ? 'success' : 'info' },
+      ],
+    };
+
     tableTitle = 'Módulos Visuais';
     tableFilter = 'Tempo real';
     tableCols = ['Módulo', 'Formato', 'Sincronia', 'Status', 'Tendência'];
@@ -1007,24 +1392,24 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         icon: 'customizar',
         bannerUrl: null,
         title: 'Layout das Vitrines',
-        subtitle: 'Alterne entre Components V2 e Embed Clássico',
-        col1: displayMode,
+        subtitle: 'Container V2 ou Embed Clássico',
+        col1: displayMode === 'Container V2' ? 'Container V2' : 'Clássico',
         col2: 'Auto',
         statusLabel: 'Ativo',
         statusTone: 'success',
         trend: [4, 5, 6, 7, 7, 9],
       },
       {
-        tag: 'PNG',
-        icon: 'status',
+        tag: 'DASH',
+        icon: 'palette',
         bannerUrl: null,
-        title: 'Log Pública de Vendas',
-        subtitle: 'Card visual de prova social a cada aprovação',
-        col1: 'Card PNG',
-        col2: pubOn ? 'Ligado' : 'Config.',
-        statusLabel: pubOn ? 'Ativo' : 'Opcional',
-        statusTone: pubOn ? 'success' : 'info',
-        trend: [3, 4, 4, 5, 6, 7],
+        title: 'Visual da Dashboard',
+        subtitle: `Cores, fundo URL, ${Math.round(dashTheme.cardOpacity * 100)}% e ${effectLabels[dashTheme.effect] || 'Vidro'}`,
+        col1: dashTheme.bgImageUrl ? 'Img URL' : 'Tema Cor',
+        col2: effectLabels[dashTheme.effect] || 'Vidro',
+        statusLabel: 'Editável',
+        statusTone: 'info',
+        trend: [3, 5, 5, 7, 8, 9],
       },
     ];
   } else if (tab === 'test') {
@@ -1035,15 +1420,39 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2 = '& Testes Rápidos';
     heroBadge = 'Ambiente Controlado';
     kpis = [
-      { value: cleanSvgText(activeLabel, 9), label: 'Gateway', icon: 'bank', color: '#38BDF8' },
+      { value: cleanSvgText(activeShort, 10), label: 'Gateway', icon: 'bank', color: dashTheme.accentColor },
       { value: String(blCnt || 0), label: 'Blacklist', icon: 'mod', color: '#818CF8' },
       { value: String(medCnt || 0), label: 'MEDs', icon: 'pulse', color: '#22C55E' },
       { value: BOT_VERSION, label: 'Build', icon: 'test', color: '#60A5FA' },
     ];
-    highlightLabel = 'Diagnóstico Geral';
-    highlightValue = '100% OK';
-    highlightDeltaMain = 'Pronto';
-    highlightDeltaSub = `• Gateway ${activeLabel}`;
+
+    rightTop = {
+      type: 'checklist',
+      title: 'Diagnóstico do Ambiente',
+      badge: '100% Online',
+      items: [
+        { label: `Gateway ${activeShort}`, ok: true },
+        { label: 'SQLite WAL', ok: true },
+        { label: 'Render Sharp', ok: true },
+        { label: 'Cache RAM', ok: true },
+        { label: 'Logs & Dossiê', ok: true },
+        { label: 'Antifraude', ok: true },
+        { label: 'Webhook HTTP', ok: true },
+        { label: 'Delivery Auto', ok: true },
+      ],
+    };
+
+    rightMid = {
+      type: 'info',
+      icon: 'test',
+      label: 'Simulador Seguro',
+      value: 'Pronto p/ Teste',
+      rows: [
+        { k: 'Gateway ativo', v: activeShort, tone: 'success' },
+        { k: 'Impacto financeiro', v: 'Zero cobrança real', tone: 'info' },
+      ],
+    };
+
     tableTitle = 'Rotinas de Teste';
     tableFilter = 'Seguro';
     tableCols = ['Simulação', 'Escopo', 'Impacto', 'Status', 'Tendência'];
@@ -1052,9 +1461,9 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         tag: 'PIX',
         icon: 'test',
         bannerUrl: null,
-        title: 'Simulação de Pagamento & Entrega',
-        subtitle: 'Valida carrinho, DM, cargo e Log Pública',
-        col1: activeLabel,
+        title: 'Simulação de Pagamento',
+        subtitle: 'Valida carrinho, DM, cargo e Log',
+        col1: activeShort,
         col2: 'Seguro',
         statusLabel: 'Disponível',
         statusTone: 'success',
@@ -1065,7 +1474,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
         icon: 'mod',
         bannerUrl: null,
         title: 'Teste Antifraude & Webhook',
-        subtitle: 'Verifica bloqueios, alertas e rotas HTTP',
+        subtitle: 'Verifica bloqueios e rotas HTTP',
         col1: 'Railway',
         col2: 'Instant.',
         statusLabel: 'Pronto',
@@ -1075,15 +1484,18 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     ];
   }
 
+  // Sobrescritas para sub-telas (Cupons, Logs 1/2, Cargos, Publicar, Horários, Editor da Dashboard)
   if (options.subtitle) heroLine1 = options.subtitle;
   if (options.heroLine2) heroLine2 = options.heroLine2;
   if (options.badge) heroBadge = options.badge;
   if (Array.isArray(options.kpis) && options.kpis.length > 0) kpis = options.kpis;
-  if (options.highlightLabel) highlightLabel = options.highlightLabel;
-  if (options.highlightValue) highlightValue = options.highlightValue;
-  if (options.highlightDelta) {
-    highlightDeltaMain = options.highlightDelta;
-    highlightDeltaSub = '';
+  if (options.rightTop) rightTop = options.rightTop;
+  if (options.rightMid) rightMid = options.rightMid;
+  if (options.highlightLabel && rightMid.type === 'revenue') rightMid.label = options.highlightLabel;
+  if (options.highlightValue && rightMid.type === 'revenue') rightMid.value = options.highlightValue;
+  if (options.highlightDelta && rightMid.type === 'revenue') {
+    rightMid.deltaMain = options.highlightDelta;
+    rightMid.deltaSub = '';
   }
   if (options.tableTitle) tableTitle = options.tableTitle;
   if (Array.isArray(options.tableCols)) tableCols = options.tableCols;
@@ -1098,6 +1510,7 @@ function collectDashboardData(rawTab = 'home', options = {}) {
 
   return {
     tab,
+    dashTheme,
     serverId: guildMeta.id,
     serverName,
     iconUrl: guildMeta.iconUrl,
@@ -1108,15 +1521,8 @@ function collectDashboardData(rawTab = 'home', options = {}) {
     heroLine2,
     heroBadge,
     kpis: kpis.slice(0, 4),
-    chartTitle,
-    chartLabels,
-    chartPrimary,
-    chartSecondary,
-    highlightLabel,
-    highlightValue,
-    highlightDeltaMain,
-    highlightDeltaSub,
-    highlightPositive,
+    rightTop,
+    rightMid,
     tableTitle,
     tableFilter,
     tableCols,
@@ -1124,60 +1530,51 @@ function collectDashboardData(rawTab = 'home', options = {}) {
   };
 }
 
-function buildBaseSvg(hasHeroBg, hasRevenue3d) {
+// -------------------- SVG CAMADA BASE (FULL-BLEED, ZERO CONTORNOS) --------------------
+
+function buildBaseSvg(dashTheme, flags = {}) {
+  const { hasBgImage, hasHeroBg, showRevenue3d, hasRevenue3d } = flags;
+  const cardFill = hexToRgba(dashTheme.cardColor, dashTheme.cardOpacity);
+  const sidebarFill = hexToRgba(dashTheme.sidebarColor, hasBgImage ? Math.min(0.94, dashTheme.cardOpacity + 0.08) : 1);
+  const showAmbientGlow = dashTheme.effect === 'glow' || dashTheme.effect === 'glass_strong';
+
   return `
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
      shape-rendering="geometricPrecision">
   <defs>
-    <linearGradient id="outerFrame" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0B0C10"/>
-      <stop offset="100%" stop-color="#0E1015"/>
-    </linearGradient>
-
-    <linearGradient id="innerBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#15171C"/>
-      <stop offset="55%" stop-color="#14161B"/>
-      <stop offset="100%" stop-color="#111318"/>
-    </linearGradient>
-
-    <radialGradient id="topAmbientCyan" cx="76%" cy="8%" r="46%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.07"/>
-      <stop offset="60%" stop-color="#3B82F6" stop-opacity="0.02"/>
-      <stop offset="100%" stop-color="#111318" stop-opacity="0"/>
+    <radialGradient id="topAmbientAccent" cx="76%" cy="8%" r="48%">
+      <stop offset="0%" stop-color="${dashTheme.accentColor}" stop-opacity="${dashTheme.effect === 'glass_strong' ? '0.16' : '0.11'}"/>
+      <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0"/>
     </radialGradient>
 
-    <linearGradient id="cardSurface" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#1D2028"/>
-      <stop offset="100%" stop-color="#181A21"/>
-    </linearGradient>
-
     <linearGradient id="heroFallbackBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#151924"/>
-      <stop offset="52%" stop-color="#132238"/>
-      <stop offset="100%" stop-color="#0D2842"/>
+      <stop offset="0%" stop-color="${dashTheme.cardColor}"/>
+      <stop offset="100%" stop-color="${dashTheme.bgColor}"/>
     </linearGradient>
 
-    <radialGradient id="heroFallbackGlow" cx="78%" cy="46%" r="54%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.45"/>
-      <stop offset="48%" stop-color="#2563EB" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#0D111A" stop-opacity="0"/>
+    <radialGradient id="heroFallbackGlow" cx="78%" cy="44%" r="55%">
+      <stop offset="0%" stop-color="${dashTheme.accentColor}" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0"/>
     </radialGradient>
 
     <radialGradient id="revFallbackGlow" cx="50%" cy="45%" r="55%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32"/>
-      <stop offset="60%" stop-color="#1D4ED8" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#12141B" stop-opacity="0"/>
+      <stop offset="0%" stop-color="${dashTheme.accentColor}" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0"/>
     </radialGradient>
   </defs>
 
-  <rect x="0" y="0" width="${W}" height="${H}" rx="34" fill="url(#outerFrame)"/>
-  <rect x="14" y="14" width="${W - 28}" height="${H - 28}" rx="28" fill="url(#innerBg)"/>
-  <rect x="14" y="14" width="${W - 28}" height="${H - 28}" rx="28" fill="url(#topAmbientCyan)"/>
-  <rect x="14.7" y="14.7" width="${W - 29.4}" height="${H - 29.4}" rx="27.3" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1.4"/>
+  <!-- Fundo full-bleed (sem borda externa) -->
+  ${
+    hasBgImage
+      ? `<rect x="0" y="0" width="${W}" height="${H}" fill="${hexToRgba(dashTheme.bgColor, 0.56)}"/>`
+      : `<rect x="0" y="0" width="${W}" height="${H}" fill="${dashTheme.bgColor}"/>`
+  }
+  ${showAmbientGlow ? `<rect x="0" y="0" width="${W}" height="${H}" fill="url(#topAmbientAccent)"/>` : ''}
 
-  <path d="M 42 14 H 136 V 946 H 42 A 28 28 0 0 1 14 918 V 42 A 28 28 0 0 1 42 14 Z" fill="#101217"/>
-  <line x1="136" y1="15" x2="136" y2="945" stroke="rgba(255,255,255,0.07)" stroke-width="1.2"/>
+  <!-- Sidebar esquerda integrada sem contorno -->
+  <rect x="0" y="0" width="132" height="${H}" fill="${sidebarFill}"/>
 
+  <!-- Hero base -->
   <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroFallbackBg)"/>
   ${
     hasHeroBg
@@ -1185,46 +1582,349 @@ function buildBaseSvg(hasHeroBg, hasRevenue3d) {
       : `<rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroFallbackGlow)"/>`
   }
 
-  <rect x="920" y="118" width="478" height="256" rx="26" fill="url(#cardSurface)" stroke="rgba(255,255,255,0.08)" stroke-width="1.2"/>
-  <rect x="920" y="396" width="478" height="190" rx="26" fill="url(#cardSurface)" stroke="rgba(255,255,255,0.08)" stroke-width="1.2"/>
+  <!-- Card Superior Direito (zero contorno) -->
+  <rect x="924" y="108" width="488" height="266" rx="26" fill="${cardFill}"/>
 
-  <rect x="${REV_IMG_RECT.x}" y="${REV_IMG_RECT.y}" width="${REV_IMG_RECT.w}" height="${REV_IMG_RECT.h}" rx="${REV_IMG_RECT.r}" fill="#12141B"/>
+  <!-- Card Médio Direito (zero contorno) -->
+  <rect x="924" y="394" width="488" height="190" rx="26" fill="${cardFill}"/>
+
   ${
-    hasRevenue3d
-      ? ''
-      : `<rect x="${REV_IMG_RECT.x}" y="${REV_IMG_RECT.y}" width="${REV_IMG_RECT.w}" height="${REV_IMG_RECT.h}" rx="${REV_IMG_RECT.r}" fill="url(#revFallbackGlow)"/>`
+    showRevenue3d && !hasRevenue3d
+      ? `
+        <rect x="${REV_IMG_RECT.x}" y="${REV_IMG_RECT.y}" width="${REV_IMG_RECT.w}" height="${REV_IMG_RECT.h}" rx="${REV_IMG_RECT.r}" fill="${hexToRgba(dashTheme.bgColor, 0.8)}"/>
+        <rect x="${REV_IMG_RECT.x}" y="${REV_IMG_RECT.y}" width="${REV_IMG_RECT.w}" height="${REV_IMG_RECT.h}" rx="${REV_IMG_RECT.r}" fill="url(#revFallbackGlow)"/>
+      `
+      : ''
   }
 
-  <rect x="166" y="608" width="1232" height="314" rx="26" fill="url(#cardSurface)" stroke="rgba(255,255,255,0.08)" stroke-width="1.2"/>
+  <!-- Card Tabela Inferior (zero contorno) -->
+  <rect x="158" y="606" width="1254" height="326" rx="26" fill="${cardFill}"/>
 </svg>
   `.trim();
 }
 
+// -------------------- RENDERIZADORES DOS WIDGETS DIREITOS --------------------
+
+function buildRightTopWidgetSvg(widget, accentColor) {
+  if (!widget || widget.type === 'chart') {
+    const chartX = 998;
+    const chartY = 180;
+    const chartW = 386;
+    const chartH = 138;
+    const chartBottom = chartY + chartH;
+
+    const rawPrimary =
+      Array.isArray(widget?.primary) && widget.primary.length >= 2
+        ? widget.primary
+        : [0, 0, 0, 0, 0, 0, 0];
+    const rawSecondary =
+      Array.isArray(widget?.secondary) && widget.secondary.length === rawPrimary.length
+        ? widget.secondary
+        : rawPrimary.map(() => 0);
+
+    const realMax = Math.max(...rawPrimary, 0);
+    const allZero = realMax <= 0;
+    const axis = computeAxisScale(realMax);
+
+    const displayPrimary = allZero ? [400, 950, 720, 1450, 1180, 1850, 1520] : rawPrimary;
+    const secMax = Math.max(...rawSecondary, 1);
+    const displaySecondary = allZero
+      ? [250, 560, 490, 820, 740, 1120, 960]
+      : rawSecondary.map((cnt) => (cnt / secMax) * axis.maxCents * 0.48);
+
+    const stepX = chartW / Math.max(1, displayPrimary.length - 1);
+    const primaryPts = displayPrimary.map((v, i) => ({
+      x: chartX + i * stepX,
+      y: chartBottom - (v / axis.maxCents) * (chartH - 12),
+    }));
+    const secondaryPts = displaySecondary.map((v, i) => ({
+      x: chartX + i * stepX,
+      y: chartBottom - (v / axis.maxCents) * (chartH - 12),
+    }));
+
+    const primaryPath = buildMonotoneCurvePath(primaryPts, chartY + 4, chartBottom);
+    const secondaryPath = buildMonotoneCurvePath(secondaryPts, chartY + 4, chartBottom);
+    const areaPath = `${primaryPath} L ${primaryPts[primaryPts.length - 1].x.toFixed(1)} ${chartBottom.toFixed(1)} L ${primaryPts[0].x.toFixed(1)} ${chartBottom.toFixed(1)} Z`;
+
+    let peakIdx = displayPrimary.length - 1;
+    let bestVal = -1;
+    displayPrimary.forEach((v, idx) => {
+      if (v >= bestVal) {
+        bestVal = v;
+        peakIdx = idx;
+      }
+    });
+    const peakPt = primaryPts[peakIdx] || primaryPts[primaryPts.length - 1];
+    const peakBadgeText = allZero ? 'R$ 0,00' : formatCompactMoney(rawPrimary[peakIdx] || 0);
+    const badgeW = 98;
+    const badgeX = clamp(peakPt.x - badgeW / 2, chartX - 4, chartX + chartW - badgeW + 6);
+    const badgeY = clamp(peakPt.y - 42, chartY - 12, chartBottom - 44);
+
+    const yTicksSvg = axis.ticks
+      .map((tickCents, i) => {
+        const ratio = 1 - i / 3;
+        const ty = chartBottom - ratio * (chartH - 12);
+        return `
+          <line x1="${chartX}" y1="${ty.toFixed(1)}" x2="${chartX + chartW}" y2="${ty.toFixed(1)}"
+                stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
+          <text x="${chartX - 12}" y="${(ty + 4).toFixed(1)}" text-anchor="end" fill="#8E96A8" font-size="12.5" font-weight="600"
+                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+            ${cleanSvgText(formatAxisLabel(tickCents), 10)}
+          </text>
+        `;
+      })
+      .join('');
+
+    const xLabelsSvg = (widget?.labels || PT_DAYS)
+      .map((lbl, idx) => {
+        const lx = chartX + idx * stepX;
+        const isPeak = idx === peakIdx;
+        return `
+          <text x="${lx.toFixed(1)}" y="${chartBottom + 28}" text-anchor="middle" fill="${isPeak ? '#F8FAFC' : '#8E96A8'}"
+                font-size="12.5" font-weight="${isPeak ? '700' : '600'}"
+                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+            ${cleanSvgText(lbl, 5)}
+          </text>
+        `;
+      })
+      .join('');
+
+    return `
+      <circle cx="954" cy="144" r="5.5" fill="${accentColor}"/>
+      <text x="970" y="150" fill="#F8FAFC" font-size="20" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(widget?.title || 'Vendas ao Vivo (7d)', 26)}
+      </text>
+      ${yTicksSvg}
+      <rect x="${(peakPt.x - 16).toFixed(1)}" y="${chartY}" width="32" height="${chartH}" rx="8" fill="url(#peakBeamAccent)"/>
+      <path d="${areaPath}" fill="url(#chartAreaAccent)"/>
+      <path d="${secondaryPath}" fill="none" stroke="#818CF8" stroke-width="2.2" stroke-linecap="round" opacity="0.52"/>
+      <path d="${primaryPath}" fill="none" stroke="${accentColor}" stroke-width="3.2" stroke-linecap="round"/>
+      <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="9" fill="${accentColor}" opacity="0.28"/>
+      <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="5" fill="#F8FAFC"/>
+      <rect x="${badgeX.toFixed(1)}" y="${badgeY.toFixed(1)}" width="${badgeW}" height="28" rx="14" fill="rgba(8,10,16,0.9)"/>
+      <text x="${(badgeX + badgeW / 2).toFixed(1)}" y="${(badgeY + 19).toFixed(1)}" text-anchor="middle" fill="#F8FAFC"
+            font-size="13" font-weight="700" font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(peakBadgeText, 12)}
+      </text>
+      ${xLabelsSvg}
+    `;
+  }
+
+  if (widget.type === 'checklist') {
+    const items = (widget.items || []).slice(0, 8);
+    const pillsSvg = items
+      .map((it, i) => {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const px = 950 + col * 224;
+        const py = 176 + row * 46;
+        const bg = it.ok ? 'rgba(34,197,94,0.12)' : 'rgba(255,255,255,0.05)';
+        const dot = it.ok ? '#22C55E' : '#64748B';
+        const txt = it.ok ? '#DCFCE7' : '#94A3B8';
+        return `
+          <rect x="${px}" y="${py}" width="212" height="36" rx="12" fill="${bg}"/>
+          <circle cx="${px + 18}" cy="${py + 18}" r="4.5" fill="${dot}"/>
+          <text x="${px + 32}" y="${py + 23}" fill="${txt}" font-size="14" font-weight="600"
+                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+            ${cleanSvgText(it.label, 18)}
+          </text>
+        `;
+      })
+      .join('');
+
+    return `
+      <circle cx="954" cy="144" r="5.5" fill="${accentColor}"/>
+      <text x="970" y="150" fill="#F8FAFC" font-size="20" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(widget.title, 24)}
+      </text>
+      <rect x="1276" y="128" width="110" height="30" rx="15" fill="${hexToRgba(accentColor, 0.16)}"/>
+      <text x="1331" y="148" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(widget.badge || '', 13)}
+      </text>
+      ${pillsSvg}
+    `;
+  }
+
+  if (widget.type === 'palette') {
+    const swatches = (widget.swatches || []).slice(0, 4);
+    const swatchSvg = swatches
+      .map((s, idx) => {
+        const sx = 950 + idx * 112;
+        return `
+          <rect x="${sx}" y="178" width="100" height="96" rx="16" fill="rgba(255,255,255,0.05)"/>
+          <rect x="${sx + 10}" y="188" width="80" height="44" rx="11" fill="${s.hex}"/>
+          <text x="${sx + 50}" y="250" text-anchor="middle" fill="#F8FAFC" font-size="12.5" font-weight="700"
+                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+            ${cleanSvgText(s.label, 10)}
+          </text>
+          <text x="${sx + 50}" y="266" text-anchor="middle" fill="#94A3B8" font-size="11" font-weight="600"
+                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+            ${cleanSvgText(s.hex, 9)}
+          </text>
+        `;
+      })
+      .join('');
+
+    return `
+      <circle cx="954" cy="144" r="5.5" fill="${accentColor}"/>
+      <text x="970" y="150" fill="#F8FAFC" font-size="20" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(widget.title, 22)}
+      </text>
+      <rect x="1246" y="128" width="140" height="30" rx="15" fill="${hexToRgba(accentColor, 0.16)}"/>
+      <text x="1316" y="148" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(widget.badge || '', 16)}
+      </text>
+      ${swatchSvg}
+      <rect x="950" y="294" width="212" height="54" rx="14" fill="rgba(255,255,255,0.05)"/>
+      <text x="968" y="317" fill="#94A3B8" font-size="12" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">Plano de Fundo</text>
+      <text x="968" y="337" fill="#F8FAFC" font-size="15" font-weight="700" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(widget.bgMode || 'Cor Sólida', 18)}</text>
+
+      <rect x="1174" y="294" width="212" height="54" rx="14" fill="rgba(255,255,255,0.05)"/>
+      <text x="1192" y="317" fill="#94A3B8" font-size="12" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">Card Principal (Hero)</text>
+      <text x="1192" y="337" fill="#F8FAFC" font-size="15" font-weight="700" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(widget.heroMode || 'Arte Padrão', 18)}</text>
+    `;
+  }
+
+  if (widget.type === 'bars') {
+    const items = (widget.items || []).slice(0, 4);
+    const barsSvg = items
+      .map((it, idx) => {
+        const by = 180 + idx * 45;
+        const fillW = Math.max(12, Math.round((clamp(it.pct || 0, 0, 100) / 100) * 436));
+        return `
+          <text x="950" y="${by + 12}" fill="#CBD5E1" font-size="14" font-weight="600"
+                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+            ${cleanSvgText(it.label, 28)}
+          </text>
+          <text x="1386" y="${by + 12}" text-anchor="end" fill="#F8FAFC" font-size="14.5" font-weight="700"
+                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+            ${cleanSvgText(it.value, 12)}
+          </text>
+          <rect x="950" y="${by + 20}" width="436" height="9" rx="4.5" fill="rgba(255,255,255,0.08)"/>
+          <rect x="950" y="${by + 20}" width="${fillW}" height="9" rx="4.5" fill="${it.color || accentColor}"/>
+        `;
+      })
+      .join('');
+
+    return `
+      <circle cx="954" cy="144" r="5.5" fill="${accentColor}"/>
+      <text x="970" y="150" fill="#F8FAFC" font-size="20" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(widget.title, 24)}
+      </text>
+      <rect x="1264" y="128" width="122" height="30" rx="15" fill="${hexToRgba(accentColor, 0.16)}"/>
+      <text x="1325" y="148" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(widget.badge || '', 15)}
+      </text>
+      ${barsSvg}
+    `;
+  }
+
+  return '';
+}
+
+function buildRightMidWidgetSvg(widget, accentColor, hasRevenue3d) {
+  if (!widget || widget.type === 'revenue') {
+    const valStr = cleanSvgText(widget?.value || 'R$ 0,00', 14);
+    const valFont = valStr.length > 12 ? 27 : valStr.length > 9 ? 33 : 42;
+    const deltaMain = cleanSvgText(widget?.deltaMain || '', 14);
+    const deltaSub = cleanSvgText(widget?.deltaSub || '', 18);
+
+    return `
+      ${renderIconSvg(widget?.icon || 'money', 950, 417, accentColor, 0.92, hexToRgba(accentColor, 0.16))}
+      <text x="980" y="434" fill="#94A3B8" font-size="17" font-weight="600"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${cleanSvgText(widget?.label || 'Faturamento 30 Dias', 22)}
+      </text>
+      <text x="950" y="500" fill="#FFFFFF" font-size="${valFont}" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        ${valStr}
+      </text>
+      <text x="950" y="544" font-size="15" font-weight="700"
+            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+        <tspan fill="${widget?.positive === false ? '#F87171' : '#22C55E'}">${deltaMain}</tspan>
+        ${deltaSub ? `<tspan fill="#94A3B8" font-weight="600"> ${deltaSub}</tspan>` : ''}
+      </text>
+      ${
+        hasRevenue3d
+          ? ''
+          : renderIconSvg('bank', REV_IMG_RECT.x + 51, REV_IMG_RECT.y + 53, accentColor, 2.0, hexToRgba(accentColor, 0.16))
+      }
+    `;
+  }
+
+  // Modo INFO (para Configurações, Customizar, Moderador, Tickets, Testar — sem $ e sem cartão 3D)
+  const valStr = cleanSvgText(widget.value || '', 26);
+  const valFont = valStr.length > 20 ? 23 : valStr.length > 14 ? 27 : 33;
+  const rows = (widget.rows || []).slice(0, 2);
+
+  const rowsSvg = rows
+    .map((r, i) => {
+      const ry = 504 + i * 32;
+      const toneColor =
+        r.tone === 'success' ? '#4ADE80' : r.tone === 'danger' ? '#F87171' : accentColor;
+      return `
+        <circle cx="956" cy="${ry - 5}" r="4" fill="${toneColor}"/>
+        <text x="970" y="${ry}" fill="#94A3B8" font-size="14.5" font-weight="600"
+              font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+          ${cleanSvgText(r.k, 20)}:
+        </text>
+        <text x="1386" y="${ry}" text-anchor="end" fill="#F1F5F9" font-size="14.5" font-weight="700"
+              font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+          ${cleanSvgText(r.v, 28)}
+        </text>
+      `;
+    })
+    .join('');
+
+  return `
+    ${renderIconSvg(widget.icon || 'config', 950, 417, accentColor, 0.92, hexToRgba(accentColor, 0.16))}
+    <text x="980" y="434" fill="#94A3B8" font-size="17" font-weight="600"
+          font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+      ${cleanSvgText(widget.label || '', 28)}
+    </text>
+    <text x="950" y="476" fill="#FFFFFF" font-size="${valFont}" font-weight="700"
+          font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+      ${valStr}
+    </text>
+    ${rowsSvg}
+  `;
+}
+
+// -------------------- SVG CAMADA OVERLAY (TEXTOS, WIDGETS, TABELA, ZERO CONTORNOS) --------------------
+
 function buildOverlaySvg(data, flags = {}) {
   const { hasSidebarLogo, hasHeaderLogo, hasHeroDockBlur, hasRevenue3d, rowHasBanner = [] } = flags;
+  const dashTheme = data.dashTheme;
+  const accent = dashTheme.accentColor;
 
   const topTabs = TABS.filter((t) => !t.bottom);
   const bottomTabs = TABS.filter((t) => t.bottom);
 
   const renderSidebarSlot = (t, boxY) => {
     const isActive = t.key === data.tab;
-    const iconColor = isActive ? '#38BDF8' : '#8E96A8';
+    const iconColor = isActive ? accent : '#8E96A8';
     const textColor = isActive ? '#F8FAFC' : '#7E8799';
-    const fillTint = isActive ? 'rgba(56,189,248,0.18)' : 'none';
+    const fillTint = isActive ? hexToRgba(accent, 0.18) : 'none';
 
     return `
       <g>
         ${
           isActive
             ? `
-              <rect x="14" y="${boxY + 16}" width="4" height="36" rx="2" fill="#38BDF8"/>
-              <rect x="28" y="${boxY}" width="94" height="68" rx="16"
-                    fill="rgba(56,189,248,0.13)" stroke="rgba(56,189,248,0.42)" stroke-width="1.2"/>
+              <rect x="0" y="${boxY + 14}" width="4" height="38" rx="2" fill="${accent}"/>
+              <rect x="18" y="${boxY}" width="96" height="66" rx="16" fill="${hexToRgba(accent, 0.14)}"/>
             `
             : ''
         }
-        ${renderIconSvg(t.icon, 63, boxY + 11, iconColor, 1.02, fillTint)}
-        <text x="75" y="${boxY + 55}" text-anchor="middle" fill="${textColor}" font-size="12" font-weight="${isActive ? '700' : '600'}"
+        ${renderIconSvg(t.icon, 54, boxY + 10, iconColor, 1.02, fillTint)}
+        <text x="66" y="${boxY + 54}" text-anchor="middle" fill="${textColor}" font-size="12" font-weight="${isActive ? '700' : '600'}"
               font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
           ${cleanSvgText(t.nav, 10)}
         </text>
@@ -1233,11 +1933,11 @@ function buildOverlaySvg(data, flags = {}) {
   };
 
   const sidebarNavSvg = [
-    ...topTabs.map((t, i) => renderSidebarSlot(t, 120 + i * 82)),
-    `<line x1="36" y1="716" x2="114" y2="716" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>`,
-    ...bottomTabs.map((t, i) => renderSidebarSlot(t, 736 + i * 82)),
+    ...topTabs.map((t, i) => renderSidebarSlot(t, 114 + i * 82)),
+    ...bottomTabs.map((t, i) => renderSidebarSlot(t, 742 + i * 82)),
   ].join('');
 
+  // Dock 4 KPIs (sem contornos externos, apenas divisórias ultra-sutis)
   const colW = DOCK_RECT.w / 4;
   const kpisSvg = data.kpis
     .map((k, idx) => {
@@ -1247,7 +1947,7 @@ function buildOverlaySvg(data, flags = {}) {
       const valFont = valStr.length > 9 ? 21 : valStr.length > 7 ? 24 : 29;
       const divider =
         idx > 0
-          ? `<line x1="${colLeft.toFixed(1)}" y1="${DOCK_RECT.y + 24}" x2="${colLeft.toFixed(1)}" y2="${DOCK_RECT.y + DOCK_RECT.h - 24}" stroke="rgba(255,255,255,0.14)" stroke-width="1.2"/>`
+          ? `<line x1="${colLeft.toFixed(1)}" y1="${DOCK_RECT.y + 26}" x2="${colLeft.toFixed(1)}" y2="${DOCK_RECT.y + DOCK_RECT.h - 26}" stroke="rgba(255,255,255,0.10)" stroke-width="1"/>`
           : '';
 
       return `
@@ -1257,359 +1957,226 @@ function buildOverlaySvg(data, flags = {}) {
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${valStr}
           </text>
-          ${renderIconSvg(k.icon || 'pulse', Math.round(cx), DOCK_RECT.y + 87, k.color || '#38BDF8', 0.78, 'none')}
+          ${renderIconSvg(k.icon || 'pulse', Math.round(cx), DOCK_RECT.y + 87, k.color || accent, 0.78, 'none')}
           <text x="${(cx + 25).toFixed(1)}" y="${DOCK_RECT.y + 102}" fill="#CBD5E1" font-size="14.5" font-weight="600"
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${cleanSvgText(k.label, 12)}
           </text>
-          <rect x="${cx.toFixed(1)}" y="${DOCK_RECT.y + 117}" width="32" height="3" rx="1.5" fill="${k.color || '#38BDF8'}" opacity="0.65"/>
+          <rect x="${cx.toFixed(1)}" y="${DOCK_RECT.y + 118}" width="32" height="3" rx="1.5" fill="${k.color || accent}" opacity="0.7"/>
         </g>
       `;
     })
     .join('');
 
-  const chartX = 994;
-  const chartY = 186;
-  const chartW = 376;
-  const chartH = 132;
-  const chartBottom = chartY + chartH;
-
-  const rawPrimary =
-    Array.isArray(data.chartPrimary) && data.chartPrimary.length >= 2
-      ? data.chartPrimary
-      : [0, 0, 0, 0, 0, 0, 0];
-  const rawSecondary =
-    Array.isArray(data.chartSecondary) && data.chartSecondary.length === rawPrimary.length
-      ? data.chartSecondary
-      : rawPrimary.map(() => 0);
-
-  const realMax = Math.max(...rawPrimary, 0);
-  const allZero = realMax <= 0;
-  const axis = computeAxisScale(realMax);
-
-  const displayPrimary = allZero ? [400, 950, 720, 1450, 1180, 1850, 1520] : rawPrimary;
-  const secMax = Math.max(...rawSecondary, 1);
-  const displaySecondary = allZero
-    ? [250, 560, 490, 820, 740, 1120, 960]
-    : rawSecondary.map((cnt) => (cnt / secMax) * axis.maxCents * 0.45);
-
-  const stepX = chartW / Math.max(1, displayPrimary.length - 1);
-  const primaryPts = displayPrimary.map((v, i) => ({
-    x: chartX + i * stepX,
-    y: chartBottom - (v / axis.maxCents) * (chartH - 12),
-  }));
-  const secondaryPts = displaySecondary.map((v, i) => ({
-    x: chartX + i * stepX,
-    y: chartBottom - (v / axis.maxCents) * (chartH - 12),
-  }));
-
-  const primaryPath = buildMonotoneCurvePath(primaryPts, chartY + 4, chartBottom);
-  const secondaryPath = buildMonotoneCurvePath(secondaryPts, chartY + 4, chartBottom);
-  const areaPath = `${primaryPath} L ${primaryPts[primaryPts.length - 1].x.toFixed(1)} ${chartBottom.toFixed(1)} L ${primaryPts[0].x.toFixed(1)} ${chartBottom.toFixed(1)} Z`;
-
-  let peakIdx = displayPrimary.length - 1;
-  let bestVal = -1;
-  displayPrimary.forEach((v, idx) => {
-    if (v >= bestVal) {
-      bestVal = v;
-      peakIdx = idx;
-    }
-  });
-  const peakPt = primaryPts[peakIdx] || primaryPts[primaryPts.length - 1];
-  const peakBadgeText = allZero ? 'R$ 0,00' : formatCompactMoney(rawPrimary[peakIdx] || 0);
-  const badgeW = 96;
-  const badgeX = clamp(peakPt.x - badgeW / 2, chartX - 4, chartX + chartW - badgeW + 6);
-  const badgeY = clamp(peakPt.y - 42, chartY - 12, chartBottom - 44);
-
-  const yTicksSvg = axis.ticks
-    .map((tickCents, i) => {
-      const ratio = 1 - i / 3;
-      const ty = chartBottom - ratio * (chartH - 12);
-      return `
-        <line x1="${chartX}" y1="${ty.toFixed(1)}" x2="${chartX + chartW}" y2="${ty.toFixed(1)}"
-              stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-        <text x="${chartX - 12}" y="${(ty + 4).toFixed(1)}" text-anchor="end" fill="#8E96A8" font-size="12" font-weight="600"
-              font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-          ${cleanSvgText(formatAxisLabel(tickCents), 10)}
-        </text>
-      `;
-    })
-    .join('');
-
-  const xLabelsSvg = (data.chartLabels || PT_DAYS)
-    .map((lbl, idx) => {
-      const lx = chartX + idx * stepX;
-      const isPeak = idx === peakIdx;
-      return `
-        <text x="${lx.toFixed(1)}" y="${chartBottom + 28}" text-anchor="middle" fill="${isPeak ? '#E2E8F0' : '#8E96A8'}"
-              font-size="12.5" font-weight="${isPeak ? '700' : '600'}"
-              font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-          ${cleanSvgText(lbl, 5)}
-        </text>
-      `;
-    })
-    .join('');
-
-  const hlValStr = cleanSvgText(data.highlightValue, 15);
-  const hlFont = hlValStr.length > 12 ? 28 : hlValStr.length > 9 ? 34 : 42;
-
+  // Linhas da Tabela Inferior (colunas espaçadas sem colisão e sem contornos)
   const rowsSvg = data.tableRows
     .map((row, idx) => {
-      const ry = 732 + idx * 92;
+      const ry = 736 + idx * 94;
       const hasBanner = Boolean(rowHasBanner[idx]);
       const divider =
         idx > 0
-          ? `<line x1="194" y1="${ry - 4}" x2="1368" y2="${ry - 4}" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>`
+          ? `<line x1="186" y1="${ry - 4}" x2="1384" y2="${ry - 4}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`
           : '';
 
       const toneMap = {
-        success: { bg: 'rgba(34,197,94,0.14)', border: 'rgba(34,197,94,0.34)', dot: '#22C55E', text: '#86EFAC' },
-        danger: { bg: 'rgba(239,68,68,0.14)', border: 'rgba(239,68,68,0.34)', dot: '#EF4444', text: '#FCA5A5' },
-        info: { bg: 'rgba(56,189,248,0.14)', border: 'rgba(56,189,248,0.34)', dot: '#38BDF8', text: '#7DD3FC' },
+        success: { bg: 'rgba(34,197,94,0.14)', dot: '#22C55E', text: '#86EFAC' },
+        danger: { bg: 'rgba(239,68,68,0.14)', dot: '#EF4444', text: '#FCA5A5' },
+        info: { bg: hexToRgba(accent, 0.16), dot: accent, text: '#E0F2FE' },
       };
       const tone = toneMap[row.statusTone] || toneMap.info;
 
-      const thumbOverlay = hasBanner
-        ? `<rect x="194" y="${ry + 12}" width="106" height="64" rx="14" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>`
+      const thumbFallback = hasBanner
+        ? ''
         : `
-          <rect x="194" y="${ry + 12}" width="106" height="64" rx="14" fill="url(#thumbBlueGrad)" stroke="rgba(56,189,248,0.28)" stroke-width="1.2"/>
-          ${renderIconSvg(row.icon || data.tab, 235, ry + 32, '#7DD3FC', 1.05, 'rgba(56,189,248,0.18)')}
+          <rect x="186" y="${ry + 12}" width="106" height="64" rx="14" fill="${hexToRgba(accent, 0.14)}"/>
+          ${renderIconSvg(row.icon || data.tab, 227, ry + 32, accent, 1.05, hexToRgba(accent, 0.18))}
         `;
 
       return `
         ${divider}
         <g>
-          ${thumbOverlay}
-          <rect x="260" y="${ry + 55}" width="34" height="16" rx="6" fill="rgba(10,12,18,0.85)" stroke="rgba(255,255,255,0.14)" stroke-width="0.8"/>
-          <text x="277" y="${ry + 67}" text-anchor="middle" fill="#E2E8F0" font-size="9.5" font-weight="700"
+          ${thumbFallback}
+          <rect x="252" y="${ry + 55}" width="34" height="16" rx="6" fill="rgba(8,10,16,0.86)"/>
+          <text x="269" y="${ry + 67}" text-anchor="middle" fill="#E2E8F0" font-size="9.5" font-weight="700"
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${cleanSvgText(row.tag || 'BOT', 4)}
           </text>
 
-          <text x="318" y="${ry + 39}" fill="#F8FAFC" font-size="18.5" font-weight="700"
+          <text x="310" y="${ry + 39}" fill="#F8FAFC" font-size="18.5" font-weight="700"
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.title, 28)}
+            ${cleanSvgText(row.title, 26)}
           </text>
-          <text x="318" y="${ry + 63}" fill="#94A3B8" font-size="14" font-weight="500"
+          <text x="310" y="${ry + 63}" fill="#94A3B8" font-size="14" font-weight="500"
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.subtitle, 38)}
-          </text>
-
-          <text x="720" y="${ry + 49}" fill="#F1F5F9" font-size="18" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.col1, 14)}
+            ${cleanSvgText(row.subtitle, 36)}
           </text>
 
-          <text x="875" y="${ry + 49}" fill="#F1F5F9" font-size="18" font-weight="700"
+          <text x="690" y="${ry + 49}" fill="#F1F5F9" font-size="17.5" font-weight="700"
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.col2, 14)}
+            ${cleanSvgText(row.col1, 13)}
           </text>
 
-          <rect x="1032" y="${ry + 28}" width="118" height="32" rx="16" fill="${tone.bg}" stroke="${tone.border}" stroke-width="1"/>
-          <circle cx="1050" cy="${ry + 44}" r="4.5" fill="${tone.dot}"/>
-          <text x="1062" y="${ry + 49}" fill="${tone.text}" font-size="14" font-weight="700"
+          <text x="882" y="${ry + 49}" fill="#F1F5F9" font-size="17.5" font-weight="700"
+                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+            ${cleanSvgText(row.col2, 12)}
+          </text>
+
+          <rect x="1052" y="${ry + 28}" width="122" height="32" rx="16" fill="${tone.bg}"/>
+          <circle cx="1070" cy="${ry + 44}" r="4.5" fill="${tone.dot}"/>
+          <text x="1082" y="${ry + 49}" fill="${tone.text}" font-size="14" font-weight="700"
                 font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
             ${cleanSvgText(row.statusLabel, 11)}
           </text>
 
-          ${buildSparklineSvg(row.trend, 1196, ry + 24, 122, 38, '#38BDF8')}
+          ${buildSparklineSvg(row.trend, 1216, ry + 24, 126, 38, accent)}
 
-          <circle cx="1342" cy="${ry + 44}" r="2.2" fill="#64748B"/>
-          <circle cx="1352" cy="${ry + 44}" r="2.2" fill="#64748B"/>
-          <circle cx="1362" cy="${ry + 44}" r="2.2" fill="#64748B"/>
+          <circle cx="1364" cy="${ry + 44}" r="2.2" fill="#64748B"/>
+          <circle cx="1374" cy="${ry + 44}" r="2.2" fill="#64748B"/>
+          <circle cx="1384" cy="${ry + 44}" r="2.2" fill="#64748B"/>
         </g>
       `;
     })
     .join('');
 
   const serverUpper = `BOT • ${cleanSvgText(data.serverName, 24).toUpperCase()}`;
+  const dockTopOpacity =
+    dashTheme.effect === 'glass_strong' ? '0.18' : hasHeroDockBlur ? '0.11' : '0.09';
+  const dockBottomOpacity =
+    dashTheme.effect === 'glass_strong' ? '0.28' : hasHeroDockBlur ? '0.36' : '0.58';
 
   return `
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
      shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
     <linearGradient id="heroScrim" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#0B0E14" stop-opacity="0.82"/>
-      <stop offset="48%" stop-color="#0B0E14" stop-opacity="0.46"/>
-      <stop offset="100%" stop-color="#0B0E14" stop-opacity="0.06"/>
+      <stop offset="0%" stop-color="${dashTheme.bgColor}" stop-opacity="0.86"/>
+      <stop offset="50%" stop-color="${dashTheme.bgColor}" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0.06"/>
     </linearGradient>
 
     <linearGradient id="dockGlassTint" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="${hasHeroDockBlur ? '0.13' : '0.10'}"/>
-      <stop offset="100%" stop-color="#0B0E14" stop-opacity="${hasHeroDockBlur ? '0.34' : '0.58'}"/>
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="${dockTopOpacity}"/>
+      <stop offset="100%" stop-color="#080A10" stop-opacity="${dockBottomOpacity}"/>
     </linearGradient>
 
-    <linearGradient id="chartAreaCyan" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    <linearGradient id="chartAreaAccent" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
     </linearGradient>
 
-    <linearGradient id="peakBeamCyan" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.24"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.01"/>
-    </linearGradient>
-
-    <linearGradient id="thumbBlueGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#172554"/>
-      <stop offset="100%" stop-color="#0F172A"/>
+    <linearGradient id="peakBeamAccent" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="${accent}" stop-opacity="0.01"/>
     </linearGradient>
   </defs>
 
-  <rect x="${SIDEBAR_LOGO_RECT.x}" y="${SIDEBAR_LOGO_RECT.y}" width="${SIDEBAR_LOGO_RECT.w}" height="${SIDEBAR_LOGO_RECT.h}" rx="${SIDEBAR_LOGO_RECT.r}"
-        fill="${hasSidebarLogo ? 'none' : '#172033'}" stroke="rgba(56,189,248,0.45)" stroke-width="1.5"/>
+  <!-- Fallback logo Sidebar (zero contorno) -->
   ${
     hasSidebarLogo
       ? ''
-      : `<text x="${SIDEBAR_LOGO_RECT.x + 29}" y="${SIDEBAR_LOGO_RECT.y + 36}" text-anchor="middle" fill="#7DD3FC" font-size="18" font-weight="800" font-family="Inter, DejaVu Sans, Arial, sans-serif">BOT</text>`
+      : `
+        <rect x="${SIDEBAR_LOGO_RECT.x}" y="${SIDEBAR_LOGO_RECT.y}" width="${SIDEBAR_LOGO_RECT.w}" height="${SIDEBAR_LOGO_RECT.h}" rx="${SIDEBAR_LOGO_RECT.r}" fill="${hexToRgba(accent, 0.16)}"/>
+        <text x="${SIDEBAR_LOGO_RECT.x + 29}" y="${SIDEBAR_LOGO_RECT.y + 36}" text-anchor="middle" fill="${accent}" font-size="18" font-weight="800" font-family="Inter, DejaVu Sans, Arial, sans-serif">BOT</text>
+      `
   }
-  <line x1="36" y1="106" x2="114" y2="106" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
 
   ${sidebarNavSvg}
 
-  <text x="75" y="925" text-anchor="middle" fill="#64748B" font-size="11.5" font-weight="700"
+  <text x="66" y="936" text-anchor="middle" fill="#64748B" font-size="11.5" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.version, 10)}
   </text>
 
-  <text x="166" y="76" fill="#F8FAFC" font-size="36" font-weight="700"
+  <!-- Cabeçalho Limpo (sem contornos nas pílulas) -->
+  <text x="158" y="68" fill="#F8FAFC" font-size="36" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.headerTitle, 26)}
   </text>
 
-  <rect x="860" y="45" width="236" height="40" rx="20" fill="rgba(34,197,94,0.11)" stroke="rgba(34,197,94,0.32)" stroke-width="1.1"/>
-  <circle cx="882" cy="65" r="5" fill="#22C55E"/>
-  <text x="897" y="70" fill="#BBF7D0" font-size="14" font-weight="700"
+  <rect x="838" y="36" width="248" height="42" rx="21" fill="rgba(34,197,94,0.12)"/>
+  <circle cx="860" cy="57" r="5" fill="#22C55E"/>
+  <text x="875" y="62" fill="#BBF7D0" font-size="14.5" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.headerPill, 22)}
+    ${cleanSvgText(data.headerPill, 24)}
   </text>
 
-  <rect x="1112" y="45" width="224" height="40" rx="20" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.10)" stroke-width="1"/>
-  <text x="1224" y="70" text-anchor="middle" fill="#E2E8F0" font-size="14.5" font-weight="700"
+  <rect x="1100" y="36" width="246" height="42" rx="21" fill="rgba(255,255,255,0.06)"/>
+  <text x="1223" y="62" text-anchor="middle" fill="#E2E8F0" font-size="14.5" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.serverName, 20)}
+    ${cleanSvgText(data.serverName, 22)}
   </text>
 
-  <circle cx="${HEADER_LOGO_RECT.x + 23}" cy="${HEADER_LOGO_RECT.y + 23}" r="24"
-          fill="${hasHeaderLogo ? 'none' : '#172033'}" stroke="rgba(56,189,248,0.55)" stroke-width="1.6"/>
   ${
     hasHeaderLogo
       ? ''
-      : `<text x="${HEADER_LOGO_RECT.x + 23}" y="${HEADER_LOGO_RECT.y + 29}" text-anchor="middle" fill="#7DD3FC" font-size="15" font-weight="800" font-family="Inter, DejaVu Sans, Arial, sans-serif">B</text>`
+      : `
+        <circle cx="${HEADER_LOGO_RECT.x + 24}" cy="${HEADER_LOGO_RECT.y + 24}" r="24" fill="${hexToRgba(accent, 0.16)}"/>
+        <text x="${HEADER_LOGO_RECT.x + 24}" y="${HEADER_LOGO_RECT.y + 30}" text-anchor="middle" fill="${accent}" font-size="16" font-weight="800" font-family="Inter, DejaVu Sans, Arial, sans-serif">B</text>
+      `
   }
-  <circle cx="${HEADER_LOGO_RECT.x + 41}" cy="${HEADER_LOGO_RECT.y + 40}" r="6" fill="#22C55E" stroke="#14161B" stroke-width="2.2"/>
+  <circle cx="${HEADER_LOGO_RECT.x + 42}" cy="${HEADER_LOGO_RECT.y + 42}" r="6" fill="#22C55E"/>
 
+  <!-- HERO OVERLAY (Scrim + Textos + Dock Glass sem contornos) -->
   <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroScrim)"/>
-  <rect x="${HERO_RECT.x + 0.6}" y="${HERO_RECT.y + 0.6}" width="${HERO_RECT.w - 1.2}" height="${HERO_RECT.h - 1.2}" rx="${HERO_RECT.r - 0.6}"
-        fill="none" stroke="rgba(255,255,255,0.13)" stroke-width="1.2"/>
 
-  <rect x="200" y="158" width="22" height="4" rx="2" fill="#38BDF8"/>
-  <text x="232" y="165" fill="#7DD3FC" font-size="14.5" font-weight="700" letter-spacing="1.1"
+  <rect x="194" y="150" width="22" height="4" rx="2" fill="${accent}"/>
+  <text x="226" y="157" fill="${accent}" font-size="14.5" font-weight="700" letter-spacing="1.1"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${serverUpper}
   </text>
 
-  <text x="200" y="232" fill="#FFFFFF" font-size="43" font-weight="700"
+  <text x="194" y="224" fill="#FFFFFF" font-size="43" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.heroLine1, 20)}
+    ${cleanSvgText(data.heroLine1, 22)}
   </text>
-  <text x="200" y="284" fill="#E2E8F0" font-size="43" font-weight="700"
+  <text x="194" y="276" fill="#E2E8F0" font-size="43" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.heroLine2, 20)}
-  </text>
-
-  <rect x="200" y="318" width="258" height="48" rx="24" fill="#F8FAFC"/>
-  <circle cx="226" cy="342" r="5" fill="#0284C7"/>
-  <text x="242" y="348" fill="#0F172A" font-size="16" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.heroBadge, 22)}
+    ${cleanSvgText(data.heroLine2, 22)}
   </text>
 
-  <rect x="${DOCK_RECT.x}" y="${DOCK_RECT.y}" width="${DOCK_RECT.w}" height="${DOCK_RECT.h}" rx="${DOCK_RECT.r}"
-        fill="url(#dockGlassTint)" stroke="rgba(255,255,255,0.22)" stroke-width="1.2"/>
-  <line x1="${DOCK_RECT.x + 28}" y1="${DOCK_RECT.y + 1.2}" x2="${DOCK_RECT.x + DOCK_RECT.w - 28}" y2="${DOCK_RECT.y + 1.2}"
-        stroke="rgba(255,255,255,0.42)" stroke-width="1"/>
+  <rect x="194" y="312" width="276" height="48" rx="24" fill="#F8FAFC"/>
+  <circle cx="220" cy="336" r="5" fill="${accent}"/>
+  <text x="236" y="342" fill="#0F172A" font-size="16" font-weight="700"
+        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
+    ${cleanSvgText(data.heroBadge, 24)}
+  </text>
 
+  <!-- Dock Liquid Glass -->
+  <rect x="${DOCK_RECT.x}" y="${DOCK_RECT.y}" width="${DOCK_RECT.w}" height="${DOCK_RECT.h}" rx="${DOCK_RECT.r}" fill="url(#dockGlassTint)"/>
   ${kpisSvg}
 
-  <circle cx="950" cy="151" r="5.5" fill="#38BDF8"/>
-  <text x="966" y="157" fill="#F8FAFC" font-size="20" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.chartTitle, 24)}
-  </text>
+  <!-- WIDGETS DIREITOS (adaptados por área) -->
+  ${buildRightTopWidgetSvg(data.rightTop, accent)}
+  ${buildRightMidWidgetSvg(data.rightMid, accent, hasRevenue3d)}
 
-  ${yTicksSvg}
-
-  <rect x="${(peakPt.x - 16).toFixed(1)}" y="${chartY}" width="32" height="${chartH}" rx="8" fill="url(#peakBeamCyan)"/>
-
-  <path d="${areaPath}" fill="url(#chartAreaCyan)"/>
-  <path d="${secondaryPath}" fill="none" stroke="#818CF8" stroke-width="2.2" stroke-linecap="round" opacity="0.55"/>
-  <path d="${primaryPath}" fill="none" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round"/>
-  <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="9" fill="#38BDF8" opacity="0.28"/>
-  <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="5" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
-
-  <rect x="${badgeX.toFixed(1)}" y="${badgeY.toFixed(1)}" width="${badgeW}" height="28" rx="14"
-        fill="#0D111A" stroke="rgba(56,189,248,0.45)" stroke-width="1.1"/>
-  <text x="${(badgeX + badgeW / 2).toFixed(1)}" y="${(badgeY + 19).toFixed(1)}" text-anchor="middle" fill="#7DD3FC"
-        font-size="13" font-weight="700" font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(peakBadgeText, 12)}
-  </text>
-
-  ${xLabelsSvg}
-
-  ${renderIconSvg('money', 944, 419, '#38BDF8', 0.92, 'rgba(56,189,248,0.14)')}
-  <text x="974" y="436" fill="#94A3B8" font-size="17" font-weight="600"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.highlightLabel, 22)}
-  </text>
-
-  <text x="946" y="502" fill="#FFFFFF" font-size="${hlFont}" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${hlValStr}
-  </text>
-
-  <text x="946" y="544" font-size="15.5" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    <tspan fill="${data.highlightPositive ? '#22C55E' : '#F87171'}">${cleanSvgText(data.highlightDeltaMain, 18)}</tspan>
-    ${
-      data.highlightDeltaSub
-        ? `<tspan fill="#94A3B8" font-weight="600"> ${cleanSvgText(data.highlightDeltaSub, 22)}</tspan>`
-        : ''
-    }
-  </text>
-
-  <rect x="${REV_IMG_RECT.x}" y="${REV_IMG_RECT.y}" width="${REV_IMG_RECT.w}" height="${REV_IMG_RECT.h}" rx="${REV_IMG_RECT.r}"
-        fill="none" stroke="rgba(56,189,248,0.24)" stroke-width="1.2"/>
-  ${
-    hasRevenue3d
-      ? ''
-      : renderIconSvg('bank', REV_IMG_RECT.x + 54, REV_IMG_RECT.y + 54, '#38BDF8', 2.0, 'rgba(56,189,248,0.16)')
-  }
-
-  <rect x="194" y="635" width="34" height="30" rx="9" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.34)" stroke-width="1"/>
-  ${renderIconSvg(data.tab, 201, 640, '#38BDF8', 0.84, 'none')}
-  <text x="242" y="657" fill="#F8FAFC" font-size="24" font-weight="700"
+  <!-- TABELA INFERIOR -->
+  <rect x="186" y="634" width="34" height="30" rx="9" fill="${hexToRgba(accent, 0.16)}"/>
+  ${renderIconSvg(data.tab, 193, 639, accent, 0.84, 'none')}
+  <text x="234" y="656" fill="#F8FAFC" font-size="24" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.tableTitle, 32)}
   </text>
 
-  <rect x="1224" y="632" width="144" height="36" rx="18" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
-  <text x="1286" y="655" text-anchor="middle" fill="#E2E8F0" font-size="14" font-weight="600"
+  <rect x="1240" y="631" width="144" height="36" rx="18" fill="rgba(255,255,255,0.06)"/>
+  <text x="1302" y="654" text-anchor="middle" fill="#E2E8F0" font-size="14" font-weight="600"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.tableFilter, 12)}
   </text>
-  <path d="M1344 648l5 5 5-5" fill="none" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M1360 647l5 5 5-5" fill="none" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <text x="194" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[0] || 'Item', 16)}</text>
-  <text x="720" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[1] || 'Métrica', 14)}</text>
-  <text x="875" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[2] || 'Detalhe', 14)}</text>
-  <text x="1032" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[3] || 'Status', 12)}</text>
-  <text x="1196" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[4] || 'Tendência', 12)}</text>
-  <line x1="194" y1="720" x2="1368" y2="720" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+  <text x="186" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[0] || 'Item', 16)}</text>
+  <text x="690" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[1] || 'Métrica', 14)}</text>
+  <text x="882" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[2] || 'Detalhe', 14)}</text>
+  <text x="1052" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[3] || 'Status', 12)}</text>
+  <text x="1216" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[4] || 'Tendência', 12)}</text>
+  <line x1="186" y1="720" x2="1384" y2="720" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
 
   ${rowsSvg}
 </svg>
   `.trim();
 }
+
+// -------------------- COMPOSIÇÃO RASTER + CACHE --------------------
 
 function pruneCacheIfNeeded() {
   if (renderCache.size <= MAX_CACHE_ENTRIES) return;
@@ -1619,8 +2186,15 @@ function pruneCacheIfNeeded() {
 
 async function renderDashboardBuffer(data) {
   const assets = await loadStaticAssets();
+  const dashTheme = data.dashTheme;
+  const showRevenue3d = data.rightMid?.type === 'revenue';
 
-  const [guildLogoSidebar, guildLogoHeader, ...rowBanners] = await Promise.all([
+  const bgBlur =
+    dashTheme.effect === 'glass_strong' ? 18 : dashTheme.effect === 'glass' ? 8 : dashTheme.effect === 'glow' ? 4 : 0;
+
+  const [bgImageBuf, heroLayers, guildLogoSidebar, guildLogoHeader, ...rowBanners] = await Promise.all([
+    dashTheme.bgImageUrl ? fetchRoundedRemoteImage(dashTheme.bgImageUrl, W, H, 0, bgBlur) : Promise.resolve(null),
+    resolveHeroLayers(assets, dashTheme),
     fetchRoundedRemoteImage(data.iconUrl, SIDEBAR_LOGO_RECT.w, SIDEBAR_LOGO_RECT.h, SIDEBAR_LOGO_RECT.r),
     fetchRoundedRemoteImage(data.iconUrl, HEADER_LOGO_RECT.w, HEADER_LOGO_RECT.h, HEADER_LOGO_RECT.r),
     ...data.tableRows.map((row) => fetchRoundedRemoteImage(row.bannerUrl, 106, 64, 14)),
@@ -1628,25 +2202,35 @@ async function renderDashboardBuffer(data) {
 
   const finalSidebarLogo = guildLogoSidebar || assets.fallbackLogoSidebar;
   const finalHeaderLogo = guildLogoHeader || assets.fallbackLogoHeader;
+  const hasRevenue3d = showRevenue3d && Boolean(assets.revenue3d);
 
-  const baseSvg = buildBaseSvg(Boolean(assets.heroBg), Boolean(assets.revenue3d));
+  const baseSvg = buildBaseSvg(dashTheme, {
+    hasBgImage: Boolean(bgImageBuf),
+    hasHeroBg: Boolean(heroLayers.heroBg),
+    showRevenue3d,
+    hasRevenue3d,
+  });
+
   const overlaySvg = buildOverlaySvg(data, {
     hasSidebarLogo: Boolean(finalSidebarLogo),
     hasHeaderLogo: Boolean(finalHeaderLogo),
-    hasHeroDockBlur: Boolean(assets.heroDockBlur),
-    hasRevenue3d: Boolean(assets.revenue3d),
+    hasHeroDockBlur: Boolean(heroLayers.heroDockBlur),
+    hasRevenue3d,
     rowHasBanner: rowBanners.map(Boolean),
   });
 
   const composites = [];
 
-  if (assets.heroBg) {
-    composites.push({ input: assets.heroBg, left: HERO_RECT.x, top: HERO_RECT.y });
+  if (bgImageBuf) {
+    composites.push({ input: Buffer.from(baseSvg), left: 0, top: 0 });
   }
-  if (assets.heroDockBlur) {
-    composites.push({ input: assets.heroDockBlur, left: DOCK_RECT.x, top: DOCK_RECT.y });
+  if (heroLayers.heroBg) {
+    composites.push({ input: heroLayers.heroBg, left: HERO_RECT.x, top: HERO_RECT.y });
   }
-  if (assets.revenue3d) {
+  if (heroLayers.heroDockBlur) {
+    composites.push({ input: heroLayers.heroDockBlur, left: DOCK_RECT.x, top: DOCK_RECT.y });
+  }
+  if (hasRevenue3d) {
     composites.push({ input: assets.revenue3d, left: REV_IMG_RECT.x, top: REV_IMG_RECT.y });
   }
   if (finalSidebarLogo) {
@@ -1658,13 +2242,14 @@ async function renderDashboardBuffer(data) {
 
   rowBanners.forEach((bannerBuf, idx) => {
     if (!bannerBuf) return;
-    const ry = 732 + idx * 92;
-    composites.push({ input: bannerBuf, left: 194, top: ry + 12 });
+    const ry = 736 + idx * 94;
+    composites.push({ input: bannerBuf, left: 186, top: ry + 12 });
   });
 
   composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
 
-  return sharp(Buffer.from(baseSvg))
+  const baseInput = bgImageBuf || Buffer.from(baseSvg);
+  return sharp(baseInput)
     .composite(composites)
     .png({ compressionLevel: 5, adaptiveFiltering: false })
     .toBuffer();
@@ -1706,7 +2291,9 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
           !options.heroLine2 &&
           !options.badge &&
           !options.kpis &&
-          !options.tableRows;
+          !options.tableRows &&
+          !options.rightTop &&
+          !options.rightMid;
 
         if (isBaseTab) {
           renderCache.set(`latest:${data.tab}`, {
@@ -1833,6 +2420,13 @@ setTimeout(() => {
 }, 700).unref();
 
 module.exports = {
+  DASHBOARD_THEME_PRESETS,
+  DASHBOARD_OPACITY_OPTIONS,
+  DASHBOARD_EFFECT_OPTIONS,
+  DASHBOARD_COLOR_SWATCHES,
+  getDashboardTheme,
+  saveDashboardTheme,
+  resetDashboardTheme,
   rememberGuild,
   renderDashboardAttachment,
   getCachedDashboardAttachment,
