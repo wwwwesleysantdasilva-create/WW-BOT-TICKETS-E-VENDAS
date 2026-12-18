@@ -1,2437 +1,2447 @@
-const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
-const axios = require('axios');
-const sharp = require('sharp');
 const {
-  AttachmentBuilder,
+  ContainerBuilder,
+  TextDisplayBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  SectionBuilder,
+  ThumbnailBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
+  ChannelSelectMenuBuilder,
+  ChannelType,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  AttachmentBuilder,
+  ActivityType,
+  MessageFlags,
+  Routes,
 } = require('discord.js');
+const QRCode = require('qrcode');
+const { getSetting, getSettingBool, getSettingJson, setSetting } = require('../database/db');
+const theme = require('../ui/theme');
+const emojis = require('../ui/emojis');
+const brandAssets = require('../ui/brandAssets');
 const {
-  getDb,
-  getSetting,
-  getSettingBool,
-  getSettingNumber,
-  getSettingJson,
-  setSetting,
-} = require('../database/db');
-const { paths } = require('../config/env');
-const theme = require('./theme');
-const { COMPANY_NAME, LOGO_BASE64 } = require('./brandAssets');
-const { attachFiles } = require('./containerHelper');
-const gatewayManager = require('../gateways/gatewayManager');
-const salesService = require('../modules/salesService');
-const ticketService = require('../modules/ticketService');
-const pkg = require('../../package.json');
+  createContainer,
+  withOutsideRows,
+  stripFlags,
+  buildV2Payload,
+  buildV2UpdatePayload,
+  buildLoadingPayload,
+  buildStatusPayload,
+} = require('../ui/containerHelper');
+const { translateError } = require('../utils/errorTranslator');
 
-const BOT_VERSION = pkg?.version ? `v${pkg.version}` : 'v1.0.0';
-const ASSETS_DIR = path.join(__dirname, '..', 'assets');
+const SAMPLE_QR_TEXT =
+  '00020126580014BR.GOV.BCB.PIX0114+5548999999999520400005303986540519.905802BR5908WW SENSI6008CRICIUMA62150511PREVIEW00016304E9D0';
 
-const CACHE_TTL_MS = 10 * 60 * 1000;
-const IMAGE_CACHE_TTL_MS = 30 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 50;
+const COLOR_AREAS = [
+  { key: 'global', label: 'Cor Padrão Global', desc: 'Herdada por todas as áreas definidas como Padrão' },
+  { key: 'product_panel', label: 'Vitrine de Produtos', desc: 'Faixa lateral dos cards públicos de produtos' },
+  { key: 'cart', label: 'Carrinho e Pagamento', desc: 'Revisão do pedido, métodos de pagamento e tela Pix' },
+  { key: 'delivery', label: 'Entrega de Produtos', desc: 'Card de produto entregue na DM e no tópico' },
+  { key: 'ticket_panel', label: 'Painel de Tickets', desc: 'Embed pública de abertura de atendimento' },
+  { key: 'ticket_open', label: 'Ticket Aberto', desc: 'Card interno de atendimento dentro do tópico' },
+  { key: 'logs_sales', label: 'Logs de Vendas e Estoque', desc: 'Registros enviados em log-vendas e log-estoque' },
+  { key: 'logs_tickets', label: 'Logs de Tickets e Avaliações', desc: 'Registros de encerramento e notas de clientes' },
+  { key: 'logs_mod', label: 'Logs de Moderação', desc: 'Entradas, saídas, bans, lock e mensagens apagadas' },
+  { key: 'public_purchase', label: 'Log Pública de Compras', desc: 'Anúncio público quando uma venda é aprovada' },
+  { key: 'feedback_dm', label: 'Feedback na DM', desc: 'Card de avaliação de 1 a 5 estrelas na DM' },
+];
 
-const renderCache = new Map();
-const inFlight = new Map();
-const remoteImageCache = new Map();
-const heroCustomCache = new Map();
+const COLOR_PRESETS = [
+  { value: 'DEFAULT', label: 'Padrão (Herdar Global)', desc: 'Usa a cor global ou padrão da função' },
+  { value: 'NONE', label: 'Sem Cor Lateral (Neutro)', desc: 'Remove a barra colorida lateral' },
+  { value: '#D4AF37', label: 'Ouro 24K (#D4AF37)', desc: 'Dourado metálico WW Sensi' },
+  { value: '#22C55E', label: 'Verde Sucesso (#22C55E)', desc: 'Verde vivo de aprovação' },
+  { value: '#EF4444', label: 'Vermelho Alerta (#EF4444)', desc: 'Vermelho forte de destaque/aviso' },
+  { value: '#3B82F6', label: 'Azul Destaque (#3B82F6)', desc: 'Azul limpo para painéis' },
+  { value: '#F59E0B', label: 'Âmbar (#F59E0B)', desc: 'Laranja/amarelo para avisos' },
+  { value: '#A855F7', label: 'Roxo Premium (#A855F7)', desc: 'Roxo vibrante' },
+  { value: '#FFFFFF', label: 'Branco (#FFFFFF)', desc: 'Faixa branca limpa' },
+  { value: '#141414', label: 'Preto Fosco (#141414)', desc: 'Escuro minimalista' },
+];
 
-let staticAssetsPromise = null;
+const DASH_COLOR_AREAS = [
+  { key: 'bgColor', label: 'Plano de Fundo Geral', desc: 'Cor base atrás de toda a dashboard' },
+  { key: 'sidebarColor', label: 'Barra Lateral (Sidebar)', desc: 'Coluna esquerda com os ícones das abas' },
+  { key: 'cardColor', label: 'Cards Internos', desc: 'Cor de fundo dos blocos, gráficos e tabela' },
+  { key: 'accentColor', label: 'Cor de Destaque', desc: 'Curvas do gráfico, aba ativa, ícones e glow' },
+];
 
-let lastGuildMeta = {
-  id: null,
-  name: null,
-  iconUrl: null,
+const PUBLIC_CARD_THEMES = {
+  GOLD: { label: 'Ouro 24K (Preto + Dourado)', bg1: '#0B0B0D', bg2: '#17130A', accent: '#D4AF37', text: '#F8FAFC', muted: '#C8B98B' },
+  DARK: { label: 'Dark Minimal (Grafite)', bg1: '#0F1115', bg2: '#1A1D24', accent: '#E2E8F0', text: '#FFFFFF', muted: '#94A3B8' },
+  GREEN: { label: 'Emerald (Verde Aprovado)', bg1: '#09130E', bg2: '#0E2419', accent: '#22C55E', text: '#F0FDF4', muted: '#86EFAC' },
+  BLUE: { label: 'Cyber Blue (Azul)', bg1: '#09101D', bg2: '#0F1F3A', accent: '#3B82F6', text: '#EFF6FF', muted: '#93C5FD' },
+  PURPLE: { label: 'Violet (Roxo)', bg1: '#120B1D', bg2: '#211238', accent: '#A855F7', text: '#FAF5FF', muted: '#D8B4FE' },
 };
 
-const W = 1440;
-const H = 960;
+const PUBLIC_MODES = [
+  { value: 'CONTAINER', label: 'Container V2', desc: 'Card moderno com miniatura lateral do produto' },
+  { value: 'EMBED', label: 'Embed Clássico', desc: 'Embed tradicional do Discord' },
+  { value: 'IMAGE', label: 'Imagem (Card PNG)', desc: 'Gera um card visual em imagem personalizada' },
+];
 
-// Layout full-bleed (zero borda externa, zero contornos)
-const HERO_RECT = { x: 158, y: 108, w: 744, h: 476, r: 26 };
-const DOCK_RECT = { x: 182, y: 418, w: 696, h: 142, r: 20 };
-const REV_IMG_RECT = { x: 1244, y: 412, w: 150, h: 154, r: 20 };
-const SIDEBAR_LOGO_RECT = { x: 37, y: 28, w: 58, h: 58, r: 16 };
-const HEADER_LOGO_RECT = { x: 1360, y: 34, w: 48, h: 48, r: 24 };
+const STATUS_LABELS = {
+  online: 'Online (Verde)',
+  idle: 'Ausente (Amarelo)',
+  dnd: 'Não Perturbe (Vermelho)',
+  invisible: 'Invisível',
+};
 
-const DASHBOARD_THEME_PRESETS = {
-  cyan_graphite: {
-    label: 'Grafite Ciano (Padrão)',
-    desc: 'Grafite neutro escuro com destaque azul ciano',
-    bgColor: '#111318',
-    sidebarColor: '#0C0E13',
-    cardColor: '#1B1F28',
-    accentColor: '#38BDF8',
-    cardOpacity: 0.9,
-    effect: 'glass',
+const ACTIVITY_LABELS = {
+  PLAYING: 'Jogando',
+  WATCHING: 'Assistindo',
+  LISTENING: 'Ouvindo',
+  COMPETING: 'Competindo em',
+  CUSTOM: 'Personalizado',
+};
+
+const ACTIVITY_TYPE_MAP = {
+  PLAYING: ActivityType.Playing,
+  WATCHING: ActivityType.Watching,
+  LISTENING: ActivityType.Listening,
+  COMPETING: ActivityType.Competing,
+  CUSTOM: ActivityType.Custom,
+};
+
+function getPanelDashboard() {
+  return require('../ui/panelDashboard');
+}
+
+function getEmoji(key, fallback = '') {
+  return (typeof emojis.get === 'function' ? emojis.get(key) : emojis[key]) || fallback;
+}
+
+const UI_EMOJI = {
+  get ok() {
+    return getEmoji('publish', getEmoji('check', '<:v_:1543470056304807938>'));
   },
-  onyx_clean: {
-    label: 'Ônix Neutro',
-    desc: 'Preto fosco minimalista com destaque branco gelo',
-    bgColor: '#0C0D10',
-    sidebarColor: '#08090B',
-    cardColor: '#16181E',
-    accentColor: '#E2E8F0',
-    cardOpacity: 0.92,
-    effect: 'clean',
+  get edit() {
+    return getEmoji('edit', '<:lapis:1582899627244523620>');
   },
-  midnight_violet: {
-    label: 'Midnight Roxo',
-    desc: 'Base escura azulada com acento violeta neon',
-    bgColor: '#0F0D18',
-    sidebarColor: '#0A0812',
-    cardColor: '#1A1629',
-    accentColor: '#A855F7',
-    cardOpacity: 0.88,
-    effect: 'glow',
+  get add() {
+    return getEmoji('plus', '<:mais:1582405252563603526>');
   },
-  emerald_tech: {
-    label: 'Esmeralda Tech',
-    desc: 'Grafite escuro com acento verde esmeralda vivo',
-    bgColor: '#0D1412',
-    sidebarColor: '#080E0C',
-    cardColor: '#15211D',
-    accentColor: '#10B981',
-    cardOpacity: 0.9,
-    effect: 'glass',
+  get back() {
+    return getEmoji('back', '<:voltar:1582733673378218055>');
   },
-  crimson_dark: {
-    label: 'Carmesim Dark',
-    desc: 'Chumbo escuro com destaque vermelho rubi',
-    bgColor: '#140E10',
-    sidebarColor: '#0E090B',
-    cardColor: '#21161A',
-    accentColor: '#F43F5E',
-    cardOpacity: 0.88,
-    effect: 'glow',
+  get error() {
+    return getEmoji('cancel', getEmoji('error', '<:x_:1582929244214792396>'));
   },
-  arctic_glass: {
-    label: 'Liquid Glass Forte',
-    desc: 'Cards translúcidos com desfoque intenso',
-    bgColor: '#0E121A',
-    sidebarColor: '#0A0D14',
-    cardColor: '#1A2232',
-    accentColor: '#60A5FA',
-    cardOpacity: 0.62,
-    effect: 'glass_strong',
+  get loading() {
+    return getEmoji('loading', '<a:loading:1562856824267472906>');
+  },
+  get star() {
+    return getEmoji('star', '<:75645star:1530945292667715666>');
   },
 };
 
-const DASHBOARD_OPACITY_OPTIONS = [
-  { value: '1.0', label: '100% — Sólido', desc: 'Cards totalmente opacos sem transparência' },
-  { value: '0.9', label: '90% — Equilibrado (Padrão)', desc: 'Contraste alto com leve profundidade' },
-  { value: '0.75', label: '75% — Translúcido', desc: 'Deixa o fundo aparecer suavemente' },
-  { value: '0.58', label: '58% — Vidro Fosco', desc: 'Ideal para usar com imagem de fundo' },
-  { value: '0.42', label: '42% — Liquid Glass', desc: 'Transparência máxima estilo vidro' },
-];
-
-const DASHBOARD_EFFECT_OPTIONS = [
-  { value: 'clean', label: 'Limpo (Sem Efeitos)', desc: 'Visual flat sem glow ou desfoque extra' },
-  { value: 'glow', label: 'Glow Ambiente', desc: 'Iluminação suave no topo + vidro leve na dock' },
-  { value: 'glass', label: 'Vidro Fosco (Padrão)', desc: 'Blur equilibrado na dock e no fundo custom' },
-  { value: 'glass_strong', label: 'Liquid Glass Intenso', desc: 'Blur forte + brilho de vidro nas camadas' },
-];
-
-const DASHBOARD_COLOR_SWATCHES = [
-  { value: '#111318', label: 'Grafite Escuro (#111318)' },
-  { value: '#0A0B0E', label: 'Ônix Profundo (#0A0B0E)' },
-  { value: '#1B1F28', label: 'Chumbo Card (#1B1F28)' },
-  { value: '#161C2C', label: 'Azul Noite (#161C2C)' },
-  { value: '#1A1629', label: 'Roxo Escuro (#1A1629)' },
-  { value: '#15211D', label: 'Verde Petróleo (#15211D)' },
-  { value: '#38BDF8', label: 'Ciano Elétrico (#38BDF8)' },
-  { value: '#60A5FA', label: 'Azul Safira (#60A5FA)' },
-  { value: '#A855F7', label: 'Violeta Neon (#A855F7)' },
-  { value: '#10B981', label: 'Esmeralda (#10B981)' },
-  { value: '#F43F5E', label: 'Carmesim (#F43F5E)' },
-  { value: '#E2E8F0', label: 'Prata Gelo (#E2E8F0)' },
-];
-
-const DEFAULT_DASHBOARD_THEME = {
-  preset: 'cyan_graphite',
-  bgColor: '#111318',
-  sidebarColor: '#0C0E13',
-  cardColor: '#1B1F28',
-  accentColor: '#38BDF8',
-  cardOpacity: 0.9,
-  effect: 'glass',
-  bgImageUrl: '',
-  heroImageUrl: '',
-};
-
-const TABS = [
-  { key: 'home', label: 'Visão Geral', nav: 'Início', icon: 'home', bottom: false },
-  { key: 'ecommerce', label: 'E-commerce', nav: 'Loja', icon: 'ecommerce', bottom: false },
-  { key: 'tickets', label: 'Central de Tickets', nav: 'Tickets', icon: 'tickets', bottom: false },
-  { key: 'bank', label: 'Banco & Gateways', nav: 'Banco', icon: 'bank', bottom: false },
-  { key: 'mod', label: 'Moderação & MED', nav: 'Mod', icon: 'mod', bottom: false },
-  { key: 'status', label: 'Status & Sistema', nav: 'Status', icon: 'status', bottom: false },
-  { key: 'customizar', label: 'Customização', nav: 'Visual', icon: 'customizar', bottom: false },
-  { key: 'config', label: 'Configurações', nav: 'Config', icon: 'config', bottom: true },
-  { key: 'test', label: 'Central de Testes', nav: 'Testar', icon: 'test', bottom: true },
-];
-
-const PT_DAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
-
-// -------------------- TEMA EDITÁVEL DA DASHBOARD --------------------
-
-function sanitizeHex(input, fallback) {
-  const raw = String(input || '').trim().toUpperCase().replace(/^#/, '');
-  if (/^[0-9A-F]{6}$/.test(raw)) return `#${raw}`;
-  return fallback;
+function safeEmoji(input) {
+  if (!input) return undefined;
+  return typeof emojis.toComponent === 'function' ? emojis.toComponent(input) : undefined;
 }
 
-function hexToRgba(hex, alpha = 1) {
-  const clean = sanitizeHex(hex, '#1B1F28').slice(1);
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  const a = Math.max(0, Math.min(1, Number(alpha)));
-  return `rgba(${r},${g},${b},${a.toFixed(2)})`;
+function safeText(str, maxLen = 3500) {
+  const s = String(str ?? '').trim();
+  return theme.truncate(s || '\u200b', maxLen);
 }
 
-function getDashboardTheme() {
-  const saved = getSettingJson('custom_dashboard_theme', null);
-  const merged = {
-    ...DEFAULT_DASHBOARD_THEME,
-    ...(saved && typeof saved === 'object' ? saved : {}),
-  };
+function makeTextInput({
+  customId,
+  label,
+  style = TextInputStyle.Short,
+  placeholder = '',
+  value = '',
+  required = false,
+  maxLength = null,
+}) {
+  const input = new TextInputBuilder()
+    .setCustomId(customId)
+    .setLabel(theme.truncate(String(label || 'Campo'), 45))
+    .setStyle(style)
+    .setRequired(Boolean(required));
 
-  const op = Number(merged.cardOpacity);
-  return {
-    preset: String(merged.preset || 'custom'),
-    bgColor: sanitizeHex(merged.bgColor, DEFAULT_DASHBOARD_THEME.bgColor),
-    sidebarColor: sanitizeHex(merged.sidebarColor, DEFAULT_DASHBOARD_THEME.sidebarColor),
-    cardColor: sanitizeHex(merged.cardColor, DEFAULT_DASHBOARD_THEME.cardColor),
-    accentColor: sanitizeHex(merged.accentColor, DEFAULT_DASHBOARD_THEME.accentColor),
-    cardOpacity: Number.isFinite(op) ? Math.max(0.35, Math.min(1, op)) : DEFAULT_DASHBOARD_THEME.cardOpacity,
-    effect: ['clean', 'glow', 'glass', 'glass_strong'].includes(merged.effect) ? merged.effect : 'glass',
-    bgImageUrl: typeof merged.bgImageUrl === 'string' ? merged.bgImageUrl.trim() : '',
-    heroImageUrl: typeof merged.heroImageUrl === 'string' ? merged.heroImageUrl.trim() : '',
-  };
+  const cleanPlaceholder = String(placeholder || '').trim();
+  if (cleanPlaceholder.length > 0) {
+    input.setPlaceholder(theme.truncate(cleanPlaceholder, 98));
+  }
+
+  const cleanValue = String(value ?? '').trim();
+  if (cleanValue.length > 0) {
+    input.setValue(theme.truncate(cleanValue, maxLength || 3900));
+  }
+
+  if (maxLength && Number.isFinite(maxLength)) {
+    input.setMaxLength(maxLength);
+  }
+
+  return new ActionRowBuilder().addComponents(input);
 }
 
-function saveDashboardTheme(patch = {}) {
-  const current = getDashboardTheme();
-  const next = { ...current, ...patch };
-  const cleaned = {
-    preset: String(next.preset || 'custom'),
-    bgColor: sanitizeHex(next.bgColor, current.bgColor),
-    sidebarColor: sanitizeHex(next.sidebarColor, current.sidebarColor),
-    cardColor: sanitizeHex(next.cardColor, current.cardColor),
-    accentColor: sanitizeHex(next.accentColor, current.accentColor),
-    cardOpacity: Number.isFinite(Number(next.cardOpacity))
-      ? Math.max(0.35, Math.min(1, Number(next.cardOpacity)))
-      : current.cardOpacity,
-    effect: ['clean', 'glow', 'glass', 'glass_strong'].includes(next.effect) ? next.effect : current.effect,
-    bgImageUrl: typeof next.bgImageUrl === 'string' ? next.bgImageUrl.trim() : '',
-    heroImageUrl: typeof next.heroImageUrl === 'string' ? next.heroImageUrl.trim() : '',
-  };
-  setSetting('custom_dashboard_theme', cleaned);
-  invalidateDashboardCache();
-  return cleaned;
+function makeButton({ customId = null, url = null, label = null, style = ButtonStyle.Secondary, emoji = null, disabled = false }) {
+  const btn = new ButtonBuilder().setStyle(style);
+  if (url) btn.setURL(url);
+  else if (customId) btn.setCustomId(customId);
+  if (label) btn.setLabel(theme.truncate(String(label), 78));
+  const parsed = emoji ? safeEmoji(emoji) : undefined;
+  if (parsed) btn.setEmoji(parsed);
+  if (disabled) btn.setDisabled(true);
+  return btn;
 }
 
-function resetDashboardTheme() {
-  setSetting('custom_dashboard_theme', { ...DEFAULT_DASHBOARD_THEME });
-  invalidateDashboardCache();
-  return { ...DEFAULT_DASHBOARD_THEME };
+function makeBackButton(customId = 'panel_nav:customizar', label = 'Voltar') {
+  return makeButton({ customId, label, emoji: UI_EMOJI.back, style: ButtonStyle.Secondary });
 }
 
-// -------------------- HELPERS DE TEXTO & ESCALA --------------------
+function pairRows(buttons) {
+  const list = buttons.filter(Boolean);
+  const rows = [];
+  for (let i = 0; i < list.length; i += 2) {
+    rows.push(new ActionRowBuilder().addComponents(list.slice(i, i + 2)));
+  }
+  return rows;
+}
 
-function cleanSvgText(input, maxLen = 36) {
-  const raw = String(input ?? '')
+function makeOption({ label, description = '', value, emoji = null, isDefault = false }) {
+  const opt = new StringSelectMenuOptionBuilder()
+    .setLabel(theme.truncate(String(label || 'Opção'), 95))
+    .setValue(theme.truncate(String(value || 'opt'), 95))
+    .setDefault(Boolean(isDefault));
+  const cleanDesc = String(description || '').trim();
+  if (cleanDesc) opt.setDescription(theme.truncate(cleanDesc, 95));
+  const parsed = emoji ? safeEmoji(emoji) : undefined;
+  if (parsed) opt.setEmoji(parsed);
+  return opt;
+}
+
+function escapeXml(str) {
+  return String(str || '')
     .replace(/<a?:[a-zA-Z0-9_]+:\d+>/g, '')
-    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  const clipped = raw.length > maxLen ? `${raw.slice(0, maxLen - 1)}…` : raw;
-  return clipped
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replace(/'/g, '&apos;')
+    .trim();
 }
 
-function shortGatewayName(label) {
-  const raw = String(label || 'Pix').trim();
-  const stripped = raw.replace(/\s*\([^)]*\)\s*/g, '').trim();
-  return stripped || raw;
+function getOfficialFooter(extra = '') {
+  const shield = getEmoji('shield', '<:escudo:1473536744954662965>');
+  const storeName = getSetting('store_name', 'WW SENSI') || 'WW SENSI';
+  return extra ? `${shield} ${storeName} • ${extra}` : `${shield} ${storeName}`;
 }
 
-function pluralize(count, singular, plural) {
-  return `${count} ${Number(count) === 1 ? singular : plural}`;
+function isInteractionMessageV2(interaction) {
+  return Boolean(interaction.message?.flags?.has(MessageFlags.IsComponentsV2));
 }
 
-function formatCompactMoney(cents = 0) {
-  const value = Number(cents || 0) / 100;
-  if (value >= 1000000) return `R$ ${(value / 1000000).toFixed(1).replace('.', ',')}M`;
-  if (value >= 10000) return `R$ ${(value / 1000).toFixed(1).replace('.', ',')}K`;
-  return theme.formatCurrency(cents || 0);
-}
+async function respondLiveView(interaction, { isV2 = true, payload, files = null, alreadyDeferred = false }) {
+  const msgIsV2 = isInteractionMessageV2(interaction);
+  const hadAttachments = Boolean(interaction.message?.attachments?.size > 0);
+  const canUpdateInPlace =
+    typeof interaction.update === 'function' &&
+    Boolean(interaction.message) &&
+    (interaction.isMessageComponent?.() || interaction.isFromMessage?.());
 
-function formatAxisLabel(cents = 0) {
-  const reais = Number(cents || 0) / 100;
-  if (reais >= 1000) return `R$ ${(reais / 1000).toFixed(1).replace('.0', '')}K`;
-  return `R$ ${Math.round(reais)}`;
-}
+  if (canUpdateInPlace && msgIsV2 === isV2) {
+    const finalPayload = isV2
+      ? buildV2UpdatePayload(payload, files !== null ? { files } : {})
+      : { ...payload };
 
-// Escala ajustada para a curva sempre preencher ~75-95% da altura sem ficar achatada
-function computeAxisScale(rawMaxCents) {
-  const rawReais = Math.max(0, Number(rawMaxCents || 0) / 100);
-  if (rawReais <= 0) {
-    return { maxCents: 3000, ticks: [3000, 2000, 1000, 0] };
-  }
-  const roughStep = rawReais / 3;
-  const pow = Math.pow(10, Math.floor(Math.log10(roughStep)));
-  const n = roughStep / pow;
-
-  let niceStepReais = 10 * pow;
-  if (n <= 1) niceStepReais = 1 * pow;
-  else if (n <= 1.25) niceStepReais = 1.25 * pow;
-  else if (n <= 1.5) niceStepReais = 1.5 * pow;
-  else if (n <= 2) niceStepReais = 2 * pow;
-  else if (n <= 2.5) niceStepReais = 2.5 * pow;
-  else if (n <= 3) niceStepReais = 3 * pow;
-  else if (n <= 4) niceStepReais = 4 * pow;
-  else if (n <= 5) niceStepReais = 5 * pow;
-  else if (n <= 7.5) niceStepReais = 7.5 * pow;
-
-  const stepCents = Math.max(100, Math.round(niceStepReais * 100));
-  return {
-    maxCents: stepCents * 3,
-    ticks: [stepCents * 3, stepCents * 2, stepCents, 0],
-  };
-}
-
-// -------------------- PROCESSAMENTO RASTER (SHARP + BLUR REAL) --------------------
-
-async function resolveAssetPaths() {
-  const exts = ['.png', '.jpg', '.jpeg', '.webp'];
-  let heroPath = null;
-  let revPath = null;
-
-  for (const ext of exts) {
-    const h = path.join(ASSETS_DIR, `hero-bg${ext}`);
-    const r = path.join(ASSETS_DIR, `revenue-3d${ext}`);
-    if (!heroPath && fs.existsSync(h)) heroPath = h;
-    if (!revPath && fs.existsSync(r)) revPath = r;
-  }
-
-  if (heroPath && revPath) return { heroPath, revPath };
-
-  if (fs.existsSync(ASSETS_DIR)) {
-    const files = fs
-      .readdirSync(ASSETS_DIR)
-      .filter((f) => exts.includes(path.extname(f).toLowerCase()))
-      .map((f) => path.join(ASSETS_DIR, f));
-
-    for (const filePath of files) {
-      if (filePath === heroPath || filePath === revPath) continue;
-      try {
-        const meta = await sharp(filePath).metadata();
-        const ratio = (meta.width || 1) / (meta.height || 1);
-        if (!heroPath && ratio > 1.2) heroPath = filePath;
-        else if (!revPath && ratio <= 1.2) revPath = filePath;
-      } catch {}
+    if (!isV2 && files !== null) {
+      finalPayload.files = files;
     }
-  }
-
-  return { heroPath, revPath };
-}
-
-async function makeRoundedBuffer(inputBuffer, width, height, radius) {
-  const maskSvg = Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
-      `<rect x="0" y="0" width="${width}" height="${height}" rx="${radius}" ry="${radius}" fill="#FFFFFF"/>` +
-      `</svg>`
-  );
-
-  return sharp(inputBuffer)
-    .resize(width, height, { fit: 'cover', position: 'center' })
-    .ensureAlpha()
-    .composite([{ input: maskSvg, blend: 'dest-in' }])
-    .png()
-    .toBuffer();
-}
-
-async function buildHeroAndDockFromBuffer(rawBuffer, blurSigma = 18) {
-  const heroResized = await sharp(rawBuffer)
-    .resize(HERO_RECT.w, HERO_RECT.h, { fit: 'cover', position: 'center' })
-    .png()
-    .toBuffer();
-
-  const heroBg = await makeRoundedBuffer(heroResized, HERO_RECT.w, HERO_RECT.h, HERO_RECT.r);
-
-  let dockPipeline = sharp(heroResized).extract({
-    left: DOCK_RECT.x - HERO_RECT.x,
-    top: DOCK_RECT.y - HERO_RECT.y,
-    width: DOCK_RECT.w,
-    height: DOCK_RECT.h,
-  });
-
-  if (blurSigma > 0) {
-    dockPipeline = dockPipeline.blur(blurSigma);
-  }
-
-  const dockSlice = await dockPipeline
-    .modulate({ brightness: 0.7, saturation: 1.1 })
-    .png()
-    .toBuffer();
-
-  const heroDockBlur = await makeRoundedBuffer(dockSlice, DOCK_RECT.w, DOCK_RECT.h, DOCK_RECT.r);
-  return { heroBg, heroDockBlur };
-}
-
-async function loadStaticAssets() {
-  if (staticAssetsPromise) return staticAssetsPromise;
-
-  staticAssetsPromise = (async () => {
-    const out = {
-      heroRaw: null,
-      revenue3d: null,
-      fallbackLogoSidebar: null,
-      fallbackLogoHeader: null,
-    };
-
-    const { heroPath, revPath } = await resolveAssetPaths();
-
-    try {
-      if (heroPath) out.heroRaw = fs.readFileSync(heroPath);
-    } catch {}
-
-    try {
-      if (revPath) {
-        out.revenue3d = await makeRoundedBuffer(
-          fs.readFileSync(revPath),
-          REV_IMG_RECT.w,
-          REV_IMG_RECT.h,
-          REV_IMG_RECT.r
-        );
-      }
-    } catch {}
-
-    try {
-      if (LOGO_BASE64) {
-        const rawLogo = Buffer.from(LOGO_BASE64, 'base64');
-        out.fallbackLogoSidebar = await makeRoundedBuffer(
-          rawLogo,
-          SIDEBAR_LOGO_RECT.w,
-          SIDEBAR_LOGO_RECT.h,
-          SIDEBAR_LOGO_RECT.r
-        );
-        out.fallbackLogoHeader = await makeRoundedBuffer(
-          rawLogo,
-          HEADER_LOGO_RECT.w,
-          HEADER_LOGO_RECT.h,
-          HEADER_LOGO_RECT.r
-        );
-      }
-    } catch {}
-
-    return out;
-  })();
-
-  return staticAssetsPromise;
-}
-
-async function fetchRawRemoteImage(url) {
-  if (!url || !/^https?:\/\/\S+$/i.test(String(url).trim())) return null;
-  const cleanUrl = String(url).trim();
-  const key = `raw|${cleanUrl}`;
-  const cached = remoteImageCache.get(key);
-  if (cached && Date.now() < cached.expiresAt) return cached.buffer;
-
-  try {
-    const res = await axios.get(cleanUrl, {
-      responseType: 'arraybuffer',
-      timeout: 2600,
-      maxContentLength: 8 * 1024 * 1024,
-    });
-    const buffer = Buffer.from(res.data);
-    remoteImageCache.set(key, { buffer, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
-    if (remoteImageCache.size > 60) {
-      const firstKey = remoteImageCache.keys().next().value;
-      if (firstKey) remoteImageCache.delete(firstKey);
+    if (hadAttachments || (files !== null && files.length >= 0)) {
+      finalPayload.attachments = [];
     }
-    return buffer;
-  } catch {
-    return null;
-  }
-}
 
-async function fetchRoundedRemoteImage(url, width, height, radius, blurSigma = 0) {
-  if (!url || !/^https?:\/\/\S+$/i.test(String(url).trim())) return null;
-  const cleanUrl = String(url).trim();
-  const key = `${cleanUrl}|${width}x${height}r${radius}b${blurSigma}`;
-  const cached = remoteImageCache.get(key);
-  if (cached && Date.now() < cached.expiresAt) return cached.buffer;
-
-  const raw = await fetchRawRemoteImage(cleanUrl);
-  if (!raw) return null;
-
-  try {
-    let pipe = sharp(raw).resize(width, height, { fit: 'cover', position: 'center' });
-    if (blurSigma > 0) pipe = pipe.blur(blurSigma);
-    const processed = await pipe.png().toBuffer();
-    const buffer = radius > 0 ? await makeRoundedBuffer(processed, width, height, radius) : processed;
-    remoteImageCache.set(key, { buffer, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
-    return buffer;
-  } catch {
-    return null;
-  }
-}
-
-async function resolveHeroLayers(assets, dashTheme) {
-  const blurSigma =
-    dashTheme.effect === 'clean'
-      ? 0
-      : dashTheme.effect === 'glow'
-        ? 10
-        : dashTheme.effect === 'glass_strong'
-          ? 28
-          : 18;
-
-  const cacheKey = `${dashTheme.heroImageUrl || 'local'}|b${blurSigma}`;
-  const cached = heroCustomCache.get(cacheKey);
-  if (cached && Date.now() < cached.expiresAt) return cached.layers;
-
-  let sourceBuf = null;
-  if (dashTheme.heroImageUrl) {
-    sourceBuf = await fetchRawRemoteImage(dashTheme.heroImageUrl);
-  }
-  if (!sourceBuf && assets.heroRaw) {
-    sourceBuf = assets.heroRaw;
-  }
-  if (!sourceBuf) return { heroBg: null, heroDockBlur: null };
-
-  try {
-    const layers = await buildHeroAndDockFromBuffer(sourceBuf, blurSigma);
-    heroCustomCache.set(cacheKey, { layers, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
-    if (heroCustomCache.size > 16) {
-      const firstKey = heroCustomCache.keys().next().value;
-      if (firstKey) heroCustomCache.delete(firstKey);
-    }
-    return layers;
-  } catch {
-    return { heroBg: null, heroDockBlur: null };
-  }
-}
-
-// -------------------- METADADOS DO SERVIDOR --------------------
-
-function extractGuildMeta(guild = null) {
-  if (guild && typeof guild === 'object') {
-    const name = typeof guild.name === 'string' && guild.name.trim() ? guild.name.trim() : null;
-    const iconUrl =
-      typeof guild.iconURL === 'function'
-        ? guild.iconURL({ extension: 'png', size: 256, forceStatic: true })
-        : typeof guild.iconUrl === 'string'
-          ? guild.iconUrl
-          : null;
-    const id = guild.id || null;
-
-    if (name || iconUrl || id) {
-      lastGuildMeta = {
-        id: id || lastGuildMeta.id,
-        name: name || lastGuildMeta.name,
-        iconUrl: iconUrl ?? lastGuildMeta.iconUrl,
-      };
-    }
-  }
-
-  const fallbackName = getSetting('store_name', COMPANY_NAME || 'WW SENSI');
-  return {
-    id: lastGuildMeta.id || 'default',
-    name: lastGuildMeta.name || fallbackName,
-    iconUrl: lastGuildMeta.iconUrl || null,
-  };
-}
-
-function rememberGuild(guild) {
-  return extractGuildMeta(guild);
-}
-
-// -------------------- ÍCONES VETORIAIS --------------------
-
-function getIconPaths(icon, color, strokeWidth = '1.9', fillTint = 'none') {
-  const map = {
-    home: `<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>`,
-    ecommerce: `<path d="M6 8h12l-1 12H7L6 8z" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M9 8V6a3 3 0 0 1 6 0v2" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
-    tickets: `<path d="M4 9a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4V9z" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M10 9v1.5M10 13.5V15" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
-    bank: `<rect x="3" y="6" width="18" height="12" rx="2.5" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M3 10h18M7 14.5h4" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
-    mod: `<path d="M12 3l7 3v5.5c0 4.6-3 8-7 9.5-4-1.5-7-4.9-7-9.5V6l7-3z" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M9.5 12l1.8 1.8 3.4-3.6" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
-    status: `<path d="M5 19v-6M10 19V9M15 19v-4M20 19V6" fill="none" stroke="${color}" stroke-width="2.3" stroke-linecap="round"/>`,
-    config: `<circle cx="12" cy="12" r="3" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.18.08.38.12.58.12H21a2 2 0 1 1 0 4h-.09c-.66 0-1.26.39-1.51 1z" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round"/>`,
-    customizar: `<path d="M15.5 4.5l4 4L9 19H5v-4L15.5 4.5z" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M13 7l4 4" stroke="${color}" stroke-width="${strokeWidth}"/>`,
-    test: `<circle cx="12" cy="12" r="8.5" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M8.8 12.2l2.2 2.2 4.4-4.6" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
-    money: `<circle cx="12" cy="12" r="9" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M12 7v10M14.8 9.6c0-1-1.2-1.7-2.8-1.7s-2.8.7-2.8 1.8c0 2.2 5.6 1.2 5.6 3.6 0 1.1-1.2 1.8-2.8 1.8s-2.8-.7-2.8-1.8" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round"/>`,
-    orders: `<path d="M4 7h16M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a3 3 0 0 1 6 0v2" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>`,
-    box: `<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}" stroke-linejoin="round"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`,
-    pulse: `<path d="M3 12h4l2.5-6 4 12 2.5-6H21" fill="none" stroke="${color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`,
-    palette: `<circle cx="12" cy="12" r="9" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}"/><circle cx="9" cy="10" r="1.3" fill="${color}"/><circle cx="12.5" cy="8.5" r="1.3" fill="${color}"/><circle cx="15.5" cy="10.5" r="1.3" fill="${color}"/><circle cx="14.5" cy="14.5" r="1.6" fill="${color}"/>`,
-    clock: `<circle cx="12" cy="12" r="9" fill="${fillTint}" stroke="${color}" stroke-width="${strokeWidth}"/><path d="M12 7.5v4.8l3.2 1.8" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`,
-  };
-  return map[icon] || map.home;
-}
-
-function renderIconSvg(icon, x, y, color, scale = 1, fillTint = 'none') {
-  return `<g transform="translate(${x}, ${y}) scale(${scale})">${getIconPaths(icon, color, '1.9', fillTint)}</g>`;
-}
-
-// -------------------- CURVA MONÓTONA (ZERO MERGULHO ABAIXO DO EIXO) --------------------
-
-function clamp(val, min, max) {
-  return Math.max(min, Math.min(max, val));
-}
-
-function buildMonotoneCurvePath(points, minY, maxY) {
-  const n = points.length;
-  if (n === 0) return '';
-  if (n === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
-
-  const dx = [];
-  const slopes = [];
-  for (let i = 0; i < n - 1; i++) {
-    const h = Math.max(0.001, points[i + 1].x - points[i].x);
-    dx.push(h);
-    slopes.push((points[i + 1].y - points[i].y) / h);
-  }
-
-  const m = new Array(n).fill(0);
-  m[0] = slopes[0];
-  m[n - 1] = slopes[n - 2];
-
-  for (let i = 1; i < n - 1; i++) {
-    if (slopes[i - 1] * slopes[i] <= 0) m[i] = 0;
-    else m[i] = (slopes[i - 1] + slopes[i]) / 2;
-  }
-
-  for (let i = 0; i < n - 1; i++) {
-    if (Math.abs(slopes[i]) < 1e-6) {
-      m[i] = 0;
-      m[i + 1] = 0;
+    if (alreadyDeferred) {
+      await interaction.editReply(stripFlags(finalPayload));
     } else {
-      const a = m[i] / slopes[i];
-      const b = m[i + 1] / slopes[i];
-      const h = Math.hypot(a, b);
-      if (h > 3) {
-        const t = 3 / h;
-        m[i] = t * a * slopes[i];
-        m[i + 1] = t * b * slopes[i];
-      }
+      await interaction.update(finalPayload);
     }
+    return;
   }
 
-  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
-  for (let i = 0; i < n - 1; i++) {
-    const seg = dx[i] / 3;
-    const cp1x = points[i].x + seg;
-    const cp1y = clamp(points[i].y + m[i] * seg, minY, maxY);
-    const cp2x = points[i + 1].x - seg;
-    const cp2y = clamp(points[i + 1].y - m[i + 1] * seg, minY, maxY);
-    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${points[i + 1].x.toFixed(1)} ${points[i + 1].y.toFixed(1)}`;
-  }
-  return d;
-}
-
-function buildSparklineSvg(values, x, y, width, height, strokeColor = '#38BDF8') {
-  const safe = Array.isArray(values) && values.length >= 2 ? values : [2, 3, 3, 5, 4, 6];
-  const min = Math.min(...safe);
-  const max = Math.max(...safe);
-  const span = Math.max(max - min, 1);
-  const stepX = width / (safe.length - 1);
-
-  const pts = safe.map((v, i) => ({
-    x: x + i * stepX,
-    y: y + height - ((v - min) / span) * (height - 8) - 4,
-  }));
-
-  const pathD = buildMonotoneCurvePath(pts, y + 2, y + height - 2);
-  return `<path d="${pathD}" fill="none" stroke="${strokeColor}" stroke-width="2.8" stroke-linecap="round" opacity="0.95"/>`;
-}
-
-// -------------------- CONSULTAS DO BANCO --------------------
-
-function getLast7DaysSeries(db) {
-  const rows = db
-    .prepare(
-      `SELECT date(paid_at) AS d, COALESCE(SUM(amount_net_cents), 0) AS total, COUNT(*) AS cnt
-       FROM orders
-       WHERE status IN ('PAID', 'DELIVERED') AND paid_at >= datetime('now', '-6 days')
-       GROUP BY date(paid_at)`
-    )
-    .all();
-
-  const byDate = new Map(rows.map((r) => [r.d, { total: Number(r.total || 0), cnt: Number(r.cnt || 0) }]));
-  const labels = [];
-  const primary = [];
-  const secondary = [];
-
-  for (let i = 6; i >= 0; i--) {
-    const dt = new Date(Date.now() - i * 86400000);
-    const iso = dt.toISOString().slice(0, 10);
-    const entry = byDate.get(iso) || { total: 0, cnt: 0 };
-    labels.push(PT_DAYS[dt.getDay()]);
-    primary.push(entry.total);
-    secondary.push(entry.cnt);
-  }
-
-  return { labels, primary, secondary };
-}
-
-function getMonthlyGrowth(db) {
-  const curr = db
-    .prepare(
-      "SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND paid_at >= datetime('now', '-30 days')"
-    )
-    .get();
-  const prev = db
-    .prepare(
-      "SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND paid_at >= datetime('now', '-60 days') AND paid_at < datetime('now', '-30 days')"
-    )
-    .get();
-
-  const currTotal = Number(curr.t || 0);
-  const prevTotal = Number(prev.t || 0);
-  const currCount = Number(curr.c || 0);
-
-  let deltaMain = pluralize(currCount, 'venda', 'vendas');
-  let deltaSub = 'nos últimos 30 dias';
-  let positive = true;
-
-  if (prevTotal > 0) {
-    const pct = ((currTotal - prevTotal) / prevTotal) * 100;
-    deltaMain = `${pct >= 0 ? '↑ +' : '↓ '}${pct.toFixed(1)}%`;
-    deltaSub = 'vs. mês anterior';
-    positive = pct >= 0;
-  } else if (currTotal > 0) {
-    deltaMain = '↑ +100%';
-    deltaSub = `• ${pluralize(currCount, 'venda', 'vendas')} no mês`;
-    positive = true;
-  }
-
-  return { currTotal, currCount, deltaMain, deltaSub, positive };
-}
-
-function getTopProductsTableRows(db) {
-  const products = salesService.listProducts(true);
-
-  if (!products.length) {
-    return [
-      {
-        tag: 'NOVO',
-        icon: 'ecommerce',
-        bannerUrl: null,
-        title: 'Nenhum produto cadastrado',
-        subtitle: 'Clique em E-commerce para criar sua vitrine',
-        col1: '0 vendas',
-        col2: 'R$ 0,00',
-        statusLabel: 'Aguardando',
-        statusTone: 'info',
-        trend: [2, 3, 2, 4, 4, 5],
-      },
-      {
-        tag: 'PIX',
-        icon: 'bank',
-        bannerUrl: null,
-        title: 'Checkout Pix Automatizado',
-        subtitle: 'Entrega instantânea, QR Code e Logs',
-        col1: 'Auto',
-        col2: 'Ativo',
-        statusLabel: 'Pronto',
-        statusTone: 'success',
-        trend: [3, 4, 5, 5, 6, 8],
-      },
-    ];
-  }
-
-  const enriched = products.map((p) => {
-    const full = salesService.getProductWithVariations(p.id);
-    const vars = full?.variations || [];
-    const sold = vars.reduce((acc, v) => acc + Number(v.sold_count || 0), 0);
-    const minPrice = vars.length ? Math.min(...vars.map((v) => Number(v.price_cents || 0))) : 0;
-    const hasFixedUnlimited = vars.some((v) => v.stock_type === 'FIXO' && (!v.max_sales || v.max_sales <= 0));
-    const totalAvail = vars.reduce((acc, v) => acc + Number(v.stock?.available || 0), 0);
-    return { p, vars, sold, minPrice, hasFixedUnlimited, totalAvail };
-  });
-
-  enriched.sort((a, b) => b.sold - a.sold || b.p.id - a.p.id);
-
-  const rows = enriched.slice(0, 2).map((item, idx) => {
-    const outOfStock = !item.hasFixedUnlimited && item.totalAvail <= 0;
-    const isPublished = Boolean(item.p.panel_channel_id);
-    const stockBadge = item.hasFixedUnlimited ? 'Ilimitado' : `${item.totalAvail} em estoque`;
-
-    let statusLabel = 'Ativo';
-    let statusTone = 'success';
-    if (outOfStock) {
-      statusLabel = 'Esgotado';
-      statusTone = 'danger';
-    } else if (!isPublished) {
-      statusLabel = 'Rascunho';
-      statusTone = 'info';
-    }
-
-    const base = Math.max(2, item.sold + 2);
-    const trend =
-      idx === 0
-        ? [base * 0.35, base * 0.55, base * 0.48, base * 0.82, base * 0.76, base]
-        : [base * 0.45, base * 0.52, base * 0.68, base * 0.64, base * 0.85, base * 0.92];
-
-    return {
-      tag: `#${item.p.id}`,
-      icon: 'ecommerce',
-      bannerUrl: item.p.banner_url || null,
-      title: item.p.name,
-      subtitle: `${pluralize(item.vars.length, 'variação', 'variações')} • ${isPublished ? stockBadge : 'Rascunho'}`,
-      col1: pluralize(item.sold, 'venda', 'vendas'),
-      col2: item.minPrice ? theme.formatCurrency(item.minPrice) : 'Sem preço',
-      statusLabel,
-      statusTone,
-      trend,
-    };
-  });
-
-  if (rows.length === 1) {
-    const lastOrder = db
-      .prepare(
-        `SELECT o.order_id, o.amount_net_cents, o.gateway, p.name AS product_name, p.banner_url
-         FROM orders o
-         LEFT JOIN products p ON p.id = o.product_id
-         WHERE o.status IN ('PAID', 'DELIVERED')
-         ORDER BY o.paid_at DESC
-         LIMIT 1`
-      )
-      .get();
-
-    if (lastOrder) {
-      const gwShort = shortGatewayName(lastOrder.gateway ? gatewayManager.getGatewayLabel(lastOrder.gateway) : 'Pix');
-      rows.push({
-        tag: 'PED',
-        icon: 'bank',
-        bannerUrl: lastOrder.banner_url || null,
-        title: `Último Pedido • ${lastOrder.product_name || lastOrder.order_id}`,
-        subtitle: `${lastOrder.order_id} • Via ${gwShort}`,
-        col1: 'Entregue',
-        col2: theme.formatCurrency(lastOrder.amount_net_cents || 0),
-        statusLabel: 'Aprovado',
-        statusTone: 'success',
-        trend: [2, 3, 4, 5, 6, 8],
-      });
+  if (!isV2 && msgIsV2) {
+    const classicReply = { ...payload, flags: MessageFlags.Ephemeral };
+    if (files !== null) classicReply.files = files;
+    if (alreadyDeferred) {
+      await interaction.followUp(classicReply);
     } else {
-      const activeCoupons = db.prepare('SELECT COUNT(*) AS cnt FROM coupons WHERE is_active = 1').get().cnt;
-      rows.push({
-        tag: 'CUP',
-        icon: 'status',
-        bannerUrl: null,
-        title: 'Automação de Vendas & Cupons',
-        subtitle: `${pluralize(activeCoupons, 'cupom ativo', 'cupons ativos')} • Entrega imediata`,
-        col1: `${activeCoupons} cup.`,
-        col2: 'Auto',
-        statusLabel: 'Online',
-        statusTone: 'info',
-        trend: [3, 4, 4, 5, 6, 7],
-      });
+      await interaction.reply(classicReply);
+    }
+    return;
+  }
+
+  if (isV2 && !msgIsV2) {
+    const v2Reply = buildV2Payload(payload, { ephemeral: true, files: files || [] });
+    if (canUpdateInPlace && !alreadyDeferred) {
+      const doneEmbed = new EmbedBuilder()
+        .setDescription('Modo atualizado. Painel aberto abaixo.')
+        .setColor(0x22c55e);
+      await interaction.update({ embeds: [doneEmbed], components: [], attachments: [] });
+      await interaction.followUp(v2Reply);
+    } else if (alreadyDeferred) {
+      await interaction.followUp(v2Reply);
+    } else {
+      await interaction.reply(v2Reply);
+    }
+    return;
+  }
+
+  const fallbackPayload = isV2
+    ? buildV2Payload(payload, { ephemeral: true, files: files || [] })
+    : { ...payload, flags: MessageFlags.Ephemeral, ...(files ? { files } : {}) };
+
+  if (alreadyDeferred) {
+    await interaction.editReply(stripFlags(fallbackPayload));
+  } else {
+    await interaction.reply(fallbackPayload);
+  }
+}
+
+// -------------------- CORES LATERAIS --------------------
+
+function normalizeHexColor(input) {
+  if (input === null || input === undefined) return null;
+  const raw = String(input).trim().toUpperCase();
+  if (!raw || ['OFF', 'NONE', 'NENHUMA', 'SEM', 'NEUTRO'].includes(raw)) return 'NONE';
+  if (['DEFAULT', 'PADRAO', 'PADRÃO', 'RESET'].includes(raw)) return 'DEFAULT';
+  const clean = raw.replace(/^#/, '');
+  if (/^[0-9A-F]{6}$/.test(clean)) return `#${clean}`;
+  return null;
+}
+
+function parseHexColor(input) {
+  if (typeof input === 'number' && Number.isFinite(input)) return input;
+  const norm = normalizeHexColor(input);
+  if (!norm || norm === 'NONE' || norm === 'DEFAULT') return null;
+  return parseInt(norm.slice(1), 16);
+}
+
+function getCustomColorMap() {
+  const saved = getSettingJson('custom_embed_colors', {});
+  return saved && typeof saved === 'object' ? { ...saved } : {};
+}
+
+function setAreaAccentColor(areaKey, rawValue) {
+  const norm = normalizeHexColor(rawValue);
+  if (!norm) throw new Error('Cor inválida. Informe um HEX válido (ex: `#D4AF37`), `OFF` ou `DEFAULT`.');
+  const map = getCustomColorMap();
+  if (norm === 'DEFAULT') {
+    delete map[areaKey];
+  } else {
+    map[areaKey] = norm;
+  }
+  setSetting('custom_embed_colors', map);
+  getPanelDashboard().invalidateDashboardCache('customizar');
+  return norm;
+}
+
+function getAccentColor(areaKey, fallbackColor = null) {
+  const map = getCustomColorMap();
+  const specific = map[areaKey];
+
+  if (specific === 'NONE') return null;
+  if (specific) {
+    const parsed = parseHexColor(specific);
+    if (parsed !== null) return parsed;
+  }
+
+  if (areaKey !== 'global') {
+    const globalVal = map.global;
+    if (globalVal === 'NONE') return fallbackColor !== null ? parseHexColor(fallbackColor) : null;
+    if (globalVal) {
+      const parsedGlobal = parseHexColor(globalVal);
+      if (parsedGlobal !== null) return parsedGlobal;
     }
   }
 
-  return rows;
+  return fallbackColor !== null && fallbackColor !== undefined ? parseHexColor(fallbackColor) : null;
 }
 
-// -------------------- DADOS & WIDGETS ADAPTADOS POR ÁREA --------------------
+function describeAreaColor(areaKey) {
+  const map = getCustomColorMap();
+  const specific = map[areaKey];
+  if (specific === 'NONE') return 'Sem barra lateral (Neutro)';
+  if (specific) return `\`${specific}\``;
+  if (areaKey !== 'global' && map.global && map.global !== 'NONE') {
+    return `Padrão (herdando Global \`${map.global}\`)`;
+  }
+  return 'Padrão do sistema';
+}
 
-function collectDashboardData(rawTab = 'home', options = {}) {
-  const tab = TABS.some((t) => t.key === rawTab) ? rawTab : 'home';
-  const db = getDb();
-  const dashTheme = getDashboardTheme();
-  const guildMeta = extractGuildMeta(options.guild || null);
-  const serverName = guildMeta.name;
-  const tabDef = TABS.find((t) => t.key === tab) || TABS[0];
+// -------------------- QR CODE HD --------------------
 
-  const activeGw = gatewayManager.getActiveGatewayName();
-  const activeLabel = gatewayManager.getGatewayLabel(activeGw) || activeGw;
-  const activeShort = shortGatewayName(activeLabel);
-  const rawFallback = gatewayManager.getFallbackGatewayName();
-  const fallbackGw = rawFallback && rawFallback !== activeGw ? rawFallback : '';
-  const fallbackShort = fallbackGw ? shortGatewayName(gatewayManager.getGatewayLabel(fallbackGw)) : 'Desativado';
+function getQrBrandConfig() {
+  return {
+    fgColor: getSetting('custom_qr_fg_color', '#000000') || '#000000',
+    bgColor: getSetting('custom_qr_bg_color', '#FFFFFF') || '#FFFFFF',
+    logoEnabled: getSettingBool('custom_qr_logo_enabled', true),
+    logoUrl: String(getSetting('custom_qr_logo_url', '') || '').trim(),
+  };
+}
 
-  const series7d = getLast7DaysSeries(db);
-  const monthly = getMonthlyGrowth(db);
-
-  const today = db
-    .prepare(
-      "SELECT COALESCE(SUM(amount_net_cents), 0) AS total, COUNT(*) AS cnt FROM orders WHERE status IN ('PAID', 'DELIVERED') AND date(paid_at) = date('now')"
-    )
-    .get();
-
-  const productsCnt = db.prepare('SELECT COUNT(*) AS cnt FROM products WHERE is_active = 1').get().cnt;
-  const openTickets = db.prepare("SELECT COUNT(*) AS cnt FROM tickets WHERE status != 'CLOSED'").get().cnt;
-
-  let headerTitle = options.headerTitle || tabDef.label;
-  let headerPill = `${activeShort} • Ativo`;
-  let heroLine1 = 'Central de Vendas';
-  let heroLine2 = '& Automação Pix';
-  let heroBadge = `${activeShort} • Ativo`;
-  let kpis = [
-    { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: dashTheme.accentColor },
-    { value: String(today.cnt || 0), label: 'Pedidos', icon: 'orders', color: '#818CF8' },
-    { value: String(productsCnt || 0), label: 'Produtos', icon: 'box', color: '#22C55E' },
-    { value: String(openTickets || 0), label: 'Tickets', icon: 'tickets', color: '#60A5FA' },
+function getDefaultBrandLogoBuffer() {
+  const candidates = [
+    brandAssets.LOGO_BASE64,
+    brandAssets.COMPANY_LOGO_BASE64,
+    brandAssets.LOGO_DATA_URI,
+    brandAssets.COMPANY_LOGO_DATA_URI,
+    brandAssets.logoBase64,
+    ...Object.values(brandAssets),
   ];
 
-  // Widget Superior Direito (adaptado por área)
-  let rightTop = {
-    type: 'chart',
-    title: 'Vendas ao Vivo (7d)',
-    labels: series7d.labels,
-    primary: series7d.primary,
-    secondary: series7d.secondary,
-  };
-
-  // Widget Médio Direito (adaptado por área)
-  let rightMid = {
-    type: 'revenue',
-    icon: 'money',
-    label: 'Faturamento 30 Dias',
-    value: formatCompactMoney(monthly.currTotal),
-    deltaMain: monthly.deltaMain,
-    deltaSub: monthly.deltaSub,
-    positive: monthly.positive,
-  };
-
-  let tableTitle = 'Performance dos Produtos';
-  let tableFilter = 'Este mês';
-  let tableCols = ['Produto', 'Vendas', 'A partir de', 'Status', 'Tendência'];
-  let tableRows = getTopProductsTableRows(db);
-
-  if (tab === 'ecommerce') {
-    const prodStats = db
-      .prepare(
-        'SELECT COUNT(*) AS total, SUM(CASE WHEN panel_channel_id IS NOT NULL THEN 1 ELSE 0 END) AS pub FROM products WHERE is_active = 1'
-      )
-      .get();
-    const varCnt = db.prepare('SELECT COUNT(*) AS cnt FROM product_variations WHERE is_active = 1').get().cnt;
-    const stockAvail = db.prepare("SELECT COUNT(*) AS cnt FROM stock_items WHERE status = 'AVAILABLE'").get().cnt;
-    const couponStats = db
-      .prepare('SELECT COUNT(*) AS active, COALESCE(SUM(uses_count), 0) AS uses FROM coupons WHERE is_active = 1')
-      .get();
-
-    heroLine1 = 'Catálogo Digital';
-    heroLine2 = '& Estoque Ativo';
-    heroBadge = pluralize(prodStats.pub || 0, 'Vitrine Online', 'Vitrines Online');
-    kpis = [
-      { value: String(prodStats.total || 0), label: 'Produtos', icon: 'box', color: dashTheme.accentColor },
-      { value: String(varCnt || 0), label: 'Variações', icon: 'ecommerce', color: '#818CF8' },
-      { value: String(stockAvail || 0), label: 'Estoque', icon: 'orders', color: '#22C55E' },
-      { value: String(couponStats.active || 0), label: 'Cupons', icon: 'money', color: '#60A5FA' },
-    ];
-    rightMid = {
-      type: 'revenue',
-      icon: 'money',
-      label: 'Receita da Loja (30d)',
-      value: formatCompactMoney(monthly.currTotal),
-      deltaMain: pluralize(couponStats.uses || 0, 'uso', 'usos'),
-      deltaSub: 'de cupons aplicados',
-      positive: true,
-    };
-    tableTitle = 'Catálogo em Destaque';
-    tableFilter = `${prodStats.total || 0} ativos`;
-  } else if (tab === 'bank') {
-    const list = gatewayManager.listConfiguredGateways();
-    const configuredCnt = list.filter((g) => g.configured).length;
-    const lastPaid = db
-      .prepare(
-        "SELECT amount_net_cents, gateway FROM orders WHERE status IN ('PAID', 'DELIVERED') ORDER BY paid_at DESC LIMIT 1"
-      )
-      .get();
-    const paidCnt = db.prepare("SELECT COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED')").get().c;
-
-    heroLine1 = 'Gateways Pix';
-    heroLine2 = '& Roteamento Seguro';
-    heroBadge = `Principal: ${activeShort}`;
-    kpis = [
-      { value: `${configuredCnt}/${list.length}`, label: 'Ativos', icon: 'bank', color: '#22C55E' },
-      { value: fallbackGw ? 'ON' : 'OFF', label: 'Fallback', icon: 'pulse', color: dashTheme.accentColor },
-      { value: String(paidCnt || 0), label: 'Aprovados', icon: 'orders', color: '#818CF8' },
-      { value: 'AES-256', label: 'Cofre', icon: 'mod', color: '#60A5FA' },
-    ];
-    rightTop.title = 'Entradas Pix (7d)';
-    const lastGwShort = lastPaid ? shortGatewayName(gatewayManager.getGatewayLabel(lastPaid.gateway)) : fallbackShort;
-    rightMid = {
-      type: 'revenue',
-      icon: 'bank',
-      label: lastPaid ? 'Último Pix Aprovado' : 'Gateway Principal',
-      value: lastPaid ? formatCompactMoney(lastPaid.amount_net_cents) : activeShort,
-      deltaMain: lastPaid ? 'Confirmado' : 'Pronto',
-      deltaSub: lastPaid ? `via ${lastGwShort}` : `• Plano B: ${fallbackShort}`,
-      positive: true,
-    };
-
-    const gwRows = list
-      .slice()
-      .sort(
-        (a, b) =>
-          (b.name === activeGw ? 1 : 0) - (a.name === activeGw ? 1 : 0) ||
-          (b.configured ? 1 : 0) - (a.configured ? 1 : 0)
-      )
-      .slice(0, 2)
-      .map((g) => {
-        const gwOrders = db
-          .prepare(
-            "SELECT COUNT(*) AS c, COALESCE(SUM(amount_net_cents), 0) AS t FROM orders WHERE gateway = ? AND status IN ('PAID', 'DELIVERED')"
-          )
-          .get(g.name);
-        const role = g.name === activeGw ? 'Principal' : g.name === fallbackGw ? 'Fallback' : 'Reserva';
-        return {
-          tag: 'PIX',
-          icon: 'bank',
-          bannerUrl: null,
-          title: g.label,
-          subtitle: `Função: ${role} • Webhook ativo`,
-          col1: pluralize(gwOrders.c || 0, 'pago', 'pagos'),
-          col2: formatCompactMoney(gwOrders.t || 0),
-          statusLabel: g.configured ? (g.name === activeGw ? 'Ativo' : 'Pronto') : 'Pendente',
-          statusTone: g.configured ? 'success' : 'info',
-          trend: g.name === activeGw ? [3, 5, 4, 7, 6, 9] : [2, 3, 2, 3, 4, 4],
-        };
-      });
-
-    tableTitle = 'Status dos Gateways';
-    tableFilter = 'Tempo real';
-    tableCols = ['Gateway', 'Pedidos', 'Volume', 'Status', 'Tendência'];
-    tableRows = gwRows;
-  } else if (tab === 'tickets') {
-    const claimedCnt = db.prepare("SELECT COUNT(*) AS cnt FROM tickets WHERE status = 'CLAIMED'").get().cnt;
-    const closedCnt = db.prepare("SELECT COUNT(*) AS cnt FROM tickets WHERE status = 'CLOSED'").get().cnt;
-    const ratingStats = db
-      .prepare('SELECT AVG(rating) AS avg, COUNT(rating) AS cnt FROM tickets WHERE rating IS NOT NULL')
-      .get();
-    const hoursCfg =
-      typeof ticketService.getTicketHoursConfig === 'function'
-        ? ticketService.getTicketHoursConfig()
-        : { start: '10:00', end: '20:00', enabled: false, blockOutside: false, announceEnabled: false, weekend: 'Indefinido' };
-
-    heroLine1 = 'Central de Suporte';
-    heroLine2 = '& Expediente Auto';
-    heroBadge = `${hoursCfg.start} às ${hoursCfg.end} BRT`;
-    kpis = [
-      { value: String(openTickets || 0), label: 'Abertos', icon: 'tickets', color: dashTheme.accentColor },
-      { value: String(claimedCnt || 0), label: 'Atendendo', icon: 'pulse', color: '#818CF8' },
-      { value: String(closedCnt || 0), label: 'Fechados', icon: 'orders', color: '#22C55E' },
-      { value: ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(1)}/5` : '--', label: 'Nota', icon: 'status', color: '#60A5FA' },
-    ];
-
-    const totalTkt = Math.max(1, openTickets + closedCnt);
-    rightTop = {
-      type: 'bars',
-      title: 'Resumo de Atendimento',
-      badge: ratingStats.cnt ? `${Number(ratingStats.avg).toFixed(1)} / 5` : 'Sem notas',
-      items: [
-        { label: 'Tickets Fechados', value: String(closedCnt || 0), pct: (closedCnt / totalTkt) * 100, color: '#22C55E' },
-        { label: 'Em Atendimento', value: String(claimedCnt || 0), pct: (claimedCnt / totalTkt) * 100, color: dashTheme.accentColor },
-        { label: 'Aguardando Staff', value: String(Math.max(0, openTickets - claimedCnt)), pct: (Math.max(0, openTickets - claimedCnt) / totalTkt) * 100, color: '#818CF8' },
-        { label: 'Avaliações Recebidas', value: String(ratingStats.cnt || 0), pct: Math.min(100, (ratingStats.cnt || 0) * 10), color: '#60A5FA' },
-      ],
-    };
-
-    rightMid = {
-      type: 'info',
-      icon: 'clock',
-      label: 'Expediente & Avisos',
-      value: `${hoursCfg.start} — ${hoursCfg.end}`,
-      rows: [
-        { k: 'Fora do horário', v: hoursCfg.blockOutside ? 'Bloqueado' : 'Permitido', tone: hoursCfg.blockOutside ? 'danger' : 'success' },
-        { k: 'Avisos automáticos', v: hoursCfg.announceEnabled ? 'Ligado' : 'Desligado', tone: hoursCfg.announceEnabled ? 'success' : 'info' },
-      ],
-    };
-
-    const recentTickets = db
-      .prepare('SELECT ticket_id, category_label, status, rating FROM tickets ORDER BY created_at DESC LIMIT 2')
-      .all();
-
-    tableTitle = 'Atendimentos & Expediente';
-    tableFilter = 'Recentes';
-    tableCols = ['Ticket', 'Categoria', 'Avaliação', 'Status', 'Tendência'];
-    tableRows =
-      recentTickets.length >= 2
-        ? recentTickets.map((t) => ({
-            tag: 'TKT',
-            icon: 'tickets',
-            bannerUrl: null,
-            title: t.ticket_id,
-            subtitle: t.category_label || 'Suporte Geral',
-            col1: cleanSvgText(t.category_label || 'Geral', 14),
-            col2: t.rating ? `${t.rating}/5` : 'Pendente',
-            statusLabel: t.status === 'CLOSED' ? 'Fechado' : t.status === 'CLAIMED' ? 'Atendendo' : 'Aberto',
-            statusTone: t.status === 'CLOSED' ? 'success' : 'info',
-            trend: [3, 4, 5, 4, 6, 7],
-          }))
-        : [
-            {
-              tag: 'HORA',
-              icon: 'clock',
-              bannerUrl: null,
-              title: `Expediente ${hoursCfg.start} às ${hoursCfg.end}`,
-              subtitle: `Finais de semana: ${hoursCfg.weekend || 'Indefinido'}`,
-              col1: hoursCfg.enabled ? 'Na Embed' : 'Oculto',
-              col2: hoursCfg.blockOutside ? 'Restrito' : 'Livre',
-              statusLabel: 'Ativo',
-              statusTone: 'success',
-              trend: [4, 5, 5, 6, 6, 7],
-            },
-            {
-              tag: 'HTML',
-              icon: 'status',
-              bannerUrl: null,
-              title: 'Transcripts Automáticos',
-              subtitle: 'Registro completo salvo em HTML',
-              col1: 'Ativo',
-              col2: 'HTML',
-              statusLabel: 'Online',
-              statusTone: 'info',
-              trend: [5, 5, 6, 6, 7, 8],
-            },
-          ];
-  } else if (tab === 'mod') {
-    const blCnt = db.prepare('SELECT COUNT(*) AS cnt FROM blacklist').get().cnt;
-    const medCnt = db.prepare('SELECT COUNT(*) AS cnt FROM med_cases').get().cnt;
-    const usersCnt = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
-    const highRiskCnt = db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE risk_score >= 60').get().cnt;
-
-    heroLine1 = 'Escudo Antifraude';
-    heroLine2 = '& Defesa de MED';
-    heroBadge = 'Proteção Ativa 24/7';
-    kpis = [
-      { value: String(blCnt || 0), label: 'Blacklist', icon: 'mod', color: '#F87171' },
-      { value: String(medCnt || 0), label: 'Casos MED', icon: 'pulse', color: dashTheme.accentColor },
-      { value: String(usersCnt || 0), label: 'Contas', icon: 'orders', color: '#22C55E' },
-      { value: String(highRiskCnt || 0), label: 'Alto Risco', icon: 'status', color: '#818CF8' },
-    ];
-
-    const safeBase = Math.max(1, usersCnt);
-    rightTop = {
-      type: 'bars',
-      title: 'Radar Antifraude',
-      badge: 'Proteção 24/7',
-      items: [
-        { label: 'Perfis Monitorados', value: String(usersCnt || 0), pct: Math.min(100, 35 + usersCnt * 3), color: '#22C55E' },
-        { label: 'Contas em Blacklist', value: String(blCnt || 0), pct: Math.min(100, (blCnt / safeBase) * 100 + (blCnt > 0 ? 15 : 0)), color: '#F87171' },
-        { label: 'Sinais de Alto Risco', value: String(highRiskCnt || 0), pct: Math.min(100, (highRiskCnt / safeBase) * 100 + (highRiskCnt > 0 ? 15 : 0)), color: '#818CF8' },
-        { label: 'Dossiês MED Salvos', value: String(medCnt || 0), pct: Math.min(100, medCnt * 20), color: dashTheme.accentColor },
-      ],
-    };
-
-    rightMid = {
-      type: 'info',
-      icon: 'mod',
-      label: 'Defesa & Cruzamento',
-      value: pluralize(usersCnt || 0, 'perfil', 'perfis'),
-      rows: [
-        { k: 'Bloqueio automático', v: 'Discord ID + CPF + E-mail', tone: 'success' },
-        { k: 'Dossiês de prova MED', v: `${pluralize(medCnt || 0, 'caso', 'casos')} (SHA-256)`, tone: 'info' },
-      ],
-    };
-
-    tableTitle = 'Módulos de Segurança';
-    tableFilter = 'Ativo';
-    tableCols = ['Módulo', 'Registros', 'Cobertura', 'Status', 'Tendência'];
-    tableRows = [
-      {
-        tag: 'BL',
-        icon: 'mod',
-        bannerUrl: null,
-        title: 'Blacklist & Cruzamento',
-        subtitle: 'Bloqueio por Discord ID, CPF e E-mail',
-        col1: pluralize(blCnt, 'item', 'itens'),
-        col2: 'Automático',
-        statusLabel: 'Ativo',
-        statusTone: 'success',
-        trend: [4, 5, 5, 6, 7, 8],
-      },
-      {
-        tag: 'MED',
-        icon: 'pulse',
-        bannerUrl: null,
-        title: 'Dossiês de Contestação MED',
-        subtitle: 'Provas de entrega + Hash SHA-256',
-        col1: pluralize(medCnt, 'caso', 'casos'),
-        col2: 'HTML + TXT',
-        statusLabel: medCnt > 0 ? 'Monitorando' : 'Limpo',
-        statusTone: medCnt > 0 ? 'info' : 'success',
-        trend: [2, 3, 2, 4, 3, 5],
-      },
-    ];
-  } else if (tab === 'status') {
-    const revAll = db
-      .prepare("SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED')")
-      .get();
-    const rev7 = db
-      .prepare(
-        "SELECT COALESCE(SUM(amount_net_cents), 0) AS t, COUNT(*) AS c FROM orders WHERE status IN ('PAID', 'DELIVERED') AND paid_at >= datetime('now', '-7 days')"
-      )
-      .get();
-    const dbSizeKb = fs.existsSync(paths.dbFile)
-      ? (fs.statSync(paths.dbFile).size / 1024).toFixed(1)
-      : '0.0';
-    const backupsCnt = fs.existsSync(paths.backupsDir) ? fs.readdirSync(paths.backupsDir).length : 0;
-    const uptimeMin = Math.floor(process.uptime() / 60);
-
-    heroLine1 = 'Saúde Financeira';
-    heroLine2 = '& Servidor Railway';
-    heroBadge = `Uptime: ${uptimeMin} min`;
-    kpis = [
-      { value: formatCompactMoney(today.total), label: 'Hoje', icon: 'money', color: dashTheme.accentColor },
-      { value: formatCompactMoney(rev7.t), label: '7 Dias', icon: 'status', color: '#818CF8' },
-      { value: `${dbSizeKb}KB`, label: 'SQLite', icon: 'box', color: '#22C55E' },
-      { value: String(backupsCnt), label: 'Backups', icon: 'mod', color: '#60A5FA' },
-    ];
-    rightMid = {
-      type: 'revenue',
-      icon: 'money',
-      label: 'Faturamento Total',
-      value: formatCompactMoney(revAll.t),
-      deltaMain: String(revAll.c || 0),
-      deltaSub: 'pedidos entregues',
-      positive: true,
-    };
-    tableTitle = 'Infraestrutura & Volume';
-    tableFilter = 'Online';
-    tableCols = ['Recurso', 'Uso Atual', 'Local', 'Status', 'Tendência'];
-    tableRows = [
-      {
-        tag: 'DB',
-        icon: 'status',
-        bannerUrl: null,
-        title: 'Banco SQLite (WAL Mode)',
-        subtitle: 'Transações seguras e backups auto',
-        col1: `${dbSizeKb} KB`,
-        col2: pluralize(backupsCnt, 'backup', 'backups'),
-        statusLabel: 'Saudável',
-        statusTone: 'success',
-        trend: [5, 5, 6, 6, 7, 7],
-      },
-      {
-        tag: 'BOT',
-        icon: 'pulse',
-        bannerUrl: null,
-        title: `Runtime Node ${process.version}`,
-        subtitle: `Volume persistente em ${paths.dataDir}`,
-        col1: `${uptimeMin} min`,
-        col2: 'RAM Cache',
-        statusLabel: 'Online',
-        statusTone: 'success',
-        trend: [6, 7, 7, 8, 8, 9],
-      },
-    ];
-  } else if (tab === 'config') {
-    const pixExp = getSettingNumber('pix_expiration_minutes', 15);
-    const cartClose = getSettingNumber('cart_close_after_delivery_minutes', 10);
-    const minAge = getSettingNumber('min_account_age_days', 7);
-    const idleHours = getSettingNumber('ticket_inactivity_hours', 24);
-    const requireEmail = getSettingBool('require_email', false);
-
-    const logDefs = [
-      { key: 'cart_category_id', label: 'Cat. Carrinhos' },
-      { key: 'ticket_category_id', label: 'Cat. Tickets' },
-      { key: 'log_sales_channel_id', label: 'Log Vendas' },
-      { key: 'log_stock_channel_id', label: 'Log Estoque' },
-      { key: 'log_tickets_channel_id', label: 'Log Tickets' },
-      { key: 'log_security_channel_id', label: 'Antifraude' },
-      { key: 'log_med_channel_id', label: 'Defesa MED' },
-      { key: 'log_ratings_channel_id', label: 'Avaliações' },
-    ];
-    const checklist = logDefs.map((d) => ({
-      label: d.label,
-      ok: Boolean(getSetting(d.key, '')),
-    }));
-    const configuredLogs = checklist.filter((c) => c.ok).length;
-    const staffCnt = getSettingJson('staff_role_ids', []).length;
-    const adminCnt = getSettingJson('admin_role_ids', []).length;
-    const adminDesc = adminCnt > 0 ? pluralize(adminCnt, 'cargo Admin', 'cargos Admin') : 'Permissão Admin';
-
-    heroLine1 = 'Regras da Loja';
-    heroLine2 = '& Canais de Logs';
-    heroBadge = `E-mail Pix: ${requireEmail ? 'ON' : 'OFF'}`;
-    kpis = [
-      { value: `${pixExp} min`, label: 'Exp. Pix', icon: 'clock', color: dashTheme.accentColor },
-      { value: `${cartClose} min`, label: 'Carrinho', icon: 'orders', color: '#818CF8' },
-      { value: `${configuredLogs}/8`, label: 'Canais', icon: 'config', color: '#22C55E' },
-      { value: `${staffCnt}/${adminCnt}`, label: 'Cargos', icon: 'mod', color: '#60A5FA' },
-    ];
-
-    // Área adaptada: Checklist real dos 8 canais (sem gráfico de vendas!)
-    rightTop = {
-      type: 'checklist',
-      title: 'Mapa de Canais & Logs',
-      badge: `${configuredLogs}/8 ativos`,
-      items: checklist,
-    };
-
-    // Área adaptada: Regras e tempos reais (sem ícone $ e sem arte 3D de pagamento!)
-    rightMid = {
-      type: 'info',
-      icon: 'config',
-      label: 'Tempos & Políticas',
-      value: `${configuredLogs} / 8 Canais`,
-      rows: [
-        { k: 'Conta mínima', v: `${minAge} dia(s) • E-mail ${requireEmail ? 'ON' : 'OFF'}`, tone: 'success' },
-        { k: 'Inatividade Ticket', v: `${idleHours}h • Fecha carrinho ${cartClose}m`, tone: 'info' },
-      ],
-    };
-
-    tableTitle = 'Resumo das Configurações';
-    tableFilter = 'Aplicado';
-    tableCols = ['Área', 'Valor Atual', 'Política', 'Status', 'Tendência'];
-    tableRows = [
-      {
-        tag: 'PIX',
-        icon: 'config',
-        bannerUrl: null,
-        title: 'Checkout & Antifraude',
-        subtitle: `Expiração ${pixExp}m • Pós-entrega ${cartClose}m`,
-        col1: requireEmail ? 'E-mail ON' : 'E-mail OFF',
-        col2: `Min ${minAge}d`,
-        statusLabel: 'Ativo',
-        statusTone: 'success',
-        trend: [5, 6, 6, 7, 7, 8],
-      },
-      {
-        tag: 'LOG',
-        icon: 'mod',
-        bannerUrl: null,
-        title: 'Canais & Permissões',
-        subtitle: `${pluralize(staffCnt, 'cargo Staff', 'cargos Staff')} • ${adminDesc}`,
-        col1: `${configuredLogs}/8 canais`,
-        col2: 'Restrito',
-        statusLabel: configuredLogs >= 6 ? 'Completo' : 'Parcial',
-        statusTone: configuredLogs >= 6 ? 'success' : 'info',
-        trend: [3, 4, 5, 6, 6, 7],
-      },
-    ];
-  } else if (tab === 'customizar') {
-    let displayMode = 'Container V2';
-    let pubOn = false;
-    let qrLogoOn = true;
-    let fbOn = true;
-    let colorsCount = 0;
-
-    try {
-      const cust = require('../modules/customizerService');
-      if (typeof cust.getProductDisplayMode === 'function') {
-        displayMode = cust.getProductDisplayMode() === 'CLASSIC' ? 'Embed Clássico' : 'Container V2';
-      }
-      if (typeof cust.getPublicPurchaseLogConfig === 'function') {
-        pubOn = Boolean(cust.getPublicPurchaseLogConfig().enabled);
-      }
-      if (typeof cust.getQrBrandConfig === 'function') {
-        qrLogoOn = Boolean(cust.getQrBrandConfig().logoEnabled);
-      }
-      if (typeof cust.getFeedbackDmConfig === 'function') {
-        fbOn = Boolean(cust.getFeedbackDmConfig().enabled);
-      }
-      if (typeof cust.getCustomColorMap === 'function') {
-        colorsCount = Object.keys(cust.getCustomColorMap() || {}).length;
-      }
-    } catch {}
-
-    const effectLabels = {
-      clean: 'Limpo',
-      glow: 'Glow',
-      glass: 'Vidro',
-      glass_strong: 'Glass+',
-    };
-
-    heroLine1 = 'Identidade Visual';
-    heroLine2 = '& Tema do Painel';
-    heroBadge = `Modo: ${displayMode}`;
-    kpis = [
-      { value: displayMode === 'Container V2' ? 'V2' : 'Classic', label: 'Vitrine', icon: 'customizar', color: dashTheme.accentColor },
-      { value: `${Math.round(dashTheme.cardOpacity * 100)}%`, label: 'Opacidade', icon: 'palette', color: '#818CF8' },
-      { value: effectLabels[dashTheme.effect] || 'Vidro', label: 'Efeito', icon: 'pulse', color: '#22C55E' },
-      { value: pubOn ? 'ON' : 'OFF', label: 'Log Púb.', icon: 'status', color: '#60A5FA' },
-    ];
-
-    // Área adaptada: Preview ao vivo da paleta atual da dashboard
-    rightTop = {
-      type: 'palette',
-      title: 'Tema da Dashboard',
-      badge: `${Math.round(dashTheme.cardOpacity * 100)}% • ${effectLabels[dashTheme.effect] || 'Vidro'}`,
-      swatches: [
-        { label: 'Fundo', hex: dashTheme.bgColor },
-        { label: 'Sidebar', hex: dashTheme.sidebarColor },
-        { label: 'Cards', hex: dashTheme.cardColor },
-        { label: 'Destaque', hex: dashTheme.accentColor },
-      ],
-      bgMode: dashTheme.bgImageUrl ? 'Imagem URL' : 'Cor Sólida',
-      heroMode: dashTheme.heroImageUrl ? 'Imagem URL' : 'Arte Padrão',
-    };
-
-    // Área adaptada: Status visual do servidor e embeds (sem ícone $ e sem cortar nome)
-    rightMid = {
-      type: 'info',
-      icon: 'palette',
-      label: 'Identidade Sincronizada',
-      value: serverName,
-      rows: [
-        { k: 'Cores de Embeds', v: `${colorsCount} área(s) • QR Logo ${qrLogoOn ? 'ON' : 'OFF'}`, tone: 'info' },
-        { k: 'Feedback DM / Log', v: `DM ${fbOn ? 'ON' : 'OFF'} • Log Pública ${pubOn ? 'ON' : 'OFF'}`, tone: pubOn ? 'success' : 'info' },
-      ],
-    };
-
-    tableTitle = 'Módulos Visuais';
-    tableFilter = 'Tempo real';
-    tableCols = ['Módulo', 'Formato', 'Sincronia', 'Status', 'Tendência'];
-    tableRows = [
-      {
-        tag: 'UI',
-        icon: 'customizar',
-        bannerUrl: null,
-        title: 'Layout das Vitrines',
-        subtitle: 'Container V2 ou Embed Clássico',
-        col1: displayMode === 'Container V2' ? 'Container V2' : 'Clássico',
-        col2: 'Auto',
-        statusLabel: 'Ativo',
-        statusTone: 'success',
-        trend: [4, 5, 6, 7, 7, 9],
-      },
-      {
-        tag: 'DASH',
-        icon: 'palette',
-        bannerUrl: null,
-        title: 'Visual da Dashboard',
-        subtitle: `Cores, fundo URL, ${Math.round(dashTheme.cardOpacity * 100)}% e ${effectLabels[dashTheme.effect] || 'Vidro'}`,
-        col1: dashTheme.bgImageUrl ? 'Img URL' : 'Tema Cor',
-        col2: effectLabels[dashTheme.effect] || 'Vidro',
-        statusLabel: 'Editável',
-        statusTone: 'info',
-        trend: [3, 5, 5, 7, 8, 9],
-      },
-    ];
-  } else if (tab === 'test') {
-    const blCnt = db.prepare('SELECT COUNT(*) AS cnt FROM blacklist').get().cnt;
-    const medCnt = db.prepare('SELECT COUNT(*) AS cnt FROM med_cases').get().cnt;
-
-    heroLine1 = 'Laboratório';
-    heroLine2 = '& Testes Rápidos';
-    heroBadge = 'Ambiente Controlado';
-    kpis = [
-      { value: cleanSvgText(activeShort, 10), label: 'Gateway', icon: 'bank', color: dashTheme.accentColor },
-      { value: String(blCnt || 0), label: 'Blacklist', icon: 'mod', color: '#818CF8' },
-      { value: String(medCnt || 0), label: 'MEDs', icon: 'pulse', color: '#22C55E' },
-      { value: BOT_VERSION, label: 'Build', icon: 'test', color: '#60A5FA' },
-    ];
-
-    rightTop = {
-      type: 'checklist',
-      title: 'Diagnóstico do Ambiente',
-      badge: '100% Online',
-      items: [
-        { label: `Gateway ${activeShort}`, ok: true },
-        { label: 'SQLite WAL', ok: true },
-        { label: 'Render Sharp', ok: true },
-        { label: 'Cache RAM', ok: true },
-        { label: 'Logs & Dossiê', ok: true },
-        { label: 'Antifraude', ok: true },
-        { label: 'Webhook HTTP', ok: true },
-        { label: 'Delivery Auto', ok: true },
-      ],
-    };
-
-    rightMid = {
-      type: 'info',
-      icon: 'test',
-      label: 'Simulador Seguro',
-      value: 'Pronto p/ Teste',
-      rows: [
-        { k: 'Gateway ativo', v: activeShort, tone: 'success' },
-        { k: 'Impacto financeiro', v: 'Zero cobrança real', tone: 'info' },
-      ],
-    };
-
-    tableTitle = 'Rotinas de Teste';
-    tableFilter = 'Seguro';
-    tableCols = ['Simulação', 'Escopo', 'Impacto', 'Status', 'Tendência'];
-    tableRows = [
-      {
-        tag: 'PIX',
-        icon: 'test',
-        bannerUrl: null,
-        title: 'Simulação de Pagamento',
-        subtitle: 'Valida carrinho, DM, cargo e Log',
-        col1: activeShort,
-        col2: 'Seguro',
-        statusLabel: 'Disponível',
-        statusTone: 'success',
-        trend: [4, 5, 6, 6, 8, 9],
-      },
-      {
-        tag: 'SEC',
-        icon: 'mod',
-        bannerUrl: null,
-        title: 'Teste Antifraude & Webhook',
-        subtitle: 'Verifica bloqueios e rotas HTTP',
-        col1: 'Railway',
-        col2: 'Instant.',
-        statusLabel: 'Pronto',
-        statusTone: 'success',
-        trend: [3, 5, 5, 6, 7, 8],
-      },
-    ];
+  for (const val of candidates) {
+    if (typeof val !== 'string') continue;
+    const trimmed = val.trim();
+    if (trimmed.startsWith('data:image/')) {
+      const part = trimmed.split(',')[1];
+      if (part) return Buffer.from(part, 'base64');
+    }
+    if (trimmed.length > 200 && /^(iVBOR|\/9j\/|R0lGOD|UklGR)/.test(trimmed)) {
+      return Buffer.from(trimmed, 'base64');
+    }
   }
+  return null;
+}
 
-  // Sobrescritas para sub-telas (Cupons, Logs 1/2, Cargos, Publicar, Horários, Editor da Dashboard)
-  if (options.subtitle) heroLine1 = options.subtitle;
-  if (options.heroLine2) heroLine2 = options.heroLine2;
-  if (options.badge) heroBadge = options.badge;
-  if (Array.isArray(options.kpis) && options.kpis.length > 0) kpis = options.kpis;
-  if (options.rightTop) rightTop = options.rightTop;
-  if (options.rightMid) rightMid = options.rightMid;
-  if (options.highlightLabel && rightMid.type === 'revenue') rightMid.label = options.highlightLabel;
-  if (options.highlightValue && rightMid.type === 'revenue') rightMid.value = options.highlightValue;
-  if (options.highlightDelta && rightMid.type === 'revenue') {
-    rightMid.deltaMain = options.highlightDelta;
-    rightMid.deltaSub = '';
+async function fetchImageBufferFromUrl(url) {
+  if (!url || !/^https?:\/\/\S+$/i.test(url.trim())) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url.trim(), { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const arr = await res.arrayBuffer();
+    if (!arr || arr.byteLength === 0 || arr.byteLength > 10 * 1024 * 1024) return null;
+    return Buffer.from(arr);
+  } catch {
+    return null;
   }
-  if (options.tableTitle) tableTitle = options.tableTitle;
-  if (Array.isArray(options.tableCols)) tableCols = options.tableCols;
-  if (Array.isArray(options.tableRows) && options.tableRows.length > 0) {
-    tableRows = options.tableRows.map((r) => ({
-      ...r,
-      statusTone:
-        r.statusTone ||
-        (r.statusColor === '#EF4444' ? 'danger' : r.statusColor === '#22C55E' ? 'success' : 'info'),
-    }));
-  }
+}
 
+async function generateBrandedQrBuffer(pixText) {
+  const cfg = getQrBrandConfig();
+  const qrSize = 1024;
+  const fg = /^#[0-9A-F]{6}$/i.test(cfg.fgColor) ? cfg.fgColor : '#000000';
+  const bg = /^#[0-9A-F]{6}$/i.test(cfg.bgColor) ? cfg.bgColor : '#FFFFFF';
+
+  const baseQrBuffer = await QRCode.toBuffer(String(pixText || SAMPLE_QR_TEXT), {
+    type: 'png',
+    width: qrSize,
+    margin: 3,
+    errorCorrectionLevel: 'H',
+    color: { dark: fg, light: bg },
+  });
+
+  if (!cfg.logoEnabled) return baseQrBuffer;
+
+  let logoBuffer = null;
+  if (cfg.logoUrl) {
+    logoBuffer = await fetchImageBufferFromUrl(cfg.logoUrl);
+  }
+  if (!logoBuffer) {
+    logoBuffer = getDefaultBrandLogoBuffer();
+  }
+  if (!logoBuffer) return baseQrBuffer;
+
+  try {
+    const sharp = require('sharp');
+    const badgeSize = 248;
+    const logoSize = 204;
+
+    const badgeSvg = Buffer.from(
+      `<svg width="${badgeSize}" height="${badgeSize}" xmlns="http://www.w3.org/2000/svg">` +
+        `<rect x="0" y="0" width="${badgeSize}" height="${badgeSize}" rx="42" ry="42" fill="${bg}"/>` +
+        `<rect x="4" y="4" width="${badgeSize - 8}" height="${badgeSize - 8}" rx="38" ry="38" fill="none" stroke="${fg}" stroke-opacity="0.14" stroke-width="4"/>` +
+        `</svg>`
+    );
+
+    const logoMaskSvg = Buffer.from(
+      `<svg width="${logoSize}" height="${logoSize}" xmlns="http://www.w3.org/2000/svg">` +
+        `<rect x="0" y="0" width="${logoSize}" height="${logoSize}" rx="28" ry="28" fill="#FFFFFF"/>` +
+        `</svg>`
+    );
+
+    const resizedLogoRaw = await sharp(logoBuffer)
+      .resize(logoSize, logoSize, {
+        fit: 'cover',
+        position: 'center',
+        kernel: sharp.kernel.lanczos3,
+      })
+      .png()
+      .toBuffer();
+
+    const roundedLogo = await sharp(resizedLogoRaw)
+      .composite([{ input: logoMaskSvg, blend: 'dest-in' }])
+      .png()
+      .toBuffer();
+
+    return await sharp(baseQrBuffer)
+      .composite([
+        { input: badgeSvg, gravity: 'center' },
+        { input: roundedLogo, gravity: 'center' },
+      ])
+      .png({ compressionLevel: 6, adaptiveFiltering: true })
+      .toBuffer();
+  } catch {
+    return baseQrBuffer;
+  }
+}
+
+// -------------------- PRODUTOS / FEEDBACK / PRESENÇA --------------------
+
+function getProductDisplayMode() {
+  const raw = String(getSetting('custom_product_display_mode', 'V2') || 'V2').trim().toUpperCase();
+  return raw === 'CLASSIC' ? 'CLASSIC' : 'V2';
+}
+
+function getSampleProductForPreview({ clearIndividualColor = false } = {}) {
+  const salesService = require('./salesService');
+  const activeProducts = salesService.listProducts(true);
+  let sampleProd = null;
+  if (activeProducts.length > 0) {
+    sampleProd = salesService.getProductWithVariations(activeProducts[0].id);
+  }
+  if (!sampleProd) {
+    sampleProd = {
+      id: 0,
+      name: 'PACK 24K',
+      description: 'Configuração completa com entrega automática imediata após a confirmação do pagamento.',
+      banner_url: null,
+      preview_url: null,
+      auto_delivery: 1,
+      accent_color: null,
+      variations: [
+        { id: 0, name: 'Acesso Completo', price_cents: 1990, stock_type: 'UNITARIO', stock: { available: 12, label: '12 unidade(s)' } },
+      ],
+    };
+  }
+  if (clearIndividualColor) {
+    return { ...sampleProd, accent_color: null };
+  }
+  return sampleProd;
+}
+
+function getFeedbackDmConfig() {
+  const storeName = getSetting('store_name', 'WW SENSI') || 'WW SENSI';
   return {
-    tab,
-    dashTheme,
-    serverId: guildMeta.id,
-    serverName,
-    iconUrl: guildMeta.iconUrl,
-    version: BOT_VERSION,
-    headerTitle,
-    headerPill,
-    heroLine1,
-    heroLine2,
-    heroBadge,
-    kpis: kpis.slice(0, 4),
-    rightTop,
-    rightMid,
-    tableTitle,
-    tableFilter,
-    tableCols,
-    tableRows: tableRows.slice(0, 2),
+    enabled: getSettingBool('custom_feedback_dm_enabled', true),
+    title: getSetting('custom_feedback_dm_title', '⭐ Avalie seu atendimento') || '⭐ Avalie seu atendimento',
+    body:
+      getSetting(
+        'custom_feedback_dm_body',
+        'Seu ticket de **{category}** em **{server}** foi encerrado.\nComo foi o atendimento? Escolha uma nota de **1 a 5 estrelas.**'
+      ) || '',
+    footer:
+      getSetting(
+        'custom_feedback_dm_footer',
+        'Depois de escolher a nota você pode deixar um comentário (opcional).'
+      ) || '',
+    starEmoji: getSetting('custom_feedback_dm_star_emoji', UI_EMOJI.star) || UI_EMOJI.star,
+    storeName,
   };
 }
 
-// -------------------- SVG CAMADA BASE (FULL-BLEED, ZERO CONTORNOS) --------------------
-
-function buildBaseSvg(dashTheme, flags = {}) {
-  const { hasBgImage, hasHeroBg, showRevenue3d, hasRevenue3d } = flags;
-  const cardFill = hexToRgba(dashTheme.cardColor, dashTheme.cardOpacity);
-  const sidebarFill = hexToRgba(dashTheme.sidebarColor, hasBgImage ? Math.min(0.94, dashTheme.cardOpacity + 0.08) : 1);
-  const showAmbientGlow = dashTheme.effect === 'glow' || dashTheme.effect === 'glass_strong';
-
-  return `
-<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
-     shape-rendering="geometricPrecision">
-  <defs>
-    <radialGradient id="topAmbientAccent" cx="76%" cy="8%" r="48%">
-      <stop offset="0%" stop-color="${dashTheme.accentColor}" stop-opacity="${dashTheme.effect === 'glass_strong' ? '0.16' : '0.11'}"/>
-      <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0"/>
-    </radialGradient>
-
-    <linearGradient id="heroFallbackBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="${dashTheme.cardColor}"/>
-      <stop offset="100%" stop-color="${dashTheme.bgColor}"/>
-    </linearGradient>
-
-    <radialGradient id="heroFallbackGlow" cx="78%" cy="44%" r="55%">
-      <stop offset="0%" stop-color="${dashTheme.accentColor}" stop-opacity="0.42"/>
-      <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0"/>
-    </radialGradient>
-
-    <radialGradient id="revFallbackGlow" cx="50%" cy="45%" r="55%">
-      <stop offset="0%" stop-color="${dashTheme.accentColor}" stop-opacity="0.30"/>
-      <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-
-  <!-- Fundo full-bleed (sem borda externa) -->
-  ${
-    hasBgImage
-      ? `<rect x="0" y="0" width="${W}" height="${H}" fill="${hexToRgba(dashTheme.bgColor, 0.56)}"/>`
-      : `<rect x="0" y="0" width="${W}" height="${H}" fill="${dashTheme.bgColor}"/>`
-  }
-  ${showAmbientGlow ? `<rect x="0" y="0" width="${W}" height="${H}" fill="url(#topAmbientAccent)"/>` : ''}
-
-  <!-- Sidebar esquerda integrada sem contorno -->
-  <rect x="0" y="0" width="132" height="${H}" fill="${sidebarFill}"/>
-
-  <!-- Hero base -->
-  <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroFallbackBg)"/>
-  ${
-    hasHeroBg
-      ? ''
-      : `<rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroFallbackGlow)"/>`
-  }
-
-  <!-- Card Superior Direito (zero contorno) -->
-  <rect x="924" y="108" width="488" height="266" rx="26" fill="${cardFill}"/>
-
-  <!-- Card Médio Direito (zero contorno) -->
-  <rect x="924" y="394" width="488" height="190" rx="26" fill="${cardFill}"/>
-
-  ${
-    showRevenue3d && !hasRevenue3d
-      ? `
-        <rect x="${REV_IMG_RECT.x}" y="${REV_IMG_RECT.y}" width="${REV_IMG_RECT.w}" height="${REV_IMG_RECT.h}" rx="${REV_IMG_RECT.r}" fill="${hexToRgba(dashTheme.bgColor, 0.8)}"/>
-        <rect x="${REV_IMG_RECT.x}" y="${REV_IMG_RECT.y}" width="${REV_IMG_RECT.w}" height="${REV_IMG_RECT.h}" rx="${REV_IMG_RECT.r}" fill="url(#revFallbackGlow)"/>
-      `
-      : ''
-  }
-
-  <!-- Card Tabela Inferior (zero contorno) -->
-  <rect x="158" y="606" width="1254" height="326" rx="26" fill="${cardFill}"/>
-</svg>
-  `.trim();
+function getBotPresenceConfig() {
+  return {
+    status: String(getSetting('custom_bot_status', 'online') || 'online').toLowerCase(),
+    activityType: String(getSetting('custom_bot_activity_type', 'WATCHING') || 'WATCHING').toUpperCase(),
+    activityText: String(getSetting('custom_bot_activity_text', `${getSetting('store_name', 'WW SENSI')} • Loja Automática`) || '').trim(),
+  };
 }
 
-// -------------------- RENDERIZADORES DOS WIDGETS DIREITOS --------------------
+function applySavedBotPresence(client) {
+  if (!client?.user) return;
+  try {
+    const cfg = getBotPresenceConfig();
+    const validStatus = ['online', 'idle', 'dnd', 'invisible'].includes(cfg.status) ? cfg.status : 'online';
+    const actType = ACTIVITY_TYPE_MAP[cfg.activityType] ?? ActivityType.Watching;
+    const activities = cfg.activityText
+      ? [{ name: cfg.activityText, type: actType, ...(actType === ActivityType.Custom ? { state: cfg.activityText } : {}) }]
+      : [];
 
-function buildRightTopWidgetSvg(widget, accentColor) {
-  if (!widget || widget.type === 'chart') {
-    const chartX = 998;
-    const chartY = 180;
-    const chartW = 386;
-    const chartH = 138;
-    const chartBottom = chartY + chartH;
-
-    const rawPrimary =
-      Array.isArray(widget?.primary) && widget.primary.length >= 2
-        ? widget.primary
-        : [0, 0, 0, 0, 0, 0, 0];
-    const rawSecondary =
-      Array.isArray(widget?.secondary) && widget.secondary.length === rawPrimary.length
-        ? widget.secondary
-        : rawPrimary.map(() => 0);
-
-    const realMax = Math.max(...rawPrimary, 0);
-    const allZero = realMax <= 0;
-    const axis = computeAxisScale(realMax);
-
-    const displayPrimary = allZero ? [400, 950, 720, 1450, 1180, 1850, 1520] : rawPrimary;
-    const secMax = Math.max(...rawSecondary, 1);
-    const displaySecondary = allZero
-      ? [250, 560, 490, 820, 740, 1120, 960]
-      : rawSecondary.map((cnt) => (cnt / secMax) * axis.maxCents * 0.48);
-
-    const stepX = chartW / Math.max(1, displayPrimary.length - 1);
-    const primaryPts = displayPrimary.map((v, i) => ({
-      x: chartX + i * stepX,
-      y: chartBottom - (v / axis.maxCents) * (chartH - 12),
-    }));
-    const secondaryPts = displaySecondary.map((v, i) => ({
-      x: chartX + i * stepX,
-      y: chartBottom - (v / axis.maxCents) * (chartH - 12),
-    }));
-
-    const primaryPath = buildMonotoneCurvePath(primaryPts, chartY + 4, chartBottom);
-    const secondaryPath = buildMonotoneCurvePath(secondaryPts, chartY + 4, chartBottom);
-    const areaPath = `${primaryPath} L ${primaryPts[primaryPts.length - 1].x.toFixed(1)} ${chartBottom.toFixed(1)} L ${primaryPts[0].x.toFixed(1)} ${chartBottom.toFixed(1)} Z`;
-
-    let peakIdx = displayPrimary.length - 1;
-    let bestVal = -1;
-    displayPrimary.forEach((v, idx) => {
-      if (v >= bestVal) {
-        bestVal = v;
-        peakIdx = idx;
-      }
+    client.user.setPresence({
+      status: validStatus,
+      activities,
     });
-    const peakPt = primaryPts[peakIdx] || primaryPts[primaryPts.length - 1];
-    const peakBadgeText = allZero ? 'R$ 0,00' : formatCompactMoney(rawPrimary[peakIdx] || 0);
-    const badgeW = 98;
-    const badgeX = clamp(peakPt.x - badgeW / 2, chartX - 4, chartX + chartW - badgeW + 6);
-    const badgeY = clamp(peakPt.y - 42, chartY - 12, chartBottom - 44);
-
-    const yTicksSvg = axis.ticks
-      .map((tickCents, i) => {
-        const ratio = 1 - i / 3;
-        const ty = chartBottom - ratio * (chartH - 12);
-        return `
-          <line x1="${chartX}" y1="${ty.toFixed(1)}" x2="${chartX + chartW}" y2="${ty.toFixed(1)}"
-                stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
-          <text x="${chartX - 12}" y="${(ty + 4).toFixed(1)}" text-anchor="end" fill="#8E96A8" font-size="12.5" font-weight="600"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(formatAxisLabel(tickCents), 10)}
-          </text>
-        `;
-      })
-      .join('');
-
-    const xLabelsSvg = (widget?.labels || PT_DAYS)
-      .map((lbl, idx) => {
-        const lx = chartX + idx * stepX;
-        const isPeak = idx === peakIdx;
-        return `
-          <text x="${lx.toFixed(1)}" y="${chartBottom + 28}" text-anchor="middle" fill="${isPeak ? '#F8FAFC' : '#8E96A8'}"
-                font-size="12.5" font-weight="${isPeak ? '700' : '600'}"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(lbl, 5)}
-          </text>
-        `;
-      })
-      .join('');
-
-    return `
-      <circle cx="954" cy="144" r="5.5" fill="${accentColor}"/>
-      <text x="970" y="150" fill="#F8FAFC" font-size="20" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(widget?.title || 'Vendas ao Vivo (7d)', 26)}
-      </text>
-      ${yTicksSvg}
-      <rect x="${(peakPt.x - 16).toFixed(1)}" y="${chartY}" width="32" height="${chartH}" rx="8" fill="url(#peakBeamAccent)"/>
-      <path d="${areaPath}" fill="url(#chartAreaAccent)"/>
-      <path d="${secondaryPath}" fill="none" stroke="#818CF8" stroke-width="2.2" stroke-linecap="round" opacity="0.52"/>
-      <path d="${primaryPath}" fill="none" stroke="${accentColor}" stroke-width="3.2" stroke-linecap="round"/>
-      <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="9" fill="${accentColor}" opacity="0.28"/>
-      <circle cx="${peakPt.x.toFixed(1)}" cy="${peakPt.y.toFixed(1)}" r="5" fill="#F8FAFC"/>
-      <rect x="${badgeX.toFixed(1)}" y="${badgeY.toFixed(1)}" width="${badgeW}" height="28" rx="14" fill="rgba(8,10,16,0.9)"/>
-      <text x="${(badgeX + badgeW / 2).toFixed(1)}" y="${(badgeY + 19).toFixed(1)}" text-anchor="middle" fill="#F8FAFC"
-            font-size="13" font-weight="700" font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(peakBadgeText, 12)}
-      </text>
-      ${xLabelsSvg}
-    `;
+  } catch (err) {
+    console.warn('[CUSTOMIZER] Falha ao aplicar presença do bot:', err.message);
   }
-
-  if (widget.type === 'checklist') {
-    const items = (widget.items || []).slice(0, 8);
-    const pillsSvg = items
-      .map((it, i) => {
-        const col = i % 2;
-        const row = Math.floor(i / 2);
-        const px = 950 + col * 224;
-        const py = 176 + row * 46;
-        const bg = it.ok ? 'rgba(34,197,94,0.12)' : 'rgba(255,255,255,0.05)';
-        const dot = it.ok ? '#22C55E' : '#64748B';
-        const txt = it.ok ? '#DCFCE7' : '#94A3B8';
-        return `
-          <rect x="${px}" y="${py}" width="212" height="36" rx="12" fill="${bg}"/>
-          <circle cx="${px + 18}" cy="${py + 18}" r="4.5" fill="${dot}"/>
-          <text x="${px + 32}" y="${py + 23}" fill="${txt}" font-size="14" font-weight="600"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(it.label, 18)}
-          </text>
-        `;
-      })
-      .join('');
-
-    return `
-      <circle cx="954" cy="144" r="5.5" fill="${accentColor}"/>
-      <text x="970" y="150" fill="#F8FAFC" font-size="20" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(widget.title, 24)}
-      </text>
-      <rect x="1276" y="128" width="110" height="30" rx="15" fill="${hexToRgba(accentColor, 0.16)}"/>
-      <text x="1331" y="148" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(widget.badge || '', 13)}
-      </text>
-      ${pillsSvg}
-    `;
-  }
-
-  if (widget.type === 'palette') {
-    const swatches = (widget.swatches || []).slice(0, 4);
-    const swatchSvg = swatches
-      .map((s, idx) => {
-        const sx = 950 + idx * 112;
-        return `
-          <rect x="${sx}" y="178" width="100" height="96" rx="16" fill="rgba(255,255,255,0.05)"/>
-          <rect x="${sx + 10}" y="188" width="80" height="44" rx="11" fill="${s.hex}"/>
-          <text x="${sx + 50}" y="250" text-anchor="middle" fill="#F8FAFC" font-size="12.5" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(s.label, 10)}
-          </text>
-          <text x="${sx + 50}" y="266" text-anchor="middle" fill="#94A3B8" font-size="11" font-weight="600"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(s.hex, 9)}
-          </text>
-        `;
-      })
-      .join('');
-
-    return `
-      <circle cx="954" cy="144" r="5.5" fill="${accentColor}"/>
-      <text x="970" y="150" fill="#F8FAFC" font-size="20" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(widget.title, 22)}
-      </text>
-      <rect x="1246" y="128" width="140" height="30" rx="15" fill="${hexToRgba(accentColor, 0.16)}"/>
-      <text x="1316" y="148" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(widget.badge || '', 16)}
-      </text>
-      ${swatchSvg}
-      <rect x="950" y="294" width="212" height="54" rx="14" fill="rgba(255,255,255,0.05)"/>
-      <text x="968" y="317" fill="#94A3B8" font-size="12" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">Plano de Fundo</text>
-      <text x="968" y="337" fill="#F8FAFC" font-size="15" font-weight="700" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(widget.bgMode || 'Cor Sólida', 18)}</text>
-
-      <rect x="1174" y="294" width="212" height="54" rx="14" fill="rgba(255,255,255,0.05)"/>
-      <text x="1192" y="317" fill="#94A3B8" font-size="12" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">Card Principal (Hero)</text>
-      <text x="1192" y="337" fill="#F8FAFC" font-size="15" font-weight="700" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(widget.heroMode || 'Arte Padrão', 18)}</text>
-    `;
-  }
-
-  if (widget.type === 'bars') {
-    const items = (widget.items || []).slice(0, 4);
-    const barsSvg = items
-      .map((it, idx) => {
-        const by = 180 + idx * 45;
-        const fillW = Math.max(12, Math.round((clamp(it.pct || 0, 0, 100) / 100) * 436));
-        return `
-          <text x="950" y="${by + 12}" fill="#CBD5E1" font-size="14" font-weight="600"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(it.label, 28)}
-          </text>
-          <text x="1386" y="${by + 12}" text-anchor="end" fill="#F8FAFC" font-size="14.5" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(it.value, 12)}
-          </text>
-          <rect x="950" y="${by + 20}" width="436" height="9" rx="4.5" fill="rgba(255,255,255,0.08)"/>
-          <rect x="950" y="${by + 20}" width="${fillW}" height="9" rx="4.5" fill="${it.color || accentColor}"/>
-        `;
-      })
-      .join('');
-
-    return `
-      <circle cx="954" cy="144" r="5.5" fill="${accentColor}"/>
-      <text x="970" y="150" fill="#F8FAFC" font-size="20" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(widget.title, 24)}
-      </text>
-      <rect x="1264" y="128" width="122" height="30" rx="15" fill="${hexToRgba(accentColor, 0.16)}"/>
-      <text x="1325" y="148" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(widget.badge || '', 15)}
-      </text>
-      ${barsSvg}
-    `;
-  }
-
-  return '';
 }
 
-function buildRightMidWidgetSvg(widget, accentColor, hasRevenue3d) {
-  if (!widget || widget.type === 'revenue') {
-    const valStr = cleanSvgText(widget?.value || 'R$ 0,00', 14);
-    const valFont = valStr.length > 12 ? 27 : valStr.length > 9 ? 33 : 42;
-    const deltaMain = cleanSvgText(widget?.deltaMain || '', 14);
-    const deltaSub = cleanSvgText(widget?.deltaSub || '', 18);
+// -------------------- LOG PÚBLICA DE COMPRA --------------------
 
-    return `
-      ${renderIconSvg(widget?.icon || 'money', 950, 417, accentColor, 0.92, hexToRgba(accentColor, 0.16))}
-      <text x="980" y="434" fill="#94A3B8" font-size="17" font-weight="600"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${cleanSvgText(widget?.label || 'Faturamento 30 Dias', 22)}
-      </text>
-      <text x="950" y="500" fill="#FFFFFF" font-size="${valFont}" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        ${valStr}
-      </text>
-      <text x="950" y="544" font-size="15" font-weight="700"
-            font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-        <tspan fill="${widget?.positive === false ? '#F87171' : '#22C55E'}">${deltaMain}</tspan>
-        ${deltaSub ? `<tspan fill="#94A3B8" font-weight="600"> ${deltaSub}</tspan>` : ''}
-      </text>
-      ${
-        hasRevenue3d
-          ? ''
-          : renderIconSvg('bank', REV_IMG_RECT.x + 51, REV_IMG_RECT.y + 53, accentColor, 2.0, hexToRgba(accentColor, 0.16))
-      }
-    `;
-  }
-
-  // Modo INFO (para Configurações, Customizar, Moderador, Tickets, Testar — sem $ e sem cartão 3D)
-  const valStr = cleanSvgText(widget.value || '', 26);
-  const valFont = valStr.length > 20 ? 23 : valStr.length > 14 ? 27 : 33;
-  const rows = (widget.rows || []).slice(0, 2);
-
-  const rowsSvg = rows
-    .map((r, i) => {
-      const ry = 504 + i * 32;
-      const toneColor =
-        r.tone === 'success' ? '#4ADE80' : r.tone === 'danger' ? '#F87171' : accentColor;
-      return `
-        <circle cx="956" cy="${ry - 5}" r="4" fill="${toneColor}"/>
-        <text x="970" y="${ry}" fill="#94A3B8" font-size="14.5" font-weight="600"
-              font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-          ${cleanSvgText(r.k, 20)}:
-        </text>
-        <text x="1386" y="${ry}" text-anchor="end" fill="#F1F5F9" font-size="14.5" font-weight="700"
-              font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-          ${cleanSvgText(r.v, 28)}
-        </text>
-      `;
-    })
-    .join('');
-
-  return `
-    ${renderIconSvg(widget.icon || 'config', 950, 417, accentColor, 0.92, hexToRgba(accentColor, 0.16))}
-    <text x="980" y="434" fill="#94A3B8" font-size="17" font-weight="600"
-          font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-      ${cleanSvgText(widget.label || '', 28)}
-    </text>
-    <text x="950" y="476" fill="#FFFFFF" font-size="${valFont}" font-weight="700"
-          font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-      ${valStr}
-    </text>
-    ${rowsSvg}
-  `;
-}
-
-// -------------------- SVG CAMADA OVERLAY (TEXTOS, WIDGETS, TABELA, ZERO CONTORNOS) --------------------
-
-function buildOverlaySvg(data, flags = {}) {
-  const { hasSidebarLogo, hasHeaderLogo, hasHeroDockBlur, hasRevenue3d, rowHasBanner = [] } = flags;
-  const dashTheme = data.dashTheme;
-  const accent = dashTheme.accentColor;
-
-  const topTabs = TABS.filter((t) => !t.bottom);
-  const bottomTabs = TABS.filter((t) => t.bottom);
-
-  const renderSidebarSlot = (t, boxY) => {
-    const isActive = t.key === data.tab;
-    const iconColor = isActive ? accent : '#8E96A8';
-    const textColor = isActive ? '#F8FAFC' : '#7E8799';
-    const fillTint = isActive ? hexToRgba(accent, 0.18) : 'none';
-
-    return `
-      <g>
-        ${
-          isActive
-            ? `
-              <rect x="0" y="${boxY + 14}" width="4" height="38" rx="2" fill="${accent}"/>
-              <rect x="18" y="${boxY}" width="96" height="66" rx="16" fill="${hexToRgba(accent, 0.14)}"/>
-            `
-            : ''
-        }
-        ${renderIconSvg(t.icon, 54, boxY + 10, iconColor, 1.02, fillTint)}
-        <text x="66" y="${boxY + 54}" text-anchor="middle" fill="${textColor}" font-size="12" font-weight="${isActive ? '700' : '600'}"
-              font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-          ${cleanSvgText(t.nav, 10)}
-        </text>
-      </g>
-    `;
+function getPublicPurchaseLogConfig() {
+  return {
+    enabled: getSettingBool('custom_public_purchase_enabled', false),
+    channelId: String(getSetting('custom_public_purchase_channel_id', '') || '').trim(),
+    mode: String(getSetting('custom_public_purchase_mode', 'CONTAINER') || 'CONTAINER').toUpperCase(),
+    themeKey: String(getSetting('custom_public_purchase_theme', 'GOLD') || 'GOLD').toUpperCase(),
+    title:
+      getSetting('custom_public_purchase_title', 'Nova Compra Aprovada') || 'Nova Compra Aprovada',
+    description:
+      getSetting(
+        'custom_public_purchase_description',
+        '{user} adquiriu **{product}** por `{price}` com entrega automática imediata!'
+      ) || '',
+    footer:
+      getSetting('custom_public_purchase_footer', 'Obrigado pela preferência • {store}') || '',
   };
+}
 
-  const sidebarNavSvg = [
-    ...topTabs.map((t, i) => renderSidebarSlot(t, 114 + i * 82)),
-    ...bottomTabs.map((t, i) => renderSidebarSlot(t, 742 + i * 82)),
-  ].join('');
+function resolvePurchasePlaceholders(template, data) {
+  return String(template || '')
+    .replace(/\{user\}/gi, data.userMention || '@Cliente')
+    .replace(/\{username\}/gi, data.username || 'Cliente')
+    .replace(/\{product\}/gi, data.productName || 'PACK 24K')
+    .replace(/\{price\}/gi, data.priceText || 'R$ 19,90')
+    .replace(/\{order_id\}/gi, data.orderId || 'PED-0001')
+    .replace(/\{store\}/gi, data.storeName || 'WW SENSI');
+}
 
-  // Dock 4 KPIs (sem contornos externos, apenas divisórias ultra-sutis)
-  const colW = DOCK_RECT.w / 4;
-  const kpisSvg = data.kpis
-    .map((k, idx) => {
-      const colLeft = DOCK_RECT.x + idx * colW;
-      const cx = colLeft + 24;
-      const valStr = cleanSvgText(k.value, 11);
-      const valFont = valStr.length > 9 ? 21 : valStr.length > 7 ? 24 : 29;
-      const divider =
-        idx > 0
-          ? `<line x1="${colLeft.toFixed(1)}" y1="${DOCK_RECT.y + 26}" x2="${colLeft.toFixed(1)}" y2="${DOCK_RECT.y + DOCK_RECT.h - 26}" stroke="rgba(255,255,255,0.10)" stroke-width="1"/>`
-          : '';
+async function generatePublicPurchaseCardBuffer(data, themeKey = 'GOLD') {
+  const palette = PUBLIC_CARD_THEMES[themeKey] || PUBLIC_CARD_THEMES.GOLD;
+  const storeText = escapeXml(data.storeName || 'WW SENSI').toUpperCase();
+  const titleText = escapeXml(theme.truncate(data.title || 'NOVA COMPRA APROVADA', 34)).toUpperCase();
+  const productText = escapeXml(theme.truncate(data.productName || 'PACK 24K', 36));
+  const buyerText = escapeXml(theme.truncate(`Comprador: ${data.username || 'Cliente'}`, 40));
+  const priceText = escapeXml(data.priceText || 'R$ 19,90');
+  const footerText = escapeXml(theme.truncate(`Entrega Automática • #${data.orderId || 'PED-0001'}`, 46));
 
-      return `
-        ${divider}
-        <g>
-          <text x="${cx.toFixed(1)}" y="${DOCK_RECT.y + 68}" fill="#FFFFFF" font-size="${valFont}" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${valStr}
-          </text>
-          ${renderIconSvg(k.icon || 'pulse', Math.round(cx), DOCK_RECT.y + 87, k.color || accent, 0.78, 'none')}
-          <text x="${(cx + 25).toFixed(1)}" y="${DOCK_RECT.y + 102}" fill="#CBD5E1" font-size="14.5" font-weight="600"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(k.label, 12)}
-          </text>
-          <rect x="${cx.toFixed(1)}" y="${DOCK_RECT.y + 118}" width="32" height="3" rx="1.5" fill="${k.color || accent}" opacity="0.7"/>
-        </g>
-      `;
-    })
-    .join('');
-
-  // Linhas da Tabela Inferior (colunas espaçadas sem colisão e sem contornos)
-  const rowsSvg = data.tableRows
-    .map((row, idx) => {
-      const ry = 736 + idx * 94;
-      const hasBanner = Boolean(rowHasBanner[idx]);
-      const divider =
-        idx > 0
-          ? `<line x1="186" y1="${ry - 4}" x2="1384" y2="${ry - 4}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`
-          : '';
-
-      const toneMap = {
-        success: { bg: 'rgba(34,197,94,0.14)', dot: '#22C55E', text: '#86EFAC' },
-        danger: { bg: 'rgba(239,68,68,0.14)', dot: '#EF4444', text: '#FCA5A5' },
-        info: { bg: hexToRgba(accent, 0.16), dot: accent, text: '#E0F2FE' },
-      };
-      const tone = toneMap[row.statusTone] || toneMap.info;
-
-      const thumbFallback = hasBanner
-        ? ''
-        : `
-          <rect x="186" y="${ry + 12}" width="106" height="64" rx="14" fill="${hexToRgba(accent, 0.14)}"/>
-          ${renderIconSvg(row.icon || data.tab, 227, ry + 32, accent, 1.05, hexToRgba(accent, 0.18))}
-        `;
-
-      return `
-        ${divider}
-        <g>
-          ${thumbFallback}
-          <rect x="252" y="${ry + 55}" width="34" height="16" rx="6" fill="rgba(8,10,16,0.86)"/>
-          <text x="269" y="${ry + 67}" text-anchor="middle" fill="#E2E8F0" font-size="9.5" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.tag || 'BOT', 4)}
-          </text>
-
-          <text x="310" y="${ry + 39}" fill="#F8FAFC" font-size="18.5" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.title, 26)}
-          </text>
-          <text x="310" y="${ry + 63}" fill="#94A3B8" font-size="14" font-weight="500"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.subtitle, 36)}
-          </text>
-
-          <text x="690" y="${ry + 49}" fill="#F1F5F9" font-size="17.5" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.col1, 13)}
-          </text>
-
-          <text x="882" y="${ry + 49}" fill="#F1F5F9" font-size="17.5" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.col2, 12)}
-          </text>
-
-          <rect x="1052" y="${ry + 28}" width="122" height="32" rx="16" fill="${tone.bg}"/>
-          <circle cx="1070" cy="${ry + 44}" r="4.5" fill="${tone.dot}"/>
-          <text x="1082" y="${ry + 49}" fill="${tone.text}" font-size="14" font-weight="700"
-                font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-            ${cleanSvgText(row.statusLabel, 11)}
-          </text>
-
-          ${buildSparklineSvg(row.trend, 1216, ry + 24, 126, 38, accent)}
-
-          <circle cx="1364" cy="${ry + 44}" r="2.2" fill="#64748B"/>
-          <circle cx="1374" cy="${ry + 44}" r="2.2" fill="#64748B"/>
-          <circle cx="1384" cy="${ry + 44}" r="2.2" fill="#64748B"/>
-        </g>
-      `;
-    })
-    .join('');
-
-  const serverUpper = `BOT • ${cleanSvgText(data.serverName, 24).toUpperCase()}`;
-  const dockTopOpacity =
-    dashTheme.effect === 'glass_strong' ? '0.18' : hasHeroDockBlur ? '0.11' : '0.09';
-  const dockBottomOpacity =
-    dashTheme.effect === 'glass_strong' ? '0.28' : hasHeroDockBlur ? '0.36' : '0.58';
-
-  return `
-<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
-     shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+  const svg = `
+<svg width="1080" height="396" viewBox="0 0 900 330" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="heroScrim" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="${dashTheme.bgColor}" stop-opacity="0.86"/>
-      <stop offset="50%" stop-color="${dashTheme.bgColor}" stop-opacity="0.48"/>
-      <stop offset="100%" stop-color="${dashTheme.bgColor}" stop-opacity="0.06"/>
-    </linearGradient>
-
-    <linearGradient id="dockGlassTint" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="${dockTopOpacity}"/>
-      <stop offset="100%" stop-color="#080A10" stop-opacity="${dockBottomOpacity}"/>
-    </linearGradient>
-
-    <linearGradient id="chartAreaAccent" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="${accent}" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
-    </linearGradient>
-
-    <linearGradient id="peakBeamAccent" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="${accent}" stop-opacity="0.24"/>
-      <stop offset="100%" stop-color="${accent}" stop-opacity="0.01"/>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="${palette.bg1}"/>
+      <stop offset="100%" stop-color="${palette.bg2}"/>
     </linearGradient>
   </defs>
+  <rect x="0" y="0" width="900" height="330" rx="26" fill="url(#bgGrad)"/>
+  <rect x="0" y="28" width="10" height="274" rx="5" fill="${palette.accent}"/>
+  <rect x="44" y="34" width="210" height="34" rx="17" fill="${palette.accent}" fill-opacity="0.16"/>
+  <text x="64" y="56" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="700" fill="${palette.accent}" letter-spacing="1.5">${storeText}</text>
+  <text x="44" y="114" font-family="DejaVu Sans, Arial, sans-serif" font-size="22" font-weight="700" fill="${palette.muted}">${titleText}</text>
+  <text x="44" y="168" font-family="DejaVu Sans, Arial, sans-serif" font-size="38" font-weight="800" fill="${palette.text}">${productText}</text>
+  <text x="44" y="216" font-family="DejaVu Sans, Arial, sans-serif" font-size="20" fill="${palette.muted}">${buyerText}</text>
+  <rect x="44" y="246" width="220" height="50" rx="14" fill="${palette.accent}"/>
+  <text x="154" y="279" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" font-weight="800" fill="#0B0B0D">${priceText}</text>
+  <text x="286" y="278" font-family="DejaVu Sans, Arial, sans-serif" font-size="17" fill="${palette.muted}">${footerText}</text>
+</svg>`.trim();
 
-  <!-- Fallback logo Sidebar (zero contorno) -->
-  ${
-    hasSidebarLogo
-      ? ''
-      : `
-        <rect x="${SIDEBAR_LOGO_RECT.x}" y="${SIDEBAR_LOGO_RECT.y}" width="${SIDEBAR_LOGO_RECT.w}" height="${SIDEBAR_LOGO_RECT.h}" rx="${SIDEBAR_LOGO_RECT.r}" fill="${hexToRgba(accent, 0.16)}"/>
-        <text x="${SIDEBAR_LOGO_RECT.x + 29}" y="${SIDEBAR_LOGO_RECT.y + 36}" text-anchor="middle" fill="${accent}" font-size="18" font-weight="800" font-family="Inter, DejaVu Sans, Arial, sans-serif">BOT</text>
-      `
+  try {
+    const sharp = require('sharp');
+    return await sharp(Buffer.from(svg)).png({ compressionLevel: 6 }).toBuffer();
+  } catch {
+    return null;
   }
-
-  ${sidebarNavSvg}
-
-  <text x="66" y="936" text-anchor="middle" fill="#64748B" font-size="11.5" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.version, 10)}
-  </text>
-
-  <!-- Cabeçalho Limpo (sem contornos nas pílulas) -->
-  <text x="158" y="68" fill="#F8FAFC" font-size="36" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.headerTitle, 26)}
-  </text>
-
-  <rect x="838" y="36" width="248" height="42" rx="21" fill="rgba(34,197,94,0.12)"/>
-  <circle cx="860" cy="57" r="5" fill="#22C55E"/>
-  <text x="875" y="62" fill="#BBF7D0" font-size="14.5" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.headerPill, 24)}
-  </text>
-
-  <rect x="1100" y="36" width="246" height="42" rx="21" fill="rgba(255,255,255,0.06)"/>
-  <text x="1223" y="62" text-anchor="middle" fill="#E2E8F0" font-size="14.5" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.serverName, 22)}
-  </text>
-
-  ${
-    hasHeaderLogo
-      ? ''
-      : `
-        <circle cx="${HEADER_LOGO_RECT.x + 24}" cy="${HEADER_LOGO_RECT.y + 24}" r="24" fill="${hexToRgba(accent, 0.16)}"/>
-        <text x="${HEADER_LOGO_RECT.x + 24}" y="${HEADER_LOGO_RECT.y + 30}" text-anchor="middle" fill="${accent}" font-size="16" font-weight="800" font-family="Inter, DejaVu Sans, Arial, sans-serif">B</text>
-      `
-  }
-  <circle cx="${HEADER_LOGO_RECT.x + 42}" cy="${HEADER_LOGO_RECT.y + 42}" r="6" fill="#22C55E"/>
-
-  <!-- HERO OVERLAY (Scrim + Textos + Dock Glass sem contornos) -->
-  <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroScrim)"/>
-
-  <rect x="194" y="150" width="22" height="4" rx="2" fill="${accent}"/>
-  <text x="226" y="157" fill="${accent}" font-size="14.5" font-weight="700" letter-spacing="1.1"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${serverUpper}
-  </text>
-
-  <text x="194" y="224" fill="#FFFFFF" font-size="43" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.heroLine1, 22)}
-  </text>
-  <text x="194" y="276" fill="#E2E8F0" font-size="43" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.heroLine2, 22)}
-  </text>
-
-  <rect x="194" y="312" width="276" height="48" rx="24" fill="#F8FAFC"/>
-  <circle cx="220" cy="336" r="5" fill="${accent}"/>
-  <text x="236" y="342" fill="#0F172A" font-size="16" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.heroBadge, 24)}
-  </text>
-
-  <!-- Dock Liquid Glass -->
-  <rect x="${DOCK_RECT.x}" y="${DOCK_RECT.y}" width="${DOCK_RECT.w}" height="${DOCK_RECT.h}" rx="${DOCK_RECT.r}" fill="url(#dockGlassTint)"/>
-  ${kpisSvg}
-
-  <!-- WIDGETS DIREITOS (adaptados por área) -->
-  ${buildRightTopWidgetSvg(data.rightTop, accent)}
-  ${buildRightMidWidgetSvg(data.rightMid, accent, hasRevenue3d)}
-
-  <!-- TABELA INFERIOR -->
-  <rect x="186" y="634" width="34" height="30" rx="9" fill="${hexToRgba(accent, 0.16)}"/>
-  ${renderIconSvg(data.tab, 193, 639, accent, 0.84, 'none')}
-  <text x="234" y="656" fill="#F8FAFC" font-size="24" font-weight="700"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.tableTitle, 32)}
-  </text>
-
-  <rect x="1240" y="631" width="144" height="36" rx="18" fill="rgba(255,255,255,0.06)"/>
-  <text x="1302" y="654" text-anchor="middle" fill="#E2E8F0" font-size="14" font-weight="600"
-        font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    ${cleanSvgText(data.tableFilter, 12)}
-  </text>
-  <path d="M1360 647l5 5 5-5" fill="none" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <text x="186" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[0] || 'Item', 16)}</text>
-  <text x="690" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[1] || 'Métrica', 14)}</text>
-  <text x="882" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[2] || 'Detalhe', 14)}</text>
-  <text x="1052" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[3] || 'Status', 12)}</text>
-  <text x="1216" y="704" fill="#94A3B8" font-size="14.5" font-weight="600" font-family="Inter, DejaVu Sans, Arial, sans-serif">${cleanSvgText(data.tableCols[4] || 'Tendência', 12)}</text>
-  <line x1="186" y1="720" x2="1384" y2="720" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-
-  ${rowsSvg}
-</svg>
-  `.trim();
 }
 
-// -------------------- COMPOSIÇÃO RASTER + CACHE --------------------
+async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {}) {
+  const cfg = getPublicPurchaseLogConfig();
+  const palette = PUBLIC_CARD_THEMES[cfg.themeKey] || PUBLIC_CARD_THEMES.GOLD;
+  const resolvedTitle = emojis.resolveText(resolvePurchasePlaceholders(cfg.title, data)) || 'Nova Compra Aprovada';
+  const resolvedDesc = emojis.resolveText(resolvePurchasePlaceholders(cfg.description, data)) || 'Nova compra realizada na loja!';
+  const resolvedFooter = emojis.resolveText(resolvePurchasePlaceholders(cfg.footer, data)).trim();
+  const accent = getAccentColor('public_purchase', palette.accent);
 
-function pruneCacheIfNeeded() {
-  if (renderCache.size <= MAX_CACHE_ENTRIES) return;
-  const oldestKey = renderCache.keys().next().value;
-  if (oldestKey) renderCache.delete(oldestKey);
-}
+  if (cfg.mode === 'IMAGE') {
+    const imgBuf = await generatePublicPurchaseCardBuffer({ ...data, title: resolvedTitle }, cfg.themeKey);
+    if (imgBuf) {
+      const fileName = `compra_${Date.now()}.png`;
+      const attachment = new AttachmentBuilder(imgBuf, { name: fileName });
+      const container = new ContainerBuilder()
+        .addMediaGalleryComponents(
+          new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${fileName}`))
+        )
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(resolvedDesc, 2000)));
 
-async function renderDashboardBuffer(data) {
-  const assets = await loadStaticAssets();
-  const dashTheme = data.dashTheme;
-  const showRevenue3d = data.rightMid?.type === 'revenue';
+      if (accent !== null) container.setAccentColor(accent);
+      if (resolvedFooter) {
+        container
+          .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(safeText(`-# ${resolvedFooter}`, 500)));
+      }
 
-  const bgBlur =
-    dashTheme.effect === 'glass_strong' ? 18 : dashTheme.effect === 'glass' ? 8 : dashTheme.effect === 'glow' ? 4 : 0;
-
-  const [bgImageBuf, heroLayers, guildLogoSidebar, guildLogoHeader, ...rowBanners] = await Promise.all([
-    dashTheme.bgImageUrl ? fetchRoundedRemoteImage(dashTheme.bgImageUrl, W, H, 0, bgBlur) : Promise.resolve(null),
-    resolveHeroLayers(assets, dashTheme),
-    fetchRoundedRemoteImage(data.iconUrl, SIDEBAR_LOGO_RECT.w, SIDEBAR_LOGO_RECT.h, SIDEBAR_LOGO_RECT.r),
-    fetchRoundedRemoteImage(data.iconUrl, HEADER_LOGO_RECT.w, HEADER_LOGO_RECT.h, HEADER_LOGO_RECT.r),
-    ...data.tableRows.map((row) => fetchRoundedRemoteImage(row.bannerUrl, 106, 64, 14)),
-  ]);
-
-  const finalSidebarLogo = guildLogoSidebar || assets.fallbackLogoSidebar;
-  const finalHeaderLogo = guildLogoHeader || assets.fallbackLogoHeader;
-  const hasRevenue3d = showRevenue3d && Boolean(assets.revenue3d);
-
-  const baseSvg = buildBaseSvg(dashTheme, {
-    hasBgImage: Boolean(bgImageBuf),
-    hasHeroBg: Boolean(heroLayers.heroBg),
-    showRevenue3d,
-    hasRevenue3d,
-  });
-
-  const overlaySvg = buildOverlaySvg(data, {
-    hasSidebarLogo: Boolean(finalSidebarLogo),
-    hasHeaderLogo: Boolean(finalHeaderLogo),
-    hasHeroDockBlur: Boolean(heroLayers.heroDockBlur),
-    hasRevenue3d,
-    rowHasBanner: rowBanners.map(Boolean),
-  });
-
-  const composites = [];
-
-  if (bgImageBuf) {
-    composites.push({ input: Buffer.from(baseSvg), left: 0, top: 0 });
-  }
-  if (heroLayers.heroBg) {
-    composites.push({ input: heroLayers.heroBg, left: HERO_RECT.x, top: HERO_RECT.y });
-  }
-  if (heroLayers.heroDockBlur) {
-    composites.push({ input: heroLayers.heroDockBlur, left: DOCK_RECT.x, top: DOCK_RECT.y });
-  }
-  if (hasRevenue3d) {
-    composites.push({ input: assets.revenue3d, left: REV_IMG_RECT.x, top: REV_IMG_RECT.y });
-  }
-  if (finalSidebarLogo) {
-    composites.push({ input: finalSidebarLogo, left: SIDEBAR_LOGO_RECT.x, top: SIDEBAR_LOGO_RECT.y });
-  }
-  if (finalHeaderLogo) {
-    composites.push({ input: finalHeaderLogo, left: HEADER_LOGO_RECT.x, top: HEADER_LOGO_RECT.y });
+      return {
+        isV2: true,
+        container,
+        files: [attachment],
+        payload: buildV2Payload(container, { files: [attachment] }),
+      };
+    }
   }
 
-  rowBanners.forEach((bannerBuf, idx) => {
-    if (!bannerBuf) return;
-    const ry = 736 + idx * 94;
-    composites.push({ input: bannerBuf, left: 186, top: ry + 12 });
-  });
+  if (cfg.mode === 'EMBED' && !forceV2Preview) {
+    const embed = new EmbedBuilder()
+      .setTitle(theme.truncate(resolvedTitle, 250))
+      .setDescription(theme.truncate(resolvedDesc, 3500))
+      .addFields(
+        { name: 'Produto', value: data.productName || 'Produto', inline: true },
+        { name: 'Valor', value: data.priceText || 'R$ 0,00', inline: true }
+      )
+      .setFooter({ text: theme.truncate(resolvedFooter || data.storeName || 'WW SENSI', 200) })
+      .setTimestamp();
 
-  composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
+    if (accent !== null) embed.setColor(accent);
+    if (data.thumbnailUrl) embed.setThumbnail(data.thumbnailUrl);
 
-  const baseInput = bgImageBuf || Buffer.from(baseSvg);
-  return sharp(baseInput)
-    .composite(composites)
-    .png({ compressionLevel: 5, adaptiveFiltering: false })
-    .toBuffer();
-}
-
-async function renderDashboardAttachment(tab = 'home', options = {}) {
-  const data = collectDashboardData(tab, options);
-  const hash = crypto
-    .createHash('md5')
-    .update(JSON.stringify(data))
-    .digest('hex')
-    .slice(0, 8);
-
-  const cacheKey = `${data.tab}:${data.serverId}:${hash}`;
-  const cached = renderCache.get(cacheKey);
-  if (cached && Date.now() < cached.expiresAt) {
-    cached.expiresAt = Date.now() + CACHE_TTL_MS;
-    const fileName = `bot-dash-${data.tab}-${hash}.png`;
     return {
-      fileName,
-      url: `attachment://${fileName}`,
-      attachment: new AttachmentBuilder(cached.buffer, { name: fileName }),
+      isV2: false,
+      embed,
+      files: [],
+      payload: { embeds: [embed] },
     };
   }
 
-  let bufferPromise = inFlight.get(cacheKey);
-  if (!bufferPromise) {
-    bufferPromise = renderDashboardBuffer(data)
-      .then((buffer) => {
-        renderCache.set(cacheKey, {
-          tab: data.tab,
-          hash,
-          buffer,
-          expiresAt: Date.now() + CACHE_TTL_MS,
-        });
+  const container = createContainer({
+    color: accent,
+    title: `${getEmoji('delivered', '<:pedidoentregue:1582187978262843422>')} ${resolvedTitle}`,
+    subtitle: resolvedDesc,
+    sections: [
+      [
+        '**Resumo da Compra:**',
+        `-# Produto: **${data.productName}**`,
+        `-# Valor: \`${data.priceText}\``,
+        `-# Pedido: \`#${data.orderId}\``,
+      ].join('\n'),
+    ],
+    thumbnailUrl: data.thumbnailUrl || null,
+    footer: resolvedFooter || getOfficialFooter(),
+  });
 
-        const isBaseTab =
-          !options.subtitle &&
-          !options.heroLine2 &&
-          !options.badge &&
-          !options.kpis &&
-          !options.tableRows &&
-          !options.rightTop &&
-          !options.rightMid;
+  return {
+    isV2: true,
+    container,
+    files: [],
+    payload: buildV2Payload(container),
+  };
+}
 
-        if (isBaseTab) {
-          renderCache.set(`latest:${data.tab}`, {
-            tab: data.tab,
-            hash,
-            buffer,
-            expiresAt: Date.now() + CACHE_TTL_MS,
-          });
-        }
-        pruneCacheIfNeeded();
-        return buffer;
-      })
-      .finally(() => {
-        inFlight.delete(cacheKey);
-      });
-    inFlight.set(cacheKey, bufferPromise);
+async function sendPublicPurchaseLog(client, order) {
+  try {
+    const cfg = getPublicPurchaseLogConfig();
+    if (!cfg.enabled || !cfg.channelId || !client) return false;
+
+    const channel = await client.channels.fetch(cfg.channelId).catch(() => null);
+    if (!channel || !channel.isTextBased()) return false;
+
+    const buyer = await client.users.fetch(order.discord_id).catch(() => null);
+    const guildIcon = channel.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+    const rawBanner = String(order.product_banner_url || '').trim();
+    const thumb = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : guildIcon;
+
+    const built = await buildPublicPurchasePayload({
+      userMention: `<@${order.discord_id}>`,
+      username: buyer?.username || order.payer_name || 'Cliente',
+      productName: order.product_name || 'Produto',
+      priceText: theme.formatCurrency(order.amount_net_cents || 0),
+      orderId: order.order_id,
+      storeName: getSetting('store_name', 'WW SENSI'),
+      thumbnailUrl: thumb,
+    });
+
+    await channel.send(built.payload);
+    return true;
+  } catch (err) {
+    console.warn('[CUSTOMIZER] Falha ao enviar log pública de compra:', err.message);
+    return false;
   }
-
-  const buffer = await bufferPromise;
-  const fileName = `bot-dash-${data.tab}-${hash}.png`;
-  return {
-    fileName,
-    url: `attachment://${fileName}`,
-    attachment: new AttachmentBuilder(buffer, { name: fileName }),
-  };
 }
 
-function getCachedDashboardAttachment(tab = 'home', guild = null) {
-  if (guild) rememberGuild(guild);
-  const safeTab = TABS.some((t) => t.key === tab) ? tab : 'home';
-  const cached = renderCache.get(`latest:${safeTab}`);
+// -------------------- EDITOR COMPLETO DA DASHBOARD (TEMPO REAL) --------------------
 
-  renderDashboardAttachment(safeTab, { guild }).catch(() => {});
+async function buildDashboardEditorViewData(interaction, previewTab = 'customizar') {
+  const dashMod = getPanelDashboard();
+  const cfg = dashMod.getDashboardTheme();
+  const safeTab = previewTab === 'home' ? 'home' : 'customizar';
+  const nextTab = safeTab === 'home' ? 'customizar' : 'home';
 
-  if (!cached?.buffer) return null;
-  const fileName = `bot-dash-${safeTab}-${cached.hash}.png`;
-  return {
-    fileName,
-    url: `attachment://${fileName}`,
-    attachment: new AttachmentBuilder(cached.buffer, { name: fileName }),
-  };
-}
+  const dash = await dashMod.renderDashboardAttachment(safeTab, {
+    guild: interaction.guild,
+    headerTitle: safeTab === 'home' ? 'Prévia — Visão Geral' : 'Editor da Dashboard',
+  });
 
-function buildRawDashboardView(dash, actionRows = []) {
-  const validRows = (Array.isArray(actionRows) ? actionRows : [actionRows]).filter(Boolean);
-  if (!dash?.url) return validRows;
+  const presetSelect = new StringSelectMenuBuilder()
+    .setCustomId(`panel_cust_dash_preset:${safeTab}`)
+    .setPlaceholder('Escolher Tema Pronto (Preset)')
+    .addOptions(
+      Object.entries(dashMod.DASHBOARD_THEME_PRESETS).map(([key, item]) =>
+        makeOption({
+          label: item.label,
+          description: item.desc,
+          value: key,
+          emoji: UI_EMOJI.edit,
+          isDefault: cfg.preset === key,
+        })
+      )
+    );
+
+  const opacitySelect = new StringSelectMenuBuilder()
+    .setCustomId(`panel_cust_dash_opacity:${safeTab}`)
+    .setPlaceholder(`Transparência dos Cards: ${Math.round(cfg.cardOpacity * 100)}%`)
+    .addOptions(
+      dashMod.DASHBOARD_OPACITY_OPTIONS.map((opt) =>
+        makeOption({
+          label: opt.label,
+          description: opt.desc,
+          value: opt.value,
+          isDefault: Math.abs(cfg.cardOpacity - Number(opt.value)) < 0.04,
+        })
+      )
+    );
+
+  const effectSelect = new StringSelectMenuBuilder()
+    .setCustomId(`panel_cust_dash_effect:${safeTab}`)
+    .setPlaceholder(`Efeito Visual: ${cfg.effect}`)
+    .addOptions(
+      dashMod.DASHBOARD_EFFECT_OPTIONS.map((opt) =>
+        makeOption({
+          label: opt.label,
+          description: opt.desc,
+          value: opt.value,
+          isDefault: cfg.effect === opt.value,
+        })
+      )
+    );
+
+  const row4 = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: `panel_cust_dash_colors:${safeTab}`,
+      label: 'Cores por Área',
+      emoji: UI_EMOJI.edit,
+      style: ButtonStyle.Primary,
+    }),
+    makeButton({
+      customId: `panel_cust_dash_images_modal:${safeTab}`,
+      label: 'Imagens (URL)',
+      emoji: UI_EMOJI.add,
+      style: ButtonStyle.Success,
+    })
+  );
+
+  const row5 = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: `panel_cust_dash_preview:${nextTab}`,
+      label: safeTab === 'home' ? 'Ver Paleta' : 'Ver na Home',
+      emoji: getEmoji('ranking'),
+      style: ButtonStyle.Secondary,
+    }),
+    makeButton({
+      customId: `panel_cust_dash_reset:${safeTab}`,
+      label: 'Resetar',
+      emoji: UI_EMOJI.error,
+      style: ButtonStyle.Danger,
+    }),
+    makeBackButton('panel_nav:customizar')
+  );
 
   const gallery = new MediaGalleryBuilder().addItems(
     new MediaGalleryItemBuilder().setURL(dash.url)
   );
 
-  const components = [gallery, ...validRows];
-  if (dash.attachment) {
-    attachFiles(components, [dash.attachment]);
-  }
-  return components;
+  return {
+    isV2: true,
+    payload: [
+      gallery,
+      new ActionRowBuilder().addComponents(presetSelect),
+      new ActionRowBuilder().addComponents(opacitySelect),
+      new ActionRowBuilder().addComponents(effectSelect),
+      row4,
+      row5,
+    ],
+    files: dash.attachment ? [dash.attachment] : [],
+  };
 }
 
-async function replaceContainerWithRawDashboard(viewOrData, tab, options = {}) {
-  if (!viewOrData) return viewOrData;
+async function buildDashboardAreaColorsViewData(interaction, selectedArea = 'bgColor', previewTab = 'customizar') {
+  const dashMod = getPanelDashboard();
+  const cfg = dashMod.getDashboardTheme();
+  const areaObj = DASH_COLOR_AREAS.find((a) => a.key === selectedArea) || DASH_COLOR_AREAS[0];
+  const safeTab = previewTab === 'home' ? 'home' : 'customizar';
+  const nextTab = safeTab === 'home' ? 'customizar' : 'home';
+  const currentHex = cfg[areaObj.key] || '#111318';
 
-  try {
-    const isWrapped =
-      typeof viewOrData === 'object' &&
-      typeof viewOrData.isV2 === 'boolean' &&
-      'payload' in viewOrData;
+  const dash = await dashMod.renderDashboardAttachment(safeTab, {
+    guild: interaction.guild,
+    headerTitle: `Cor — ${areaObj.label}`,
+  });
 
-    if (isWrapped && !viewOrData.isV2) return viewOrData;
-
-    const targetPayload = isWrapped ? viewOrData.payload : viewOrData;
-    const list = Array.isArray(targetPayload) ? targetPayload : [targetPayload];
-    const first = list[0];
-
-    if (!first || first.data?.type !== 17) {
-      return viewOrData;
-    }
-
-    const serialized = JSON.stringify(typeof first.toJSON === 'function' ? first.toJSON() : first);
-    if (serialized.includes('"type":12')) {
-      return viewOrData;
-    }
-
-    const innerActionRows = Array.isArray(first.components)
-      ? first.components.filter((c) => {
-          const json = typeof c?.toJSON === 'function' ? c.toJSON() : c;
-          return json?.type === 1;
+  const areaSelect = new StringSelectMenuBuilder()
+    .setCustomId(`panel_cust_dash_area_pick:${safeTab}`)
+    .setPlaceholder(`Área: ${areaObj.label} (${currentHex})`)
+    .addOptions(
+      DASH_COLOR_AREAS.map((a) =>
+        makeOption({
+          label: `${a.label} (${cfg[a.key] || ''})`,
+          description: a.desc,
+          value: a.key,
+          emoji: UI_EMOJI.edit,
+          isDefault: a.key === areaObj.key,
         })
-      : [];
+      )
+    );
 
-    const allControls = [...innerActionRows, ...list.slice(1)].filter(Boolean);
-    if (allControls.length === 0) return viewOrData;
+  const swatchSelect = new StringSelectMenuBuilder()
+    .setCustomId(`panel_cust_dash_area_swatch:${areaObj.key}:${safeTab}`)
+    .setPlaceholder(`Escolher cor pronta para ${areaObj.label}`)
+    .addOptions(
+      dashMod.DASHBOARD_COLOR_SWATCHES.map((s) =>
+        makeOption({
+          label: s.label,
+          value: s.value,
+          isDefault: currentHex.toUpperCase() === s.value.toUpperCase(),
+        })
+      )
+    );
 
-    const dash = await renderDashboardAttachment(tab, options);
-    const rawView = buildRawDashboardView(dash, allControls);
+  const row3 = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: `panel_cust_dash_area_hex:${areaObj.key}:${safeTab}`,
+      label: `HEX (${areaObj.label.split(' ')[0]})`,
+      emoji: UI_EMOJI.edit,
+      style: ButtonStyle.Primary,
+    }),
+    makeButton({
+      customId: `panel_cust_dash_all_hex:${areaObj.key}:${safeTab}`,
+      label: 'Editar Todas (HEX)',
+      emoji: UI_EMOJI.edit,
+      style: ButtonStyle.Secondary,
+    })
+  );
 
-    return isWrapped ? { ...viewOrData, payload: rawView } : rawView;
-  } catch (err) {
-    console.error('[PanelDashboard] Falha ao converter view para imagem crua:', err.message);
-    return viewOrData;
-  }
+  const row4 = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: `panel_cust_dash_colors_preview:${areaObj.key}:${nextTab}`,
+      label: safeTab === 'home' ? 'Ver Paleta' : 'Ver na Home',
+      emoji: getEmoji('ranking'),
+      style: ButtonStyle.Secondary,
+    }),
+    makeBackButton(`panel_cust_dash_open:${safeTab}`, 'Voltar ao Editor')
+  );
+
+  const gallery = new MediaGalleryBuilder().addItems(
+    new MediaGalleryItemBuilder().setURL(dash.url)
+  );
+
+  return {
+    isV2: true,
+    payload: [
+      gallery,
+      new ActionRowBuilder().addComponents(areaSelect),
+      new ActionRowBuilder().addComponents(swatchSelect),
+      row3,
+      row4,
+    ],
+    files: dash.attachment ? [dash.attachment] : [],
+  };
 }
 
-function invalidateDashboardCache(tab = null) {
-  if (!tab) {
-    renderCache.clear();
-    return;
+// -------------------- PRÉVIA REAL DAS CORES DAS EMBEDS --------------------
+
+function buildRealAreaPreviewContainer(areaKey, interaction = null) {
+  const storeName = getSetting('store_name', 'WW SENSI');
+  const guildName = interaction?.guild?.name || storeName;
+  const guildIcon = interaction?.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+  const userAvatar = interaction?.user?.displayAvatarURL?.({ extension: 'png', size: 256 }) || guildIcon;
+  const userId = interaction?.user?.id || '0';
+  const username = interaction?.user?.username || 'Cliente';
+
+  const cartHandler = require('./cartHandler');
+  const ticketService = require('./ticketService');
+
+  if (areaKey === 'product_panel') {
+    const sampleProd = getSampleProductForPreview({ clearIndividualColor: true });
+    return cartHandler.buildProductPanelContainer(sampleProd, { preview: true });
   }
-  for (const [key, val] of renderCache.entries()) {
-    if (val?.tab === tab || key === `latest:${tab}`) {
-      renderCache.delete(key);
+
+  if (areaKey === 'cart') {
+    const accent = getAccentColor('cart', null);
+    const container = new ContainerBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`### ${getEmoji('delivered')} Revisão do Pedido`))
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent('Revise os detalhes do seu pedido abaixo antes de ir para o pagamento.')
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          [
+            `${getEmoji('stock')} **1x PACK 24K** — \`R$ 19,90\``,
+            '',
+            '**Quantidade:** 1 • **Subtotal:** `R$ 19,90`',
+            '**Total:** `R$ 19,90`',
+          ].join('\n')
+        )
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent('-# ID do Pedido `PED-PREVIEW`'));
+    if (accent !== null) container.setAccentColor(accent);
+    return container;
+  }
+
+  if (areaKey === 'delivery') {
+    const accent = getAccentColor('delivery', theme.colors.success);
+    const container = new ContainerBuilder();
+    if (accent !== null) container.setAccentColor(accent);
+    container
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `### ${getEmoji('delivered')} Entrega Realizada\n\nSeu produto foi liberado nesta mensagem\n-# Confira as informações abaixo`
+        )
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small));
+
+    const info = [
+      `**${getEmoji('stock')} Produto Adquirido**`,
+      '-# **PACK 24K** • `R$ 19,90`',
+      '-# ID do pedido `PED-PREVIEW`',
+    ].join('\n');
+
+    if (guildIcon) {
+      container.addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(info))
+          .setThumbnailAccessory(new ThumbnailBuilder().setURL(guildIcon))
+      );
+    } else {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(info));
+    }
+
+    container
+      .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${guildName} • Cópia na sua DM`));
+    return container;
+  }
+
+  if (areaKey === 'ticket_panel') {
+    return ticketService.buildTicketPanelContainer({ preview: true });
+  }
+
+  if (areaKey === 'ticket_open') {
+    const parts = ticketService.buildTicketOpenPreviewComponents();
+    const found = Array.isArray(parts)
+      ? parts.find((c) => c && typeof c.addSeparatorComponents === 'function')
+      : parts;
+    if (found) return found;
+  }
+
+  if (areaKey === 'logs_sales') {
+    return createContainer({
+      color: getAccentColor('logs_sales', theme.colors.success),
+      title: `${getEmoji('delivered')} Venda Aprovada e Entregue`,
+      subtitle: 'Pagamento confirmado automaticamente e produto entregue ao comprador.',
+      sections: [
+        [
+          '**Detalhes da Venda:**',
+          '-# Pedido: `#PED-PREVIEW`',
+          `-# Cliente: <@${userId}>`,
+          '-# Produto: **1x PACK 24K**',
+          '-# Valor pago: `R$ 19,90`',
+        ].join('\n'),
+      ],
+      thumbnailUrl: guildIcon,
+      footer: getOfficialFooter('Prévia Log de Vendas'),
+    });
+  }
+
+  if (areaKey === 'logs_tickets') {
+    return createContainer({
+      color: getAccentColor('logs_tickets', null),
+      title: `${getEmoji('tickets')} Ticket Encerrado`,
+      subtitle: 'Registro completo e transcript visual anexado em HTML.',
+      sections: [
+        [
+          '**Detalhes do Chamado:**',
+          '-# Protocolo: `#TKT-0001`',
+          `-# Cliente: <@${userId}>`,
+          '-# Categoria: Suporte Técnico',
+          '-# Motivo: Atendimento concluído',
+        ].join('\n'),
+      ],
+      thumbnailUrl: userAvatar,
+      footer: getOfficialFooter('Prévia Log de Tickets'),
+    });
+  }
+
+  if (areaKey === 'logs_mod') {
+    return createContainer({
+      color: getAccentColor('logs_mod', theme.colors.success),
+      title: `${getEmoji('welcome')} Novo Membro Entrou`,
+      subtitle: `Um usuário ingressou em **${guildName}**.`,
+      sections: [
+        [
+          '**Perfil do Membro:**',
+          `-# Usuário: <@${userId}> (\`${username}\`)`,
+          '-# Conta criada: 01/01/2025 (`714 dia(s)`)',
+          '-# Membros no servidor: `2.050`',
+        ].join('\n'),
+      ],
+      thumbnailUrl: userAvatar,
+      footer: getOfficialFooter('Prévia Log de Moderação'),
+    });
+  }
+
+  if (areaKey === 'public_purchase') {
+    const pubCfg = getPublicPurchaseLogConfig();
+    const palette = PUBLIC_CARD_THEMES[pubCfg.themeKey] || PUBLIC_CARD_THEMES.GOLD;
+    const sample = {
+      userMention: `<@${userId}>`,
+      username,
+      productName: 'PACK 24K',
+      priceText: 'R$ 19,90',
+      orderId: 'PED-0001',
+      storeName,
+    };
+    return createContainer({
+      color: getAccentColor('public_purchase', palette.accent),
+      title: `${getEmoji('delivered')} ${emojis.resolveText(resolvePurchasePlaceholders(pubCfg.title, sample))}`,
+      subtitle: emojis.resolveText(resolvePurchasePlaceholders(pubCfg.description, sample)),
+      sections: [
+        '**Resumo da Compra:**\n-# Produto: **PACK 24K**\n-# Valor: `R$ 19,90`\n-# Pedido: `#PED-0001`',
+      ],
+      thumbnailUrl: guildIcon,
+      footer: emojis.resolveText(resolvePurchasePlaceholders(pubCfg.footer, sample)) || getOfficialFooter(),
+    });
+  }
+
+  if (areaKey === 'feedback_dm') {
+    return ticketService.buildTicketRatingDmContainer({
+      ticket: { ticket_id: 'TKT-0001', category_label: 'Suporte Técnico' },
+      serverName: guildName,
+      preview: true,
+    });
+  }
+
+  return createContainer({
+    color: getAccentColor('global', null),
+    title: `${getEmoji('store')} Painel — ${storeName}`,
+    subtitle: 'Cor Padrão Global aplicada nos menus e herdada pelas demais áreas.',
+    sections: [
+      [
+        `**Loja:** ${storeName}`,
+        '**Banco Ativo:** Woovi Pix',
+        '**Vendas Hoje:** `R$ 199,00` (10 pedidos)',
+      ].join('\n'),
+    ],
+    footer: getOfficialFooter('Prévia Global'),
+  });
+}
+
+// -------------------- VIEWS DA ABA CUSTOMIZAR --------------------
+
+function buildCustomizerHomeView() {
+  const storeName = getSetting('store_name', 'WW SENSI');
+  const qrCfg = getQrBrandConfig();
+  const pubCfg = getPublicPurchaseLogConfig();
+  const prodMode = getProductDisplayMode();
+  const fbCfg = getFeedbackDmConfig();
+  const botCfg = getBotPresenceConfig();
+  const colorMap = getCustomColorMap();
+  const customColorsCount = Object.keys(colorMap).length;
+
+  const summary = [
+    '**Resumo Atual:**',
+    `-# Cores personalizadas: **${customColorsCount}** área(s) • Global: ${describeAreaColor('global')}`,
+    `-# Status do Bot: **${STATUS_LABELS[botCfg.status] || botCfg.status}** (${botCfg.activityText || 'Sem atividade'})`,
+    `-# QR Code: \`${qrCfg.fgColor}\` / \`${qrCfg.bgColor}\` • Logo: **${qrCfg.logoEnabled ? 'ON' : 'OFF'}**`,
+    `-# Log Pública de Compra: **${pubCfg.enabled ? 'ON' : 'OFF'}** (${pubCfg.mode} • ${pubCfg.channelId ? `<#${pubCfg.channelId}>` : 'Sem canal'})`,
+    `-# Vitrine de Produtos: **${prodMode === 'CLASSIC' ? 'Embed Clássico' : 'Container V2'}**`,
+    `-# Feedback na DM: **${fbCfg.enabled ? 'ON' : 'OFF'}**`,
+  ].join('\n');
+
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId('panel_cust_menu')
+    .setPlaceholder('Selecione o que deseja personalizar')
+    .addOptions([
+      makeOption({
+        label: 'Dashboard (Visual & Tema)',
+        description: 'Plano de fundo URL, cores por área, transparência e efeitos ao vivo',
+        value: 'dashboard_theme',
+        emoji: UI_EMOJI.edit,
+      }),
+      makeOption({ label: 'Editar Cores das Embeds', description: 'Altere as cores utilizadas nas embeds do bot', value: 'cores', emoji: UI_EMOJI.edit }),
+      makeOption({ label: 'Personalizar Bot', description: 'Nickname, avatar, banner e status do bot', value: 'bot', emoji: getEmoji('ai') }),
+      makeOption({ label: 'Marca', description: 'Customize o QR Code da sua marca', value: 'marca', emoji: getEmoji('qrcode') }),
+      makeOption({ label: 'Mensagem de Compra (Log Pública)', description: 'Embed, Container ou Imagem + tema do card', value: 'public_purchase', emoji: getEmoji('notify') }),
+      makeOption({ label: 'Mensagens de Produtos (V2)', description: 'Alternar entre Container V2 e Embed clássico para produtos', value: 'product_mode', emoji: getEmoji('products') }),
+      makeOption({ label: 'Mensagem de Feedback (DM)', description: 'Customize a mensagem de feedback enviada na DM', value: 'feedback_dm', emoji: getEmoji('chats') }),
+    ]);
+
+  const container = createContainer({
+    color: getAccentColor('global', null),
+    title: `${UI_EMOJI.edit} Customizar — ${storeName}`,
+    subtitle: 'Selecione abaixo a área que deseja personalizar com prévia ao vivo.',
+    sections: [summary],
+    footer: getOfficialFooter('Alterações salvas em tempo real'),
+  });
+
+  return withOutsideRows(container, [
+    new ActionRowBuilder().addComponents(menu),
+    new ActionRowBuilder().addComponents(makeBackButton('panel_nav:home')),
+  ]);
+}
+
+function buildColorsView(selectedArea = 'global', interaction = null) {
+  const areaObj = COLOR_AREAS.find((a) => a.key === selectedArea) || COLOR_AREAS[0];
+  const currentMap = getCustomColorMap();
+  const currentRaw = currentMap[areaObj.key] || 'DEFAULT';
+
+  const previewContainer = buildRealAreaPreviewContainer(areaObj.key, interaction);
+  previewContainer
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `-# ${UI_EMOJI.edit} **Editando:** ${areaObj.label} • **Cor atual:** ${describeAreaColor(areaObj.key)}`
+      )
+    );
+
+  const areaSelect = new StringSelectMenuBuilder()
+    .setCustomId('panel_cust_color_area')
+    .setPlaceholder(`Área: ${areaObj.label}`)
+    .addOptions(
+      COLOR_AREAS.map((a) =>
+        makeOption({
+          label: a.label,
+          description: a.desc,
+          value: a.key,
+          emoji: UI_EMOJI.edit,
+          isDefault: a.key === areaObj.key,
+        })
+      )
+    );
+
+  const presetSelect = new StringSelectMenuBuilder()
+    .setCustomId(`panel_cust_color_preset:${areaObj.key}`)
+    .setPlaceholder('Escolher cor pronta para esta área')
+    .addOptions(
+      COLOR_PRESETS.map((p) =>
+        makeOption({
+          label: p.label,
+          description: p.desc,
+          value: p.value,
+          isDefault: currentRaw === p.value,
+        })
+      )
+    );
+
+  return withOutsideRows(previewContainer, [
+    new ActionRowBuilder().addComponents(areaSelect),
+    new ActionRowBuilder().addComponents(presetSelect),
+    ...pairRows([
+      makeButton({ customId: `panel_cust_color_hex:${areaObj.key}`, label: 'Cor Personalizada (HEX)', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_cust_color_reset_all', label: 'Resetar Cores', emoji: UI_EMOJI.error, style: ButtonStyle.Danger }),
+      makeBackButton('panel_nav:customizar'),
+    ]),
+  ]);
+}
+
+function buildBotProfileView(interaction) {
+  const cfg = getBotPresenceConfig();
+  const botUser = interaction.client.user;
+  const me = interaction.guild?.members?.me;
+  const avatarUrl = botUser?.displayAvatarURL?.({ extension: 'png', size: 256 }) || null;
+  const currentNick = me?.nickname || botUser?.username || 'Bot';
+
+  const container = createContainer({
+    color: getAccentColor('global', null),
+    title: `${getEmoji('ai')} Personalizar Bot`,
+    subtitle: 'Prévia em tempo real do perfil e status atual do bot neste servidor.',
+    sections: [
+      [
+        '**Perfil Atual:**',
+        `-# Apelido no servidor: **${currentNick}**`,
+        `-# Tag global: \`${botUser?.tag || 'Bot'}\``,
+        `-# Status: **${STATUS_LABELS[cfg.status] || cfg.status}**`,
+        `-# Atividade: **${ACTIVITY_LABELS[cfg.activityType] || cfg.activityType}** ${cfg.activityText ? `\`${cfg.activityText}\`` : '*(vazia)*'}`,
+      ].join('\n'),
+    ],
+    thumbnailUrl: avatarUrl,
+    footer: getOfficialFooter('Avatar e banner seguem o limite de taxa do Discord'),
+  });
+
+  return withOutsideRows(
+    container,
+    pairRows([
+      makeButton({ customId: 'panel_cust_bot_profile_modal', label: 'Editar Perfil', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_cust_bot_status_modal', label: 'Editar Status', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_cust_bot_clear_banner', label: 'Remover Banner', emoji: UI_EMOJI.error, style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:customizar'),
+    ])
+  );
+}
+
+async function buildBrandQrViewData() {
+  const cfg = getQrBrandConfig();
+  const qrBuffer = await generateBrandedQrBuffer(SAMPLE_QR_TEXT);
+  const fileName = `qr_preview_${Date.now()}.png`;
+  const attachment = new AttachmentBuilder(qrBuffer, { name: fileName });
+
+  const container = new ContainerBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `### ${getEmoji('qrcode')} Marca — QR Code Pix (HD)\nPrévia em alta definição (1024×1024) do QR Code gerado nos carrinhos.`
+      )
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        [
+          '**Configuração Atual:**',
+          `-# Cor dos módulos: \`${cfg.fgColor}\` • Fundo: \`${cfg.bgColor}\``,
+          `-# Logo no centro: **${cfg.logoEnabled ? 'Ativada' : 'Desativada'}**`,
+          `-# Origem da logo: ${cfg.logoUrl ? 'URL personalizada' : 'Logo padrão da loja (brandAssets)'}`,
+        ].join('\n')
+      )
+    )
+    .addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${fileName}`))
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${getOfficialFooter()}`));
+
+  const accent = getAccentColor('cart', null);
+  if (accent !== null) container.setAccentColor(accent);
+
+  const rows = pairRows([
+    makeButton({ customId: 'panel_cust_qr_modal', label: 'Editar Cores e Logo', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+    makeButton({
+      customId: 'panel_cust_qr_toggle_logo',
+      label: `Logo Centro: ${cfg.logoEnabled ? 'ON' : 'OFF'}`,
+      emoji: cfg.logoEnabled ? UI_EMOJI.ok : UI_EMOJI.error,
+      style: cfg.logoEnabled ? ButtonStyle.Success : ButtonStyle.Secondary,
+    }),
+    makeButton({ customId: 'panel_cust_qr_reset', label: 'Restaurar Padrão', emoji: UI_EMOJI.error, style: ButtonStyle.Secondary }),
+    makeBackButton('panel_nav:customizar'),
+  ]);
+
+  return {
+    isV2: true,
+    payload: withOutsideRows(container, rows),
+    files: [attachment],
+  };
+}
+
+async function buildPublicPurchaseViewData(interaction) {
+  const cfg = getPublicPurchaseLogConfig();
+  const guildIcon = interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null;
+  const sampleData = {
+    userMention: `<@${interaction.user.id}>`,
+    username: interaction.user.username,
+    productName: 'PACK 24K',
+    priceText: 'R$ 19,90',
+    orderId: 'PED-TESTE-01',
+    storeName: getSetting('store_name', 'WW SENSI'),
+    thumbnailUrl: guildIcon,
+  };
+
+  const chSelect = new ChannelSelectMenuBuilder()
+    .setCustomId('panel_cust_pub_channel')
+    .setPlaceholder('Selecionar canal da Log Pública de Compras')
+    .setChannelTypes([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+
+  const modeSelect = new StringSelectMenuBuilder()
+    .setCustomId('panel_cust_pub_mode')
+    .setPlaceholder(`Formato: ${cfg.mode}`)
+    .addOptions(
+      PUBLIC_MODES.map((m) =>
+        makeOption({
+          label: `Formato: ${m.label}`,
+          description: m.desc,
+          value: m.value,
+          isDefault: cfg.mode === m.value,
+        })
+      )
+    );
+
+  const themeSelect = new StringSelectMenuBuilder()
+    .setCustomId('panel_cust_pub_theme')
+    .setPlaceholder(`Tema do Card: ${PUBLIC_CARD_THEMES[cfg.themeKey]?.label || cfg.themeKey}`)
+    .addOptions(
+      Object.entries(PUBLIC_CARD_THEMES).map(([k, v]) =>
+        makeOption({
+          label: `Tema: ${v.label}`,
+          description: `Destaque ${v.accent}`,
+          value: k,
+          isDefault: cfg.themeKey === k,
+        })
+      )
+    );
+
+  const controlRows = [
+    new ActionRowBuilder().addComponents(chSelect),
+    new ActionRowBuilder().addComponents(modeSelect),
+    new ActionRowBuilder().addComponents(themeSelect),
+    ...pairRows([
+      makeButton({
+        customId: 'panel_cust_pub_toggle',
+        label: `Log Pública: ${cfg.enabled ? 'ON' : 'OFF'}`,
+        emoji: cfg.enabled ? UI_EMOJI.ok : UI_EMOJI.error,
+        style: cfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
+      }),
+      makeButton({ customId: 'panel_cust_pub_modal', label: 'Editar Textos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_cust_pub_test', label: 'Enviar Teste', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
+      makeBackButton('panel_nav:customizar'),
+    ]),
+  ];
+
+  if (cfg.mode === 'EMBED') {
+    const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: false });
+    const embed = built.embed;
+    embed.addFields({
+      name: 'Configuração Atual',
+      value: `Status: **${cfg.enabled ? 'ON' : 'OFF'}** • Canal: ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • Modo: **Embed Clássico**`,
+      inline: false,
+    });
+    return {
+      isV2: false,
+      payload: { embeds: [embed], components: controlRows },
+      files: [],
+    };
+  }
+
+  const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: true });
+  const statusLine = [
+    `**Status:** ${cfg.enabled ? 'Ativado' : 'Desativado'} • **Canal:** ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'}`,
+    `**Formato:** ${cfg.mode} • **Tema do Card:** ${PUBLIC_CARD_THEMES[cfg.themeKey]?.label || cfg.themeKey}`,
+  ].join('\n');
+
+  built.container
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(statusLine));
+
+  return {
+    isV2: true,
+    payload: withOutsideRows(built.container, controlRows),
+    files: built.files || [],
+  };
+}
+
+function buildProductModeViewData() {
+  const mode = getProductDisplayMode();
+  const isV2 = mode === 'V2';
+  const cartHandler = require('./cartHandler');
+  const sampleProd = getSampleProductForPreview({ clearIndividualColor: false });
+  const currentColorRaw = getCustomColorMap().product_panel || 'DEFAULT';
+
+  const presetColorSelect = new StringSelectMenuBuilder()
+    .setCustomId('panel_cust_prod_mode_color')
+    .setPlaceholder('Cor lateral da vitrine (prévia em tempo real)')
+    .addOptions(
+      COLOR_PRESETS.map((p) =>
+        makeOption({
+          label: p.label,
+          description: p.desc,
+          value: p.value,
+          isDefault: currentColorRaw === p.value,
+        })
+      )
+    );
+
+  const buttons = pairRows([
+    makeButton({
+      customId: 'panel_cust_prod_mode_toggle',
+      label: isV2 ? 'Usar Embed Clássico' : 'Usar Container V2',
+      emoji: UI_EMOJI.edit,
+      style: ButtonStyle.Primary,
+    }),
+    makeButton({
+      customId: 'panel_cust_color_hex:product_panel',
+      label: 'Cor Personalizada (HEX)',
+      emoji: UI_EMOJI.edit,
+      style: ButtonStyle.Secondary,
+    }),
+    makeBackButton('panel_nav:customizar'),
+  ]);
+
+  if (!isV2) {
+    const classicPayload = cartHandler.buildProductPanelPayload(sampleProd, { preview: true });
+    const classicEmbed = classicPayload.embeds?.[0]
+      ? EmbedBuilder.from(classicPayload.embeds[0])
+      : new EmbedBuilder().setTitle(sampleProd.name || 'Produto').setDescription(sampleProd.description || 'Prévia');
+
+    classicEmbed.addFields({
+      name: 'Modo Atual',
+      value: '**Embed Clássico** — prévia real acima em tempo real.',
+      inline: false,
+    });
+
+    return {
+      isV2: false,
+      payload: {
+        embeds: [classicEmbed],
+        components: [new ActionRowBuilder().addComponents(presetColorSelect), ...buttons],
+      },
+      files: [],
+    };
+  }
+
+  const previewContainer = cartHandler.buildProductPanelContainer(sampleProd, { preview: true });
+  previewContainer
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        '-# **Modo Atual: Container V2** (prévia real acima em tempo real).'
+      )
+    );
+
+  return {
+    isV2: true,
+    payload: withOutsideRows(previewContainer, [new ActionRowBuilder().addComponents(presetColorSelect), ...buttons]),
+    files: [],
+  };
+}
+
+function buildFeedbackDmView(interaction) {
+  const cfg = getFeedbackDmConfig();
+  const ticketService = require('./ticketService');
+  const serverName = interaction.guild?.name || cfg.storeName;
+
+  const sampleTicket = {
+    ticket_id: 'TKT-0001',
+    category_label: 'Suporte Técnico',
+  };
+
+  const previewContainer =
+    typeof ticketService.buildTicketRatingDmContainer === 'function'
+      ? ticketService.buildTicketRatingDmContainer({ ticket: sampleTicket, serverName, preview: true })
+      : createContainer({ title: cfg.title, sections: [cfg.body], footer: cfg.footer });
+
+  previewContainer
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `-# **Status na DM:** ${cfg.enabled ? 'Ativado' : 'Desativado'} • Placeholders: \`{category}\`, \`{server}\`, \`{ticket_id}\``
+      )
+    );
+
+  return withOutsideRows(
+    previewContainer,
+    pairRows([
+      makeButton({
+        customId: 'panel_cust_fb_toggle',
+        label: `DM Feedback: ${cfg.enabled ? 'ON' : 'OFF'}`,
+        emoji: cfg.enabled ? UI_EMOJI.ok : UI_EMOJI.error,
+        style: cfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
+      }),
+      makeButton({ customId: 'panel_cust_fb_modal', label: 'Editar Mensagem', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
+      makeButton({ customId: 'panel_cust_fb_reset', label: 'Restaurar Padrão', emoji: UI_EMOJI.error, style: ButtonStyle.Secondary }),
+      makeBackButton('panel_nav:customizar'),
+    ])
+  );
+}
+
+// -------------------- ROTEADOR DE INTERAÇÕES (panel_cust_*) --------------------
+
+async function handleCustomizerInteraction(interaction) {
+  const customId = interaction.customId || '';
+  if (!customId.startsWith('panel_cust_')) return false;
+
+  const dashMod = getPanelDashboard();
+
+  // Menu principal da aba Customizar
+  if (interaction.isStringSelectMenu() && customId === 'panel_cust_menu') {
+    const selected = interaction.values[0];
+    if (selected === 'dashboard_theme') {
+      await interaction.deferUpdate();
+      const view = await buildDashboardEditorViewData(interaction, 'customizar');
+      await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+      return true;
+    }
+    if (selected === 'cores') {
+      await respondLiveView(interaction, { isV2: true, payload: buildColorsView('global', interaction), files: [] });
+      return true;
+    }
+    if (selected === 'bot') {
+      await respondLiveView(interaction, { isV2: true, payload: buildBotProfileView(interaction), files: [] });
+      return true;
+    }
+    if (selected === 'marca') {
+      await interaction.deferUpdate();
+      const view = await buildBrandQrViewData();
+      await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+      return true;
+    }
+    if (selected === 'public_purchase') {
+      const pubCfg = getPublicPurchaseLogConfig();
+      const targetIsV2 = pubCfg.mode !== 'EMBED';
+      if (isInteractionMessageV2(interaction) === targetIsV2) {
+        await interaction.deferUpdate();
+        const view = await buildPublicPurchaseViewData(interaction);
+        await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+      } else {
+        const view = await buildPublicPurchaseViewData(interaction);
+        await respondLiveView(interaction, view);
+      }
+      return true;
+    }
+    if (selected === 'product_mode') {
+      const view = buildProductModeViewData();
+      await respondLiveView(interaction, view);
+      return true;
+    }
+    if (selected === 'feedback_dm') {
+      await respondLiveView(interaction, { isV2: true, payload: buildFeedbackDmView(interaction), files: [] });
+      return true;
     }
   }
-}
 
-async function warmDashboardCache(tabs = TABS.map((t) => t.key), guild = null) {
-  await loadStaticAssets().catch(() => {});
-  for (const t of tabs) {
-    await renderDashboardAttachment(t, { guild }).catch(() => {});
+  // ---- 0. EDITOR VISUAL DA DASHBOARD ----
+  if (interaction.isButton() && customId.startsWith('panel_cust_dash_open:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    await interaction.deferUpdate();
+    const view = await buildDashboardEditorViewData(interaction, tab);
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
   }
-}
 
-setTimeout(() => {
-  warmDashboardCache(['home', 'ecommerce', 'bank']).catch(() => {});
-}, 700).unref();
+  if (interaction.isStringSelectMenu() && customId.startsWith('panel_cust_dash_preset:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    const key = interaction.values[0];
+    const preset = dashMod.DASHBOARD_THEME_PRESETS[key];
+    if (preset) {
+      dashMod.saveDashboardTheme({
+        preset: key,
+        bgColor: preset.bgColor,
+        sidebarColor: preset.sidebarColor,
+        cardColor: preset.cardColor,
+        accentColor: preset.accentColor,
+        cardOpacity: preset.cardOpacity,
+        effect: preset.effect,
+      });
+    }
+    await interaction.deferUpdate();
+    const view = await buildDashboardEditorViewData(interaction, tab);
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId.startsWith('panel_cust_dash_opacity:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    const val = Number(interaction.values[0]);
+    if (Number.isFinite(val)) {
+      dashMod.saveDashboardTheme({ cardOpacity: val, preset: 'custom' });
+    }
+    await interaction.deferUpdate();
+    const view = await buildDashboardEditorViewData(interaction, tab);
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId.startsWith('panel_cust_dash_effect:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    dashMod.saveDashboardTheme({ effect: interaction.values[0], preset: 'custom' });
+    await interaction.deferUpdate();
+    const view = await buildDashboardEditorViewData(interaction, tab);
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_cust_dash_preview:')) {
+    const nextTab = customId.split(':')[1] || 'home';
+    await interaction.deferUpdate();
+    const view = await buildDashboardEditorViewData(interaction, nextTab);
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_cust_dash_reset:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    dashMod.resetDashboardTheme();
+    await interaction.deferUpdate();
+    const view = await buildDashboardEditorViewData(interaction, tab);
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_cust_dash_images_modal:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    const cfg = dashMod.getDashboardTheme();
+    const modal = new ModalBuilder()
+      .setCustomId(`panel_cust_dash_images_submit:${tab}`)
+      .setTitle('Imagens da Dashboard (URL)');
+
+    modal.addComponents(
+      makeTextInput({
+        customId: 'bg_image_url',
+        label: 'URL do Plano de Fundo (vazio = cor sólida)',
+        placeholder: 'https://.../fundo.png',
+        value: cfg.bgImageUrl || '',
+        required: false,
+      }),
+      makeTextInput({
+        customId: 'hero_image_url',
+        label: 'URL do Card Principal Hero (vazio = padrão)',
+        placeholder: 'https://.../hero.png',
+        value: cfg.heroImageUrl || '',
+        required: false,
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId.startsWith('panel_cust_dash_images_submit:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    const bgUrl = interaction.fields.getTextInputValue('bg_image_url').trim();
+    const heroUrl = interaction.fields.getTextInputValue('hero_image_url').trim();
+
+    const isValidOrEmpty = (u) => !u || /^https?:\/\/\S+$/i.test(u);
+    if (!isValidOrEmpty(bgUrl) || !isValidOrEmpty(heroUrl)) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Link Inválido`,
+          message: 'Informe URLs válidas começando com `https://` ou deixe o campo vazio para remover a imagem.',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    dashMod.saveDashboardTheme({ bgImageUrl: bgUrl, heroImageUrl: heroUrl });
+
+    if (interaction.isFromMessage?.()) {
+      await interaction.deferUpdate();
+      const view = await buildDashboardEditorViewData(interaction, tab);
+      await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    } else {
+      const view = await buildDashboardEditorViewData(interaction, tab);
+      await interaction.reply(buildV2Payload(view.payload, { ephemeral: true, files: view.files }));
+    }
+    return true;
+  }
+
+  // Sub-tela: Cores por Área da Dashboard
+  if (interaction.isButton() && customId.startsWith('panel_cust_dash_colors:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    await interaction.deferUpdate();
+    const view = await buildDashboardAreaColorsViewData(interaction, 'bgColor', tab);
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId.startsWith('panel_cust_dash_area_pick:')) {
+    const tab = customId.split(':')[1] || 'customizar';
+    const areaKey = interaction.values[0];
+    await interaction.deferUpdate();
+    const view = await buildDashboardAreaColorsViewData(interaction, areaKey, tab);
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId.startsWith('panel_cust_dash_area_swatch:')) {
+    const [, areaKey, tab] = customId.split(':');
+    dashMod.saveDashboardTheme({ [areaKey]: interaction.values[0], preset: 'custom' });
+    await interaction.deferUpdate();
+    const view = await buildDashboardAreaColorsViewData(interaction, areaKey, tab || 'customizar');
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_cust_dash_colors_preview:')) {
+    const [, areaKey, nextTab] = customId.split(':');
+    await interaction.deferUpdate();
+    const view = await buildDashboardAreaColorsViewData(interaction, areaKey || 'bgColor', nextTab || 'home');
+    await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_cust_dash_area_hex:')) {
+    const [, areaKey, tab] = customId.split(':');
+    const areaObj = DASH_COLOR_AREAS.find((a) => a.key === areaKey) || DASH_COLOR_AREAS[0];
+    const cfg = dashMod.getDashboardTheme();
+    const modal = new ModalBuilder()
+      .setCustomId(`panel_cust_dash_area_hex_submit:${areaObj.key}:${tab || 'customizar'}`)
+      .setTitle(theme.truncate(`Cor — ${areaObj.label}`, 45));
+
+    modal.addComponents(
+      makeTextInput({
+        customId: 'hex',
+        label: 'Código HEX (ex: #38BDF8)',
+        placeholder: '#38BDF8',
+        value: cfg[areaObj.key] || '',
+        required: true,
+        maxLength: 10,
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId.startsWith('panel_cust_dash_area_hex_submit:')) {
+    const [, areaKey, tab] = customId.split(':');
+    const norm = normalizeHexColor(interaction.fields.getTextInputValue('hex'));
+    if (!norm || !norm.startsWith('#')) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Cor Inválida`,
+          message: 'Informe um código HEX completo de 6 dígitos (exemplo: `#1B1F28` ou `#38BDF8`).',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    dashMod.saveDashboardTheme({ [areaKey]: norm, preset: 'custom' });
+
+    if (interaction.isFromMessage?.()) {
+      await interaction.deferUpdate();
+      const view = await buildDashboardAreaColorsViewData(interaction, areaKey, tab || 'customizar');
+      await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    } else {
+      const view = await buildDashboardAreaColorsViewData(interaction, areaKey, tab || 'customizar');
+      await interaction.reply(buildV2Payload(view.payload, { ephemeral: true, files: view.files }));
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_cust_dash_all_hex:')) {
+    const [, areaKey, tab] = customId.split(':');
+    const cfg = dashMod.getDashboardTheme();
+    const modal = new ModalBuilder()
+      .setCustomId(`panel_cust_dash_all_hex_submit:${areaKey || 'bgColor'}:${tab || 'customizar'}`)
+      .setTitle('Todas as Cores da Dashboard');
+
+    modal.addComponents(
+      makeTextInput({ customId: 'bgColor', label: 'Plano de Fundo (HEX)', value: cfg.bgColor, required: true, maxLength: 10 }),
+      makeTextInput({ customId: 'sidebarColor', label: 'Barra Lateral / Sidebar (HEX)', value: cfg.sidebarColor, required: true, maxLength: 10 }),
+      makeTextInput({ customId: 'cardColor', label: 'Cards Internos (HEX)', value: cfg.cardColor, required: true, maxLength: 10 }),
+      makeTextInput({ customId: 'accentColor', label: 'Cor de Destaque (HEX)', value: cfg.accentColor, required: true, maxLength: 10 })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId.startsWith('panel_cust_dash_all_hex_submit:')) {
+    const [, areaKey, tab] = customId.split(':');
+    const bgColor = normalizeHexColor(interaction.fields.getTextInputValue('bgColor'));
+    const sidebarColor = normalizeHexColor(interaction.fields.getTextInputValue('sidebarColor'));
+    const cardColor = normalizeHexColor(interaction.fields.getTextInputValue('cardColor'));
+    const accentColor = normalizeHexColor(interaction.fields.getTextInputValue('accentColor'));
+
+    if (![bgColor, sidebarColor, cardColor, accentColor].every((c) => c && c.startsWith('#'))) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} HEX Inválido`,
+          message: 'Todos os 4 campos precisam de códigos HEX válidos de 6 dígitos (ex: `#111318`).',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    dashMod.saveDashboardTheme({ bgColor, sidebarColor, cardColor, accentColor, preset: 'custom' });
+
+    if (interaction.isFromMessage?.()) {
+      await interaction.deferUpdate();
+      const view = await buildDashboardAreaColorsViewData(interaction, areaKey || 'bgColor', tab || 'customizar');
+      await respondLiveView(interaction, { ...view, alreadyDeferred: true });
+    } else {
+      const view = await buildDashboardAreaColorsViewData(interaction, areaKey || 'bgColor', tab || 'customizar');
+      await interaction.reply(buildV2Payload(view.payload, { ephemeral: true, files: view.files }));
+    }
+    return true;
+  }
+
+  // ---- 1. CORES DAS EMBEDS ----
+  if (interaction.isStringSelectMenu() && customId === 'panel_cust_color_area') {
+    await respondLiveView(interaction, { isV2: true, payload: buildColorsView(interaction.values[0], interaction), files: [] });
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId.startsWith('panel_cust_color_preset:')) {
+    const areaKey = customId.split(':')[1];
+    setAreaAccentColor(areaKey, interaction.values[0]);
+    await respondLiveView(interaction, { isV2: true, payload: buildColorsView(areaKey, interaction), files: [] });
+    return true;
+  }
+
+  if (interaction.isButton() && customId.startsWith('panel_cust_color_hex:')) {
+    const areaKey = customId.split(':')[1];
+    const current = getCustomColorMap()[areaKey] || '';
+    const modal = new ModalBuilder()
+      .setCustomId(`panel_cust_color_modal:${areaKey}`)
+      .setTitle('Cor Personalizada (HEX)');
+    modal.addComponents(
+      makeTextInput({
+        customId: 'hex',
+        label: 'HEX (#D4AF37), OFF ou DEFAULT',
+        placeholder: '#D4AF37',
+        value: current,
+        required: true,
+        maxLength: 20,
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId.startsWith('panel_cust_color_modal:')) {
+    const areaKey = customId.split(':')[1];
+    try {
+      setAreaAccentColor(areaKey, interaction.fields.getTextInputValue('hex'));
+      if (areaKey === 'product_panel' && !isInteractionMessageV2(interaction)) {
+        await respondLiveView(interaction, buildProductModeViewData());
+      } else {
+        await respondLiveView(interaction, { isV2: true, payload: buildColorsView(areaKey, interaction), files: [] });
+      }
+    } catch (err) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Cor Inválida`,
+          message: translateError(err),
+          ephemeral: true,
+        })
+      );
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_color_reset_all') {
+    setSetting('custom_embed_colors', {});
+    dashMod.invalidateDashboardCache('customizar');
+    await respondLiveView(interaction, { isV2: true, payload: buildColorsView('global', interaction), files: [] });
+    return true;
+  }
+
+  // ---- 2. PERSONALIZAR BOT ----
+  if (interaction.isButton() && customId === 'panel_cust_bot_profile_modal') {
+    const me = interaction.guild?.members?.me;
+    const modal = new ModalBuilder().setCustomId('panel_cust_bot_profile_submit').setTitle('Personalizar Perfil do Bot');
+    modal.addComponents(
+      makeTextInput({
+        customId: 'nickname',
+        label: 'Apelido no servidor (opcional)',
+        placeholder: 'Deixe vazio para manter o atual',
+        value: me?.nickname || '',
+        required: false,
+        maxLength: 32,
+      }),
+      makeTextInput({
+        customId: 'avatar_url',
+        label: 'URL do novo Avatar (opcional)',
+        placeholder: 'https://.../avatar.png',
+        required: false,
+      }),
+      makeTextInput({
+        customId: 'banner_url',
+        label: 'URL do novo Banner (opcional)',
+        placeholder: 'https://.../banner.png',
+        required: false,
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_cust_bot_profile_submit') {
+    const fromMsg = Boolean(interaction.isFromMessage?.());
+    if (fromMsg) {
+      await interaction.deferUpdate();
+    } else {
+      await interaction.reply(buildLoadingPayload('Aplicando alterações no perfil do bot...'));
+    }
+
+    const nickname = interaction.fields.getTextInputValue('nickname').trim();
+    const avatarUrl = interaction.fields.getTextInputValue('avatar_url').trim();
+    const bannerUrl = interaction.fields.getTextInputValue('banner_url').trim();
+
+    try {
+      if (nickname && interaction.guild?.members?.me) {
+        await interaction.guild.members.me.setNickname(nickname);
+      }
+      if (avatarUrl) {
+        const buf = await fetchImageBufferFromUrl(avatarUrl);
+        if (!buf) throw new Error('Não foi possível baixar a imagem do Avatar.');
+        await interaction.client.user.setAvatar(buf);
+      }
+      if (bannerUrl) {
+        const buf = await fetchImageBufferFromUrl(bannerUrl);
+        if (!buf) throw new Error('Não foi possível baixar a imagem do Banner.');
+        if (typeof interaction.client.user.setBanner === 'function') {
+          await interaction.client.user.setBanner(buf);
+        } else {
+          const dataUri = `data:image/png;base64,${buf.toString('base64')}`;
+          await interaction.client.rest.patch(Routes.user('@me'), { body: { banner: dataUri } });
+        }
+      }
+
+      if (fromMsg) {
+        await respondLiveView(interaction, { isV2: true, payload: buildBotProfileView(interaction), files: [], alreadyDeferred: true });
+      } else {
+        await interaction.editReply(stripFlags(buildV2Payload(buildBotProfileView(interaction), { ephemeral: true })));
+      }
+    } catch (err) {
+      const errPayload = buildStatusPayload({
+        type: 'danger',
+        title: `${UI_EMOJI.error} Erro ao Atualizar Perfil`,
+        message: translateError(err),
+        ephemeral: true,
+      });
+      if (fromMsg) await interaction.followUp(errPayload);
+      else await interaction.editReply(stripFlags(errPayload));
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_bot_status_modal') {
+    const cfg = getBotPresenceConfig();
+    const modal = new ModalBuilder().setCustomId('panel_cust_bot_status_submit').setTitle('Editar Status do Bot');
+    modal.addComponents(
+      makeTextInput({
+        customId: 'status',
+        label: 'Status: online, idle, dnd, invisible',
+        value: cfg.status,
+        required: true,
+        maxLength: 20,
+      }),
+      makeTextInput({
+        customId: 'activity_type',
+        label: 'Tipo: PLAYING, WATCHING, LISTENING, CUSTOM',
+        value: cfg.activityType,
+        required: true,
+        maxLength: 20,
+      }),
+      makeTextInput({
+        customId: 'activity_text',
+        label: 'Texto do status (opcional)',
+        placeholder: 'Ex: WW SENSI • Loja Automática',
+        value: cfg.activityText,
+        required: false,
+        maxLength: 120,
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_cust_bot_status_submit') {
+    const status = interaction.fields.getTextInputValue('status').trim().toLowerCase();
+    const activityType = interaction.fields.getTextInputValue('activity_type').trim().toUpperCase();
+    const activityText = interaction.fields.getTextInputValue('activity_text').trim();
+
+    if (!['online', 'idle', 'dnd', 'invisible'].includes(status)) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Status Inválido`,
+          message: 'Use exatamente: `online`, `idle`, `dnd` ou `invisible`.',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    if (!ACTIVITY_TYPE_MAP[activityType]) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Tipo Inválido`,
+          message: 'Use: `PLAYING`, `WATCHING`, `LISTENING`, `COMPETING` ou `CUSTOM`.',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    setSetting('custom_bot_status', status);
+    setSetting('custom_bot_activity_type', activityType);
+    setSetting('custom_bot_activity_text', activityText);
+    applySavedBotPresence(interaction.client);
+
+    await respondLiveView(interaction, { isV2: true, payload: buildBotProfileView(interaction), files: [] });
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_bot_clear_banner') {
+    await interaction.deferUpdate();
+    try {
+      if (typeof interaction.client.user.setBanner === 'function') {
+        await interaction.client.user.setBanner(null);
+      } else {
+        await interaction.client.rest.patch(Routes.user('@me'), { body: { banner: null } });
+      }
+      await respondLiveView(interaction, { isV2: true, payload: buildBotProfileView(interaction), files: [], alreadyDeferred: true });
+    } catch (err) {
+      await interaction.followUp(
+        buildStatusPayload({ type: 'danger', title: `${UI_EMOJI.error} Erro`, message: translateError(err), ephemeral: true })
+      );
+    }
+    return true;
+  }
+
+  // ---- 3. MARCA / QR CODE HD ----
+  if (interaction.isButton() && customId === 'panel_cust_qr_toggle_logo') {
+    const next = !getQrBrandConfig().logoEnabled;
+    setSetting('custom_qr_logo_enabled', next ? 'true' : 'false');
+    dashMod.invalidateDashboardCache('customizar');
+    await interaction.deferUpdate();
+    await respondLiveView(interaction, { ...(await buildBrandQrViewData()), alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_qr_reset') {
+    setSetting('custom_qr_fg_color', '#000000');
+    setSetting('custom_qr_bg_color', '#FFFFFF');
+    setSetting('custom_qr_logo_enabled', 'true');
+    setSetting('custom_qr_logo_url', '');
+    dashMod.invalidateDashboardCache('customizar');
+    await interaction.deferUpdate();
+    await respondLiveView(interaction, { ...(await buildBrandQrViewData()), alreadyDeferred: true });
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_qr_modal') {
+    const cfg = getQrBrandConfig();
+    const modal = new ModalBuilder().setCustomId('panel_cust_qr_submit').setTitle('Customizar QR Code');
+    modal.addComponents(
+      makeTextInput({
+        customId: 'fg_color',
+        label: 'Cor do QR em HEX (ex: #000000)',
+        value: cfg.fgColor,
+        required: true,
+        maxLength: 10,
+      }),
+      makeTextInput({
+        customId: 'bg_color',
+        label: 'Cor do fundo em HEX (ex: #FFFFFF)',
+        value: cfg.bgColor,
+        required: true,
+        maxLength: 10,
+      }),
+      makeTextInput({
+        customId: 'logo_url',
+        label: 'URL da logo central (opcional)',
+        placeholder: 'Deixe vazio para usar a logo padrão',
+        value: cfg.logoUrl,
+        required: false,
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_cust_qr_submit') {
+    const fg = normalizeHexColor(interaction.fields.getTextInputValue('fg_color'));
+    const bg = normalizeHexColor(interaction.fields.getTextInputValue('bg_color'));
+    const logoUrl = interaction.fields.getTextInputValue('logo_url').trim();
+
+    if (!fg || !fg.startsWith('#') || !bg || !bg.startsWith('#')) {
+      await interaction.reply(
+        buildStatusPayload({
+          type: 'danger',
+          title: `${UI_EMOJI.error} Cor Inválida`,
+          message: 'Use códigos HEX completos de 6 dígitos (ex: `#000000` e `#FFFFFF`).',
+          ephemeral: true,
+        })
+      );
+      return true;
+    }
+
+    setSetting('custom_qr_fg_color', fg);
+    setSetting('custom_qr_bg_color', bg);
+    setSetting('custom_qr_logo_url', logoUrl);
+    dashMod.invalidateDashboardCache('customizar');
+
+    if (interaction.isFromMessage?.()) {
+      await interaction.deferUpdate();
+      await respondLiveView(interaction, { ...(await buildBrandQrViewData()), alreadyDeferred: true });
+    } else {
+      const view = await buildBrandQrViewData();
+      await interaction.reply(buildV2Payload(view.payload, { ephemeral: true, files: view.files }));
+    }
+    return true;
+  }
+
+  // ---- 4. MENSAGEM DE COMPRA (LOG PÚBLICA) ----
+  if (interaction.isChannelSelectMenu() && customId === 'panel_cust_pub_channel') {
+    setSetting('custom_public_purchase_channel_id', interaction.values[0]);
+    dashMod.invalidateDashboardCache('customizar');
+    const targetIsV2 = getPublicPurchaseLogConfig().mode !== 'EMBED';
+    if (isInteractionMessageV2(interaction) === targetIsV2) {
+      await interaction.deferUpdate();
+      await respondLiveView(interaction, { ...(await buildPublicPurchaseViewData(interaction)), alreadyDeferred: true });
+    } else {
+      await respondLiveView(interaction, await buildPublicPurchaseViewData(interaction));
+    }
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId === 'panel_cust_pub_mode') {
+    const nextMode = interaction.values[0];
+    setSetting('custom_public_purchase_mode', nextMode);
+    dashMod.invalidateDashboardCache('customizar');
+    const targetIsV2 = nextMode !== 'EMBED';
+    if (isInteractionMessageV2(interaction) === targetIsV2) {
+      await interaction.deferUpdate();
+      await respondLiveView(interaction, { ...(await buildPublicPurchaseViewData(interaction)), alreadyDeferred: true });
+    } else {
+      await respondLiveView(interaction, await buildPublicPurchaseViewData(interaction));
+    }
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId === 'panel_cust_pub_theme') {
+    setSetting('custom_public_purchase_theme', interaction.values[0]);
+    const targetIsV2 = getPublicPurchaseLogConfig().mode !== 'EMBED';
+    if (isInteractionMessageV2(interaction) === targetIsV2) {
+      await interaction.deferUpdate();
+      await respondLiveView(interaction, { ...(await buildPublicPurchaseViewData(interaction)), alreadyDeferred: true });
+    } else {
+      await respondLiveView(interaction, await buildPublicPurchaseViewData(interaction));
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_pub_toggle') {
+    const next = !getPublicPurchaseLogConfig().enabled;
+    setSetting('custom_public_purchase_enabled', next ? 'true' : 'false');
+    dashMod.invalidateDashboardCache('customizar');
+    const targetIsV2 = getPublicPurchaseLogConfig().mode !== 'EMBED';
+    if (isInteractionMessageV2(interaction) === targetIsV2) {
+      await interaction.deferUpdate();
+      await respondLiveView(interaction, { ...(await buildPublicPurchaseViewData(interaction)), alreadyDeferred: true });
+    } else {
+      await respondLiveView(interaction, await buildPublicPurchaseViewData(interaction));
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_pub_modal') {
+    const cfg = getPublicPurchaseLogConfig();
+    const modal = new ModalBuilder().setCustomId('panel_cust_pub_submit').setTitle('Editar Log Pública de Compra');
+    modal.addComponents(
+      makeTextInput({
+        customId: 'title',
+        label: 'Título do Card',
+        value: cfg.title,
+        required: true,
+        maxLength: 120,
+      }),
+      makeTextInput({
+        customId: 'description',
+        label: 'Mensagem ({user}, {product}, {price})',
+        style: TextInputStyle.Paragraph,
+        value: cfg.description,
+        required: true,
+        maxLength: 1000,
+      }),
+      makeTextInput({
+        customId: 'footer',
+        label: 'Rodapé (use {store})',
+        placeholder: 'Obrigado pela preferência • {store}',
+        value: cfg.footer,
+        required: false,
+        maxLength: 180,
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_cust_pub_submit') {
+    const title = interaction.fields.getTextInputValue('title').trim();
+    const desc = interaction.fields.getTextInputValue('description').trim();
+    const footer = interaction.fields.getTextInputValue('footer').trim();
+    if (typeof emojis.learnFromText === 'function') {
+      emojis.learnFromText(`${title} ${desc} ${footer}`);
+    }
+    setSetting('custom_public_purchase_title', title);
+    setSetting('custom_public_purchase_description', desc);
+    setSetting('custom_public_purchase_footer', footer);
+
+    const targetIsV2 = getPublicPurchaseLogConfig().mode !== 'EMBED';
+    if (interaction.isFromMessage?.() && isInteractionMessageV2(interaction) === targetIsV2) {
+      await interaction.deferUpdate();
+      await respondLiveView(interaction, { ...(await buildPublicPurchaseViewData(interaction)), alreadyDeferred: true });
+    } else {
+      await respondLiveView(interaction, await buildPublicPurchaseViewData(interaction));
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_pub_test') {
+    await interaction.reply(buildLoadingPayload('Gerando teste da Log Pública...'));
+    const cfg = getPublicPurchaseLogConfig();
+    const targetChannel = cfg.channelId
+      ? await interaction.client.channels.fetch(cfg.channelId).catch(() => null)
+      : interaction.channel;
+
+    const built = await buildPublicPurchasePayload({
+      userMention: `<@${interaction.user.id}>`,
+      username: interaction.user.username,
+      productName: 'PACK 24K',
+      priceText: 'R$ 19,90',
+      orderId: 'PED-TESTE-01',
+      storeName: getSetting('store_name', 'WW SENSI'),
+      thumbnailUrl: interaction.guild?.iconURL?.({ extension: 'png', size: 256 }) || null,
+    });
+
+    if (targetChannel && targetChannel.isTextBased()) {
+      const sent = await targetChannel.send(built.payload);
+      const url = `https://discord.com/channels/${interaction.guildId}/${targetChannel.id}/${sent.id}`;
+      await interaction.editReply(
+        stripFlags(
+          buildStatusPayload({
+            type: 'success',
+            title: `${UI_EMOJI.ok} Teste Enviado`,
+            message: `Prévia enviada em <#${targetChannel.id}> no formato **${cfg.mode}**.`,
+            actionRows: [
+              new ActionRowBuilder().addComponents(
+                makeButton({ url, label: 'Ir para a mensagem', style: ButtonStyle.Link })
+              ),
+            ],
+            ephemeral: true,
+          })
+        )
+      );
+    } else {
+      await interaction.editReply(
+        stripFlags(
+          buildStatusPayload({
+            type: 'warning',
+            title: `${getEmoji('warn')} Canal Inválido`,
+            message: 'Selecione um canal válido antes de enviar o teste.',
+            ephemeral: true,
+          })
+        )
+      );
+    }
+    return true;
+  }
+
+  // ---- 5. MENSAGENS DE PRODUTOS ----
+  if (interaction.isButton() && customId === 'panel_cust_prod_mode_toggle') {
+    const next = getProductDisplayMode() === 'V2' ? 'CLASSIC' : 'V2';
+    setSetting('custom_product_display_mode', next);
+    dashMod.invalidateDashboardCache('customizar');
+    await respondLiveView(interaction, buildProductModeViewData());
+    return true;
+  }
+
+  if (interaction.isStringSelectMenu() && customId === 'panel_cust_prod_mode_color') {
+    setAreaAccentColor('product_panel', interaction.values[0]);
+    await respondLiveView(interaction, buildProductModeViewData());
+    return true;
+  }
+
+  // ---- 6. MENSAGEM DE FEEDBACK (DM) ----
+  if (interaction.isButton() && customId === 'panel_cust_fb_toggle') {
+    const next = !getFeedbackDmConfig().enabled;
+    setSetting('custom_feedback_dm_enabled', next ? 'true' : 'false');
+    dashMod.invalidateDashboardCache('customizar');
+    await respondLiveView(interaction, { isV2: true, payload: buildFeedbackDmView(interaction), files: [] });
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_fb_reset') {
+    setSetting('custom_feedback_dm_enabled', 'true');
+    setSetting('custom_feedback_dm_title', '⭐ Avalie seu atendimento');
+    setSetting(
+      'custom_feedback_dm_body',
+      'Seu ticket de **{category}** em **{server}** foi encerrado.\nComo foi o atendimento? Escolha uma nota de **1 a 5 estrelas.**'
+    );
+    setSetting('custom_feedback_dm_footer', 'Depois de escolher a nota você pode deixar um comentário (opcional).');
+    setSetting('custom_feedback_dm_star_emoji', UI_EMOJI.star);
+    dashMod.invalidateDashboardCache('customizar');
+    await respondLiveView(interaction, { isV2: true, payload: buildFeedbackDmView(interaction), files: [] });
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_fb_modal') {
+    const cfg = getFeedbackDmConfig();
+    const modal = new ModalBuilder().setCustomId('panel_cust_fb_submit').setTitle('Customizar Feedback (DM)');
+    modal.addComponents(
+      makeTextInput({
+        customId: 'title',
+        label: 'Título',
+        value: cfg.title,
+        required: true,
+        maxLength: 120,
+      }),
+      makeTextInput({
+        customId: 'body',
+        label: 'Mensagem ({category}, {server})',
+        style: TextInputStyle.Paragraph,
+        value: cfg.body,
+        required: true,
+        maxLength: 1000,
+      }),
+      makeTextInput({
+        customId: 'footer',
+        label: 'Rodapé abaixo dos botões',
+        placeholder: 'Opcional',
+        value: cfg.footer,
+        required: false,
+        maxLength: 180,
+      }),
+      makeTextInput({
+        customId: 'star_emoji',
+        label: 'Emoji dos botões de 1 a 5',
+        value: cfg.starEmoji,
+        required: false,
+        maxLength: 60,
+      })
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (interaction.isModalSubmit() && customId === 'panel_cust_fb_submit') {
+    const title = interaction.fields.getTextInputValue('title').trim();
+    const body = interaction.fields.getTextInputValue('body').trim();
+    const footer = interaction.fields.getTextInputValue('footer').trim();
+    const starEmoji = interaction.fields.getTextInputValue('star_emoji').trim() || UI_EMOJI.star;
+
+    if (typeof emojis.learnFromText === 'function') {
+      emojis.learnFromText(`${title} ${body} ${footer} ${starEmoji}`);
+    }
+
+    setSetting('custom_feedback_dm_title', title);
+    setSetting('custom_feedback_dm_body', body);
+    setSetting('custom_feedback_dm_footer', footer);
+    setSetting('custom_feedback_dm_star_emoji', starEmoji);
+
+    await respondLiveView(interaction, { isV2: true, payload: buildFeedbackDmView(interaction), files: [] });
+    return true;
+  }
+
+  return false;
+}
 
 module.exports = {
-  DASHBOARD_THEME_PRESETS,
-  DASHBOARD_OPACITY_OPTIONS,
-  DASHBOARD_EFFECT_OPTIONS,
-  DASHBOARD_COLOR_SWATCHES,
-  getDashboardTheme,
-  saveDashboardTheme,
-  resetDashboardTheme,
-  rememberGuild,
-  renderDashboardAttachment,
-  getCachedDashboardAttachment,
-  buildRawDashboardView,
-  replaceContainerWithRawDashboard,
-  invalidateDashboardCache,
-  warmDashboardCache,
+  COLOR_AREAS,
+  COLOR_PRESETS,
+  normalizeHexColor,
+  parseHexColor,
+  getCustomColorMap,
+  setAreaAccentColor,
+  getAccentColor,
+  describeAreaColor,
+  getQrBrandConfig,
+  generateBrandedQrBuffer,
+  getProductDisplayMode,
+  getFeedbackDmConfig,
+  getBotPresenceConfig,
+  applySavedBotPresence,
+  getPublicPurchaseLogConfig,
+  sendPublicPurchaseLog,
+  buildCustomizerHomeView,
+  handleCustomizerInteraction,
 };
