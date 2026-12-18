@@ -25,12 +25,16 @@ const salesService = require('../modules/salesService');
 const ticketService = require('../modules/ticketService');
 const pkg = require('../../package.json');
 
+// Evita vazamento/pico de RAM do libvips na Railway durante trocas rápidas de tema
+sharp.cache(false);
+sharp.concurrency(1);
+
 const BOT_VERSION = pkg?.version ? `v${pkg.version}` : 'v1.0.0';
 const ASSETS_DIR = path.join(__dirname, '..', 'assets');
 
-const CACHE_TTL_MS = 10 * 60 * 1000;
-const IMAGE_CACHE_TTL_MS = 30 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 60;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const IMAGE_CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 12;
 
 const renderCache = new Map();
 const inFlight = new Map();
@@ -320,18 +324,15 @@ function buildAdaptivePalette(dashTheme, hasBgImage = false) {
     accentOnCard,
     accentOnSidebar,
     heroAccent,
-    // Cabeçalho
     headerTitle: bgIsLight ? '#0F172A' : '#F8FAFC',
     headerPillBg: bgIsLight ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.07)',
     headerPillText: bgIsLight ? '#0F172A' : '#E2E8F0',
     headerStatusBg: bgIsLight ? 'rgba(22,163,74,0.14)' : 'rgba(34,197,94,0.13)',
     headerStatusText: bgIsLight ? '#15803D' : '#BBF7D0',
-    // Sidebar
     sidebarTextActive: sidebarIsLight ? '#0F172A' : '#F8FAFC',
     sidebarTextMuted: sidebarIsLight ? '#475569' : '#7E8799',
     sidebarIconMuted: sidebarIsLight ? '#475569' : '#8E96A8',
-    sidebarVersion: sidebarIsLight ? '#64748B' : '#64748B',
-    // Cards internos
+    sidebarVersion: '#64748B',
     cardTitle: cardIsLight ? '#0F172A' : '#F8FAFC',
     cardText: cardIsLight ? '#1E293B' : '#F1F5F9',
     cardMuted: cardIsLight ? '#475569' : '#94A3B8',
@@ -341,7 +342,6 @@ function buildAdaptivePalette(dashTheme, hasBgImage = false) {
     chartGrid: cardIsLight ? 'rgba(15,23,42,0.09)' : 'rgba(255,255,255,0.06)',
     peakBadgeBg: cardIsLight ? 'rgba(15,23,42,0.90)' : 'rgba(8,10,16,0.90)',
     peakBadgeText: '#F8FAFC',
-    // Status pills dentro dos cards
     toneSuccessBg: cardIsLight ? 'rgba(22,163,74,0.14)' : 'rgba(34,197,94,0.14)',
     toneSuccessDot: cardIsLight ? '#16A34A' : '#22C55E',
     toneSuccessText: cardIsLight ? '#15803D' : '#86EFAC',
@@ -636,7 +636,7 @@ async function fetchRawRemoteImage(url) {
     });
     const buffer = Buffer.from(res.data);
     remoteImageCache.set(key, { buffer, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
-    if (remoteImageCache.size > 60) {
+    if (remoteImageCache.size > 24) {
       const firstKey = remoteImageCache.keys().next().value;
       if (firstKey) remoteImageCache.delete(firstKey);
     }
@@ -662,6 +662,10 @@ async function fetchRoundedRemoteImage(url, width, height, radius, blurSigma = 0
     const processed = await pipe.png({ compressionLevel: 1 }).toBuffer();
     const buffer = radius > 0 ? await makeRoundedBuffer(processed, width, height, radius) : processed;
     remoteImageCache.set(key, { buffer, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
+    if (remoteImageCache.size > 24) {
+      const firstKey = remoteImageCache.keys().next().value;
+      if (firstKey) remoteImageCache.delete(firstKey);
+    }
     return buffer;
   } catch {
     return null;
@@ -685,7 +689,7 @@ async function resolveHeroLayers(assets, dashTheme) {
   try {
     const layers = await buildHeroAndDockFromBuffer(sourceBuf, dashTheme.effect);
     heroCustomCache.set(cacheKey, { layers, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
-    if (heroCustomCache.size > 16) {
+    if (heroCustomCache.size > 6) {
       const firstKey = heroCustomCache.keys().next().value;
       if (firstKey) heroCustomCache.delete(firstKey);
     }
@@ -695,7 +699,6 @@ async function resolveHeroLayers(assets, dashTheme) {
   }
 }
 
-// Adapta automaticamente a cor do render 3D ao tema (ou usa URL própria / OFF)
 async function resolveRevenue3dBuffer(assets, dashTheme) {
   const rawUrl = String(dashTheme.revenueImageUrl || '').trim();
   if (rawUrl.toUpperCase() === 'OFF') return null;
@@ -723,7 +726,7 @@ async function resolveRevenue3dBuffer(assets, dashTheme) {
 
     const rounded = await makeRoundedBuffer(tinted, REV_IMG_RECT.w, REV_IMG_RECT.h, REV_IMG_RECT.r);
     revTintCache.set(cacheKey, { buffer: rounded, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
-    if (revTintCache.size > 20) {
+    if (revTintCache.size > 8) {
       const first = revTintCache.keys().next().value;
       if (first) revTintCache.delete(first);
     }
@@ -733,7 +736,6 @@ async function resolveRevenue3dBuffer(assets, dashTheme) {
   }
 }
 
-// Camada única de fundo + Liquid Glass real (cacheada em RAM para máxima velocidade)
 async function resolveBackdropAndGlass(dashTheme) {
   const cacheKey = [
     dashTheme.bgColor,
@@ -795,7 +797,6 @@ async function resolveBackdropAndGlass(dashTheme) {
 
   let liquidGlassLayer = null;
   if (isLiquid) {
-    // 1 único blur forte + máscara de todos os cards = vidro iOS real sem travar a CPU
     const cardMaskSvg = Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
         <rect x="0" y="0" width="132" height="${H}" fill="#FFFFFF"/>
@@ -819,7 +820,7 @@ async function resolveBackdropAndGlass(dashTheme) {
 
   const value = { backdropBuf, hasBgImage, liquidGlassLayer };
   backdropGlassCache.set(cacheKey, { value, expiresAt: Date.now() + IMAGE_CACHE_TTL_MS });
-  if (backdropGlassCache.size > 16) {
+  if (backdropGlassCache.size > 6) {
     const firstKey = backdropGlassCache.keys().next().value;
     if (firstKey) backdropGlassCache.delete(firstKey);
   }
@@ -1840,7 +1841,6 @@ function buildCardsLayerSvg(dashTheme, pal, flags = {}) {
       : 1;
   const sidebarFill = hexToRgba(dashTheme.sidebarColor, sidebarAlpha);
 
-  // Reflexo especular real do Liquid Glass (sem bordas cinzas feias)
   const glassSheenCards = isLiquid
     ? `
       <rect x="924" y="108" width="488" height="266" rx="26" fill="url(#iosGlassSheen)"/>
@@ -1893,14 +1893,11 @@ function buildCardsLayerSvg(dashTheme, pal, flags = {}) {
 
   ${hasBgImage ? `<rect x="0" y="0" width="${W}" height="${H}" fill="${hexToRgba(dashTheme.bgColor, isLiquid ? 0.34 : 0.48)}"/>` : ''}
 
-  <!-- Sidebar esquerda -->
   <rect x="0" y="0" width="132" height="${H}" fill="${sidebarFill}"/>
 
-  <!-- Hero base -->
   <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroFallbackBg)"/>
   ${hasHeroBg ? '' : `<rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroFallbackGlow)"/>`}
 
-  <!-- Cards -->
   <rect x="924" y="108" width="488" height="266" rx="26" fill="${cardFill}"/>
   <rect x="924" y="394" width="488" height="190" rx="26" fill="${cardFill}"/>
   <rect x="158" y="606" width="1254" height="326" rx="26" fill="${cardFill}"/>
@@ -2365,7 +2362,6 @@ function buildOverlaySvg(data, pal, flags = {}) {
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
      shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
-    <!-- Scrim escuro garantido no Hero para as letras brancas ficarem sempre nítidas mesmo em tema claro -->
     <linearGradient id="heroScrim" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#090D16" stop-opacity="0.86"/>
       <stop offset="52%" stop-color="#090D16" stop-opacity="0.48"/>
@@ -2410,7 +2406,6 @@ function buildOverlaySvg(data, pal, flags = {}) {
     ${cleanSvgText(data.version, 10)}
   </text>
 
-  <!-- Cabeçalho adaptativo (escuro no tema claro, claro no tema escuro) -->
   <text x="158" y="68" fill="${pal.headerTitle}" font-size="36" font-weight="700"
         font-family="Inter, DejaVu Sans, Liberation Sans, Arial, sans-serif">
     ${cleanSvgText(data.headerTitle, 26)}
@@ -2439,7 +2434,6 @@ function buildOverlaySvg(data, pal, flags = {}) {
   }
   <circle cx="${HEADER_LOGO_RECT.x + 42}" cy="${HEADER_LOGO_RECT.y + 42}" r="6" fill="#22C55E"/>
 
-  <!-- HERO OVERLAY -->
   <rect x="${HERO_RECT.x}" y="${HERO_RECT.y}" width="${HERO_RECT.w}" height="${HERO_RECT.h}" rx="${HERO_RECT.r}" fill="url(#heroScrim)"/>
 
   <rect x="194" y="150" width="22" height="4" rx="2" fill="${pal.heroAccent}"/>
@@ -2464,7 +2458,6 @@ function buildOverlaySvg(data, pal, flags = {}) {
     ${cleanSvgText(data.heroBadge, 24)}
   </text>
 
-  <!-- Dock Liquid Glass -->
   <rect x="${DOCK_RECT.x}" y="${DOCK_RECT.y}" width="${DOCK_RECT.w}" height="${DOCK_RECT.h}" rx="${DOCK_RECT.r}" fill="url(#dockGlassTint)"/>
   ${
     isLiquid
@@ -2473,11 +2466,9 @@ function buildOverlaySvg(data, pal, flags = {}) {
   }
   ${kpisSvg}
 
-  <!-- WIDGETS DIREITOS -->
   ${buildRightTopWidgetSvg(data.rightTop, pal)}
   ${buildRightMidWidgetSvg(data.rightMid, pal, hasRevenue3d, hideRevCard)}
 
-  <!-- TABELA INFERIOR -->
   <rect x="186" y="634" width="34" height="30" rx="9" fill="${hexToRgba(pal.accentOnCard, 0.16)}"/>
   ${renderIconSvg(data.tab, 193, 639, pal.accentOnCard, 0.84, 'none')}
   <text x="234" y="656" fill="${pal.cardTitle}" font-size="24" font-weight="700"
@@ -2504,12 +2495,14 @@ function buildOverlaySvg(data, pal, flags = {}) {
   `.trim();
 }
 
-// -------------------- COMPOSIÇÃO RASTER RÁPIDA + CACHE --------------------
+// -------------------- COMPOSIÇÃO RASTER RÁPIDA (WEBP HD + CACHE LEVE) --------------------
 
 function pruneCacheIfNeeded() {
-  if (renderCache.size <= MAX_CACHE_ENTRIES) return;
-  const oldestKey = renderCache.keys().next().value;
-  if (oldestKey) renderCache.delete(oldestKey);
+  while (renderCache.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = renderCache.keys().next().value;
+    if (!oldestKey) break;
+    renderCache.delete(oldestKey);
+  }
 }
 
 async function renderDashboardBuffer(data) {
@@ -2579,7 +2572,7 @@ async function renderDashboardBuffer(data) {
 
   return sharp(bgData.backdropBuf)
     .composite(composites)
-    .png({ compressionLevel: 1, adaptiveFiltering: false })
+    .webp({ quality: 92, effort: 2 })
     .toBuffer();
 }
 
@@ -2595,7 +2588,7 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   const cached = renderCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) {
     cached.expiresAt = Date.now() + CACHE_TTL_MS;
-    const fileName = `bot-dash-${data.tab}-${hash}.png`;
+    const fileName = `bot-dash-${data.tab}-${hash}.webp`;
     return {
       fileName,
       url: `attachment://${fileName}`,
@@ -2641,7 +2634,7 @@ async function renderDashboardAttachment(tab = 'home', options = {}) {
   }
 
   const buffer = await bufferPromise;
-  const fileName = `bot-dash-${data.tab}-${hash}.png`;
+  const fileName = `bot-dash-${data.tab}-${hash}.webp`;
   return {
     fileName,
     url: `attachment://${fileName}`,
@@ -2657,7 +2650,7 @@ function getCachedDashboardAttachment(tab = 'home', guild = null) {
   renderDashboardAttachment(safeTab, { guild }).catch(() => {});
 
   if (!cached?.buffer) return null;
-  const fileName = `bot-dash-${safeTab}-${cached.hash}.png`;
+  const fileName = `bot-dash-${safeTab}-${cached.hash}.webp`;
   return {
     fileName,
     url: `attachment://${fileName}`,
@@ -2727,6 +2720,9 @@ async function replaceContainerWithRawDashboard(viewOrData, tab, options = {}) {
 function invalidateDashboardCache(tab = null) {
   if (!tab) {
     renderCache.clear();
+    backdropGlassCache.clear();
+    heroCustomCache.clear();
+    revTintCache.clear();
     return;
   }
   for (const [key, val] of renderCache.entries()) {
@@ -2736,7 +2732,7 @@ function invalidateDashboardCache(tab = null) {
   }
 }
 
-async function warmDashboardCache(tabs = TABS.map((t) => t.key), guild = null) {
+async function warmDashboardCache(tabs = ['home'], guild = null) {
   await loadStaticAssets().catch(() => {});
   for (const t of tabs) {
     await renderDashboardAttachment(t, { guild }).catch(() => {});
@@ -2744,8 +2740,8 @@ async function warmDashboardCache(tabs = TABS.map((t) => t.key), guild = null) {
 }
 
 setTimeout(() => {
-  warmDashboardCache(['home', 'ecommerce', 'bank', 'customizar']).catch(() => {});
-}, 500).unref();
+  warmDashboardCache(['home']).catch(() => {});
+}, 600).unref();
 
 module.exports = {
   DASHBOARD_THEME_PRESETS,
