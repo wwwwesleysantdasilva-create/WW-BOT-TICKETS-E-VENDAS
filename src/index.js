@@ -30,6 +30,7 @@ const ticketService = require('./modules/ticketService');
 const medDefense = require('./modules/medDefense');
 const customizerService = require('./modules/customizerService');
 const modService = require('./modules/modService');
+const telegramService = require('./modules/telegramService');
 const { handlePanelInteraction } = require('./handlers/panelHandler');
 
 validateEnv();
@@ -233,6 +234,10 @@ client.once(Events.ClientReady, async (readyClient) => {
   });
 
   modService.startModSchedulers(readyClient);
+
+  telegramService.startTelegramBot(readyClient).catch((err) => {
+    console.warn('[TELEGRAM] Aviso ao iniciar bot Telegram:', err.message);
+  });
 });
 
 for (const ev of [Events.GuildEmojiCreate, Events.GuildEmojiUpdate, Events.GuildEmojiDelete]) {
@@ -320,6 +325,7 @@ async function gracefulShutdown(signal) {
   stopTicketInactivityJob();
   stopAutoBackupJob();
   modService.stopModSchedulers();
+  telegramService.stopTelegramBot();
   await stopWebhookServer();
   try {
     client.destroy();
