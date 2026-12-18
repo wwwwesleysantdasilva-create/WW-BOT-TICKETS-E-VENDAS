@@ -660,6 +660,7 @@ function getPublicPurchaseLogConfig() {
     channelId: String(getSetting('custom_public_purchase_channel_id', '') || '').trim(),
     mode: String(getSetting('custom_public_purchase_mode', 'RECEIPT_RAW') || 'RECEIPT_RAW').toUpperCase(),
     themeKey: String(getSetting('custom_public_purchase_theme', 'DARK') || 'DARK').toUpperCase(),
+    useProductImage: getSettingBool('custom_public_purchase_use_product_image', true),
     title: getSetting('custom_public_purchase_title', 'Compra Realizada') || 'Compra Realizada',
     description:
       getSetting(
@@ -675,6 +676,36 @@ function getPublicPurchaseLogConfig() {
     fbChannelId: String(getSetting('custom_public_purchase_fb_channel_id', '') || '').trim(),
     fbCustomUrl: String(getSetting('custom_public_purchase_fb_url', '') || '').trim(),
   };
+}
+
+function resolveValidImageUrl(raw) {
+  const clean = String(raw || '').trim();
+  return /^https?:\/\/\S+$/i.test(clean) ? clean : null;
+}
+
+function resolveOrderProductImage(order, useProductImage = true) {
+  if (!useProductImage || !order) return null;
+
+  const direct =
+    resolveValidImageUrl(order.product_banner_url) ||
+    resolveValidImageUrl(order.product_preview_url) ||
+    resolveValidImageUrl(order.banner_url) ||
+    resolveValidImageUrl(order.preview_url);
+  if (direct) return direct;
+
+  if (order.product_id) {
+    try {
+      const salesService = require('./salesService');
+      const prod = salesService.getProductWithVariations(Number(order.product_id));
+      const fromDb =
+        resolveValidImageUrl(prod?.banner_url) ||
+        resolveValidImageUrl(prod?.preview_url) ||
+        resolveValidImageUrl(prod?.image_url);
+      if (fromDb) return fromDb;
+    } catch {}
+  }
+
+  return null;
 }
 
 function resolvePurchasePlaceholders(template, data) {
@@ -778,7 +809,6 @@ async function generatePublicPurchaseCardBuffer(data, themeKey = 'DARK') {
   }
 }
 
-// Recibo All Black com esfumado longo multi-estágio (zero linha de corte entre banner e fundo)
 async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
   try {
     const sharp = require('sharp');
@@ -800,8 +830,10 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
         .png({ compressionLevel: 1 })
         .toBuffer();
 
+    const activeBannerUrl = data.useProductImage === false ? null : data.bannerUrl;
+
     const [rawBanner, rawAvatar, rawGuildLogo] = await Promise.all([
-      data.bannerUrl ? fetchImageBufferFromUrl(data.bannerUrl) : Promise.resolve(null),
+      activeBannerUrl ? fetchImageBufferFromUrl(activeBannerUrl) : Promise.resolve(null),
       data.buyerAvatarUrl ? fetchImageBufferFromUrl(data.buyerAvatarUrl) : Promise.resolve(null),
       data.guildIconUrl ? fetchImageBufferFromUrl(data.guildIconUrl) : Promise.resolve(null),
     ]);
@@ -819,7 +851,7 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
     const dateTimeStr = escapeXml(data.dateTimeStr || formatBrasiliaDateTime());
     const headline = escapeXml(theme.truncate(data.title || 'Compra Realizada', 28));
     const qty = Number(data.quantity || 1);
-    const prodLabel = data.variationName
+    const prodLabel = data.variationName && data.variationName.toLowerCase() !== String(data.productName || '').toLowerCase()
       ? `${qty}x ${data.productName} - ${data.variationName}`
       : `${qty}x ${data.productName || 'PACK 24K'}`;
     const itemLine = escapeXml(theme.truncate(prodLabel, 42));
@@ -844,7 +876,6 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"
      shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
   <defs>
-    <!-- Esfumado longo em 6 paradas que dissolve o banner 100% no preto sem linha de corte -->
     <linearGradient id="bannerFadeV" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="${palette.bg1}" stop-opacity="0.34"/>
       <stop offset="22%" stop-color="${palette.bg1}" stop-opacity="0.22"/>
@@ -876,19 +907,16 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
       : ''
   }
 
-  <!-- Badge RECIBO (topo esquerdo) -->
   <rect x="44" y="34" width="24" height="24" rx="6" fill="rgba(255,255,255,0.14)"/>
   <path d="M51 42h10M51 46h10M51 50h6" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
   <text x="80" y="52" fill="#A1A1AA" font-size="16" font-weight="700" letter-spacing="3.5"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">RECIBO</text>
 
-  <!-- Pill PAGO (topo direito) -->
   <rect x="784" y="28" width="132" height="38" rx="19" fill="rgba(5,5,6,0.72)" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
   <circle cx="808" cy="47" r="4.2" fill="#E4E4E7"/>
   <text x="824" y="53" fill="#F4F4F5" font-size="15" font-weight="700" letter-spacing="1.6"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">PAGO</text>
 
-  <!-- Avatar fallback se não houver foto -->
   ${
     avatarBuf
       ? ''
@@ -899,24 +927,19 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
       `
   }
 
-  <!-- Nome & @ do comprador -->
   <text x="162" y="146" fill="#FFFFFF" font-size="31" font-weight="800"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${displayName}</text>
   <text x="162" y="178" fill="#A1A1AA" font-size="19" font-weight="600"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${handle}</text>
 
-  <!-- Data / Hora -->
   <text x="914" y="156" text-anchor="end" fill="#D4D4D8" font-size="17" font-weight="600"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${dateTimeStr}</text>
 
-  <!-- Título principal -->
   <text x="44" y="274" fill="#FFFFFF" font-size="46" font-weight="800"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${headline}</text>
 
-  <!-- Divisória ultra-sutil -->
   <line x1="44" y1="316" x2="916" y2="316" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
 
-  <!-- Seção CARRINHO -->
   <text x="44" y="362" fill="#71717A" font-size="15" font-weight="700" letter-spacing="2.4"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">CARRINHO</text>
 
@@ -930,14 +953,12 @@ async function generateReceiptPurchaseCardBuffer(data, themeKey = 'DARK') {
   <text x="916" y="444" text-anchor="end" fill="#A1A1AA" font-size="19" font-weight="600"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${priceText}</text>
 
-  <!-- Caixa VALOR PAGO -->
   <rect x="44" y="482" width="872" height="122" rx="20" fill="url(#paidBoxGrad)" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
   <text x="78" y="550" fill="#71717A" font-size="17" font-weight="700" letter-spacing="2.6"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">VALOR PAGO</text>
   <text x="882" y="561" text-anchor="end" fill="${palette.text}" font-size="52" font-weight="800"
         font-family="Inter, DejaVu Sans, Arial, sans-serif">${priceText}</text>
 
-  <!-- Rodapé com Logo e Nome do Servidor -->
   ${
     serverLogoBuf
       ? ''
@@ -981,10 +1002,15 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
   const isRawImage = cfg.mode === 'RECEIPT_RAW' || cfg.mode === 'IMAGE_RAW';
   const isImageV2 = cfg.mode === 'RECEIPT_V2' || cfg.mode === 'IMAGE';
 
+  const cardData = {
+    ...data,
+    useProductImage: data.useProductImage !== undefined ? data.useProductImage : cfg.useProductImage,
+  };
+
   if (isRawImage || isImageV2) {
     const imgBuf = isReceipt
-      ? await generateReceiptPurchaseCardBuffer({ ...data, title: resolvedTitle }, cfg.themeKey)
-      : await generatePublicPurchaseCardBuffer({ ...data, title: resolvedTitle }, cfg.themeKey);
+      ? await generateReceiptPurchaseCardBuffer({ ...cardData, title: resolvedTitle }, cfg.themeKey)
+      : await generatePublicPurchaseCardBuffer({ ...cardData, title: resolvedTitle }, cfg.themeKey);
 
     if (imgBuf) {
       const fileName = `${isReceipt ? 'recibo' : 'compra'}_${Date.now()}.png`;
@@ -1039,8 +1065,8 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
       .setTimestamp();
 
     if (accent !== null) embed.setColor(accent);
-    if (data.thumbnailUrl) embed.setThumbnail(data.thumbnailUrl);
-    if (data.bannerUrl) embed.setImage(data.bannerUrl);
+    if (cardData.useProductImage && data.thumbnailUrl) embed.setThumbnail(data.thumbnailUrl);
+    if (cardData.useProductImage && data.bannerUrl) embed.setImage(data.bannerUrl);
 
     return {
       isV2: false,
@@ -1063,7 +1089,7 @@ async function buildPublicPurchasePayload(data, { forceV2Preview = false } = {})
         `-# Pedido: \`#${data.orderId}\``,
       ].join('\n'),
     ],
-    thumbnailUrl: data.thumbnailUrl || null,
+    thumbnailUrl: cardData.useProductImage ? data.thumbnailUrl || null : null,
     footer: resolvedFooter || getOfficialFooter(),
   });
 
@@ -1086,25 +1112,32 @@ async function sendPublicPurchaseLog(client, order) {
 
     const buyer = await client.users.fetch(order.discord_id).catch(() => null);
     const guildIcon = channel.guild?.iconURL?.({ extension: 'png', size: 256, forceStatic: true }) || null;
-    const rawBanner = String(order.product_banner_url || '').trim();
-    const validBanner = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : null;
+    const resolvedProductImg = resolveOrderProductImage(order, cfg.useProductImage);
+
+    const items = Array.isArray(order.items) ? order.items : [];
+    const firstItem = items[0] || null;
+    const totalQty =
+      items.length > 0
+        ? items.reduce((acc, i) => acc + Math.max(1, Number(i.quantity || 1)), 0)
+        : Math.max(1, Number(order.quantity || 1));
 
     const built = await buildPublicPurchasePayload({
       userMention: `<@${order.discord_id}>`,
       buyerDisplayName: buyer?.globalName || buyer?.username || order.payer_name || 'Cliente',
       username: buyer?.username || order.payer_name || 'cliente',
       buyerAvatarUrl: buyer?.displayAvatarURL?.({ extension: 'png', size: 256, forceStatic: true }) || null,
-      productName: order.product_name || 'Produto',
-      variationName: order.variation_name || '',
-      quantity: order.quantity || 1,
+      productName: order.product_name || firstItem?.product_name || 'Produto',
+      variationName: order.variation_name || firstItem?.variation_name || '',
+      quantity: totalQty,
       priceText: theme.formatCurrency(order.amount_net_cents || 0),
       orderId: order.order_id,
       storeName: getSetting('store_name', 'WW SENSI'),
       guildName: channel.guild?.name || getSetting('store_name', 'WW SENSI'),
       guildId: channel.guildId || channel.guild?.id || null,
       guildIconUrl: guildIcon,
-      bannerUrl: validBanner,
-      thumbnailUrl: validBanner || guildIcon,
+      bannerUrl: resolvedProductImg,
+      thumbnailUrl: resolvedProductImg || guildIcon,
+      useProductImage: cfg.useProductImage,
     });
 
     await channel.send(built.payload);
@@ -1514,7 +1547,7 @@ function buildCustomizerHomeView() {
     `-# Cores personalizadas: **${customColorsCount}** área(s) • Global: ${describeAreaColor('global')}`,
     `-# Status do Bot: **${STATUS_LABELS[botCfg.status] || botCfg.status}** (${botCfg.activityText || 'Sem atividade'})`,
     `-# QR Code: \`${qrCfg.fgColor}\` / \`${qrCfg.bgColor}\` • Logo: **${qrCfg.logoEnabled ? 'ON' : 'OFF'}**`,
-    `-# Log de Entregas: **${pubCfg.enabled ? 'ON' : 'OFF'}** (${pubCfg.mode} • ${pubCfg.channelId ? `<#${pubCfg.channelId}>` : 'Sem canal'})`,
+    `-# Log de Entregas: **${pubCfg.enabled ? 'ON' : 'OFF'}** (${pubCfg.mode} • Img: ${pubCfg.useProductImage ? 'ON' : 'OFF'})`,
     `-# Vitrine de Produtos: **${prodMode === 'CLASSIC' ? 'Embed Clássico' : 'Container V2'}**`,
     `-# Feedback na DM: **${fbCfg.enabled ? 'ON' : 'OFF'}**`,
   ].join('\n');
@@ -1531,7 +1564,7 @@ function buildCustomizerHomeView() {
       }),
       makeOption({
         label: 'Logs de Entrega / Compras Públicas',
-        description: 'Recibo PNG All Black com banner, com/sem container, Embed/V2 e botões fixos',
+        description: 'Recibo PNG All Black com banner do produto, com/sem container e botões fixos',
         value: 'public_purchase',
         emoji: getEmoji('notify'),
       }),
@@ -1697,10 +1730,17 @@ async function buildBrandQrViewData() {
 }
 
 function buildSamplePurchaseData(interaction) {
+  const cfg = getPublicPurchaseLogConfig();
   const sampleProd = getSampleProductForPreview();
   const guildIcon = interaction.guild?.iconURL?.({ extension: 'png', size: 256, forceStatic: true }) || null;
-  const rawBanner = String(sampleProd?.banner_url || '').trim();
-  const validBanner = /^https?:\/\/\S+$/i.test(rawBanner) ? rawBanner : null;
+  const resolvedProductImg = resolveOrderProductImage(
+    {
+      product_id: sampleProd?.id,
+      product_banner_url: sampleProd?.banner_url,
+      product_preview_url: sampleProd?.preview_url,
+    },
+    cfg.useProductImage
+  );
   const firstVar = sampleProd?.variations?.[0];
   const priceCents = firstVar?.price_cents || 1690;
 
@@ -1718,8 +1758,9 @@ function buildSamplePurchaseData(interaction) {
     guildName: interaction.guild?.name || getSetting('store_name', 'WW SENSI'),
     guildId: interaction.guildId || interaction.guild?.id || null,
     guildIconUrl: guildIcon,
-    bannerUrl: validBanner,
-    thumbnailUrl: validBanner || guildIcon,
+    bannerUrl: resolvedProductImg,
+    thumbnailUrl: resolvedProductImg || guildIcon,
+    useProductImage: cfg.useProductImage,
   };
 }
 
@@ -1768,11 +1809,17 @@ async function buildPublicPurchaseViewData(interaction) {
       emoji: cfg.enabled ? UI_EMOJI.ok : UI_EMOJI.error,
       style: cfg.enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
     }),
-    makeButton({ customId: 'panel_cust_pub_modal', label: 'Textos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary }),
-    makeButton({ customId: 'panel_cust_pub_buttons_menu', label: 'Botões Fixos', emoji: UI_EMOJI.add, style: ButtonStyle.Primary })
+    makeButton({
+      customId: 'panel_cust_pub_toggle_img',
+      label: `Img Produto: ${cfg.useProductImage ? 'ON' : 'OFF'}`,
+      emoji: cfg.useProductImage ? UI_EMOJI.ok : UI_EMOJI.error,
+      style: cfg.useProductImage ? ButtonStyle.Success : ButtonStyle.Secondary,
+    }),
+    makeButton({ customId: 'panel_cust_pub_modal', label: 'Textos', emoji: UI_EMOJI.edit, style: ButtonStyle.Primary })
   );
 
   const btnRow2 = new ActionRowBuilder().addComponents(
+    makeButton({ customId: 'panel_cust_pub_buttons_menu', label: 'Botões Fixos', emoji: UI_EMOJI.add, style: ButtonStyle.Primary }),
     makeButton({ customId: 'panel_cust_pub_test', label: 'Enviar Teste', emoji: UI_EMOJI.ok, style: ButtonStyle.Success }),
     makeBackButton('panel_nav:customizar')
   );
@@ -1785,12 +1832,18 @@ async function buildPublicPurchaseViewData(interaction) {
     btnRow2,
   ];
 
+  const imgStatus = cfg.useProductImage
+    ? sampleData.bannerUrl
+      ? 'ON (banner do produto)'
+      : 'ON (sem banner no produto)'
+    : 'OFF';
+
   if (cfg.mode === 'EMBED') {
     const built = await buildPublicPurchasePayload(sampleData, { forceV2Preview: false });
     const embed = built.embed;
     embed.addFields({
       name: 'Configuração Atual',
-      value: `Status: **${cfg.enabled ? 'ON' : 'OFF'}** • Canal: ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • Botões Fixos: **${cfg.buttonsEnabled ? 'ON' : 'OFF'}**`,
+      value: `Status: **${cfg.enabled ? 'ON' : 'OFF'}** • Img: **${imgStatus}** • Canal: ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • Botões Fixos: **${cfg.buttonsEnabled ? 'ON' : 'OFF'}**`,
       inline: false,
     });
     return {
@@ -1804,7 +1857,7 @@ async function buildPublicPurchaseViewData(interaction) {
 
   if (built.isRawGallery && built.gallery) {
     const infoLine = new TextDisplayBuilder().setContent(
-      `-# **Status:** ${cfg.enabled ? 'ON' : 'OFF'} • **Canal:** ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • **Botões Fixos:** ${cfg.buttonsEnabled ? 'ON' : 'OFF'} (${cfg.buyChannelId || cfg.buyCustomUrl ? cfg.buyBtnLabel : 'sem link 1'} / ${cfg.fbChannelId || cfg.fbCustomUrl ? cfg.fbBtnLabel : 'sem link 2'})`
+      `-# **Status:** ${cfg.enabled ? 'ON' : 'OFF'} • **Img:** ${imgStatus} • **Canal:** ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'} • **Botões:** ${cfg.buttonsEnabled ? 'ON' : 'OFF'}`
     );
     return {
       isV2: true,
@@ -1814,7 +1867,7 @@ async function buildPublicPurchaseViewData(interaction) {
   }
 
   const statusLine = [
-    `**Status:** ${cfg.enabled ? 'Ativado' : 'Desativado'} • **Canal:** ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'}`,
+    `**Status:** ${cfg.enabled ? 'Ativado' : 'Desativado'} • **Img Produto:** ${imgStatus} • **Canal:** ${cfg.channelId ? `<#${cfg.channelId}>` : 'Não definido'}`,
     `**Formato:** ${modeInfo.label} • **Botões Fixos:** ${cfg.buttonsEnabled ? 'ON' : 'OFF'}`,
   ].join('\n');
 
@@ -2613,6 +2666,19 @@ async function handleCustomizerInteraction(interaction) {
 
   // ---- 4. LOGS DE ENTREGA / COMPRAS PÚBLICAS + BOTÕES FIXOS ----
   if (interaction.isButton() && customId === 'panel_cust_pub_back') {
+    const targetIsV2 = getPublicPurchaseLogConfig().mode !== 'EMBED';
+    if (isInteractionMessageV2(interaction) === targetIsV2) {
+      await interaction.deferUpdate();
+      await respondLiveView(interaction, { ...(await buildPublicPurchaseViewData(interaction)), alreadyDeferred: true });
+    } else {
+      await respondLiveView(interaction, await buildPublicPurchaseViewData(interaction));
+    }
+    return true;
+  }
+
+  if (interaction.isButton() && customId === 'panel_cust_pub_toggle_img') {
+    const next = !getPublicPurchaseLogConfig().useProductImage;
+    setSetting('custom_public_purchase_use_product_image', next ? 'true' : 'false');
     const targetIsV2 = getPublicPurchaseLogConfig().mode !== 'EMBED';
     if (isInteractionMessageV2(interaction) === targetIsV2) {
       await interaction.deferUpdate();
