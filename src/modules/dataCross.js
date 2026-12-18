@@ -291,13 +291,24 @@ function searchPixTransactions(term, limit = 15) {
     .all(like, like, like, like, like, like, likeDigits, like, limit);
 }
 
+function getTelegramAccessesForDiscordId(discordId, limit = 8) {
+  try {
+    const db = getDb();
+    return db
+      .prepare('SELECT * FROM tg_access_logs WHERE discord_id = ? ORDER BY id DESC LIMIT ?')
+      .all(String(discordId), Number(limit));
+  } catch {
+    return [];
+  }
+}
+
 function resolveDiscordIdFromQuery(rawQuery) {
   const db = getDb();
   const q = String(rawQuery || '').trim();
   if (!q) return null;
 
   const mentionMatch = q.match(/^<@!?(\d{17,20})>$/);
-  const directId = mentionMatch ? mentionMatch[1] : (/^\d{17,20}$/.test(q) ? q : null);
+  const directId = mentionMatch ? mentionMatch[1] : /^\d{17,20}$/.test(q) ? q : null;
   if (directId) {
     const u = db.prepare('SELECT discord_id FROM users WHERE discord_id = ?').get(directId);
     return u ? u.discord_id : directId;
@@ -314,6 +325,37 @@ function resolveDiscordIdFromQuery(rawQuery) {
     )
     .get(q, q, q, q);
   if (orderRow) return orderRow.discord_id;
+
+  // Busca por link do Telegram (t.me/+...) ou Telegram User ID
+  try {
+    const tgLinkMatch = q.match(/https?:\/\/t\.me\/[^\s]+/i);
+    if (tgLinkMatch) {
+      const cleanLink = tgLinkMatch[0].trim();
+      const logRow = db
+        .prepare('SELECT discord_id FROM tg_access_logs WHERE invite_link = ? AND discord_id IS NOT NULL ORDER BY id DESC LIMIT 1')
+        .get(cleanLink);
+      if (logRow?.discord_id) return logRow.discord_id;
+
+      const invRow = db
+        .prepare('SELECT discord_id FROM tg_invite_links WHERE invite_link = ? AND discord_id IS NOT NULL LIMIT 1')
+        .get(cleanLink);
+      if (invRow?.discord_id) return invRow.discord_id;
+
+      const ordByLink = db
+        .prepare("SELECT discord_id FROM orders WHERE delivery_payload_snapshot LIKE '%' || ? || '%' ORDER BY created_at DESC LIMIT 1")
+        .get(cleanLink);
+      if (ordByLink?.discord_id) return ordByLink.discord_id;
+    }
+
+    if (/^\d{5,15}$/.test(q)) {
+      const tgUserRow = db
+        .prepare('SELECT discord_id FROM tg_access_logs WHERE user_id = ? AND discord_id IS NOT NULL ORDER BY id DESC LIMIT 1')
+        .get(q);
+      if (tgUserRow?.discord_id) return tgUserRow.discord_id;
+    }
+  } catch {
+    // tabelas tg ainda nao criadas
+  }
 
   const normEmail = normalizeIdentifier('EMAIL', q);
   const normDoc = normalizeIdentifier('DOCUMENT', q);
@@ -375,15 +417,16 @@ function buildDossierData(rawQuery) {
     )
     .all(discordId);
 
-  const cartCounts = db
-    .prepare(
-      `SELECT
-         SUM(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
-         SUM(CASE WHEN status IN ('CART', 'PENDING') THEN 1 ELSE 0 END) AS open_carts
-       FROM orders
-       WHERE discord_id = ?`
-    )
-    .get(discordId) || { cancelled: 0, open_carts: 0 };
+  const cartCounts =
+    db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
+           SUM(CASE WHEN status IN ('CART', 'PENDING') THEN 1 ELSE 0 END) AS open_carts
+         FROM orders
+         WHERE discord_id = ?`
+      )
+      .get(discordId) || { cancelled: 0, open_carts: 0 };
 
   const tickets = db
     .prepare('SELECT * FROM tickets WHERE discord_id = ? ORDER BY created_at DESC LIMIT 8')
@@ -393,6 +436,7 @@ function buildDossierData(rawQuery) {
     .prepare('SELECT * FROM med_cases WHERE discord_id = ? ORDER BY created_at DESC LIMIT 10')
     .all(discordId);
 
+  const telegramAccesses = getTelegramAccessesForDiscordId(discordId, 8);
   const risk = evaluateUserRisk({ discordId });
 
   return {
@@ -406,12 +450,13 @@ function buildDossierData(rawQuery) {
     },
     tickets,
     medCases,
+    telegramAccesses,
     risk,
   };
 }
 
 function formatDossierContainer(dossier) {
-  const { discordId, user, identifiers, paidOrders, cartCounts, tickets, medCases, risk } = dossier;
+  const { discordId, user, identifiers, paidOrders, cartCounts, tickets, medCases, telegramAccesses = [], risk } = dossier;
 
   const docs = identifiers.filter((i) => i.type === 'DOCUMENT').map((i) => `\`${i.value}\``);
   const emails = identifiers.filter((i) => i.type === 'EMAIL').map((i) => `\`${i.value}\``);
@@ -476,6 +521,16 @@ function formatDossierContainer(dossier) {
         .join('\n')
     : '`Nenhum ticket registrado.`';
 
+  const tgText = telegramAccesses.length
+    ? telegramAccesses
+        .slice(0, 5)
+        .map(
+          (tg) =>
+            `- **${tg.product_name}** | TG: \`${tg.user_name}\` (\`${tg.user_id}\`)${tg.order_id ? ` | Pedido \`${tg.order_id}\`` : ''} | ${tg.used_at}`
+        )
+        .join('\n')
+    : '';
+
   const medText = medCases.length
     ? medCases
         .map((m) => `- \`${m.med_id}\` | Pedido \`${m.order_id}\` | Protocolo: \`${m.protocol || 'N/A'}\` | ${theme.formatDateBR(m.created_at)}`)
@@ -488,6 +543,9 @@ function formatDossierContainer(dossier) {
     `**Compras Aprovadas (ultimas 6):**\n${ordersText}`,
     `**Historico de Tickets (ultimos 5):**\n${ticketsText}`,
   ];
+  if (tgText) {
+    sections.push(`**Acessos Resgatados no Telegram (ultimos 5):**\n${tgText}`);
+  }
   if (medText) {
     sections.push(`**Casos de MED Registrados:**\n${medText}`);
   }
