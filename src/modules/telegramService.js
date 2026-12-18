@@ -1,5 +1,5 @@
 const sharp = require('sharp');
-const { getDb } = require('../database/db');
+const { getDb, getSetting } = require('../database/db');
 const emojis = require('../ui/emojis');
 const { logEvent } = require('./auditService');
 const { ensureLogChannel } = require('../utils/logChannelManager');
@@ -11,6 +11,7 @@ const DISCORD_WEBHOOK_URL = String(process.env.DISCORD_WEBHOOK_URL || '').trim()
 const LINK_EM_MENSAGEM_SEPARADA = true;
 
 let discordClientRef = null;
+let botIdentity = null;
 let schemaReady = false;
 let pollingActive = false;
 let pollAbortController = null;
@@ -116,6 +117,9 @@ function ensureTelegramSchema() {
   if (!varCols.includes('telegram_group_id')) {
     db.exec('ALTER TABLE product_variations ADD COLUMN telegram_group_id TEXT');
   }
+  if (!varCols.includes('delivery_mode')) {
+    db.exec('ALTER TABLE product_variations ADD COLUMN delivery_mode TEXT');
+  }
 
   schemaReady = true;
 }
@@ -127,6 +131,31 @@ function isAdmin(userId) {
   ensureTelegramSchema();
   const row = getDb().prepare('SELECT id FROM tg_admins WHERE id = ?').get(numId);
   return Boolean(row);
+}
+
+function listTelegramAdmins() {
+  ensureTelegramSchema();
+  const rows = getDb().prepare('SELECT id FROM tg_admins ORDER BY id ASC').all();
+  return {
+    masterId: MASTER_ADMIN,
+    extraIds: rows.map((r) => Number(r.id)).filter((id) => id !== MASTER_ADMIN),
+  };
+}
+
+function addTelegramAdmin(rawId) {
+  const id = Number(String(rawId || '').trim());
+  if (!Number.isInteger(id) || id <= 0) throw new Error('ID do Telegram inválido. Envie apenas números.');
+  ensureTelegramSchema();
+  getDb().prepare('INSERT OR IGNORE INTO tg_admins (id) VALUES (?)').run(id);
+  return id;
+}
+
+function removeTelegramAdmin(rawId) {
+  const id = Number(String(rawId || '').trim());
+  if (!Number.isInteger(id)) throw new Error('ID inválido.');
+  if (id === MASTER_ADMIN) throw new Error('O Admin Master não pode ser removido.');
+  ensureTelegramSchema();
+  return getDb().prepare('DELETE FROM tg_admins WHERE id = ?').run(id).changes > 0;
 }
 
 function upsertTelegramGroup(groupId, title) {
@@ -147,11 +176,45 @@ function listTelegramGroups() {
   return getDb().prepare('SELECT * FROM tg_groups ORDER BY name ASC').all();
 }
 
+function getTelegramGroupByKeyOrId(keyOrGroupId) {
+  ensureTelegramSchema();
+  const q = String(keyOrGroupId || '').trim();
+  if (!q) return null;
+  return getDb().prepare('SELECT * FROM tg_groups WHERE id = ? OR group_id = ? LIMIT 1').get(q, q);
+}
+
+function renameTelegramGroup(keyOrGroupId, newName) {
+  ensureTelegramSchema();
+  const clean = String(newName || '').trim();
+  if (!clean) throw new Error('Informe um nome válido.');
+  const grp = getTelegramGroupByKeyOrId(keyOrGroupId);
+  if (!grp) throw new Error('Grupo não encontrado.');
+  getDb().prepare("UPDATE tg_groups SET name = ?, updated_at = datetime('now') WHERE id = ?").run(clean, grp.id);
+  return { ...grp, name: clean };
+}
+
+function deleteTelegramGroup(keyOrGroupId) {
+  ensureTelegramSchema();
+  const grp = getTelegramGroupByKeyOrId(keyOrGroupId);
+  if (!grp) return false;
+  getDb().prepare('UPDATE product_variations SET telegram_group_id = NULL WHERE telegram_group_id = ?').run(grp.group_id);
+  return getDb().prepare('DELETE FROM tg_groups WHERE id = ?').run(grp.id).changes > 0;
+}
+
 function linkVariationToGroup(variationId, groupId) {
   ensureTelegramSchema();
   const db = getDb();
   const cleanGroup = groupId ? String(groupId).trim() : null;
-  db.prepare('UPDATE product_variations SET telegram_group_id = ? WHERE id = ?').run(cleanGroup, Number(variationId));
+  if (cleanGroup) {
+    db.prepare("UPDATE product_variations SET telegram_group_id = ?, delivery_mode = 'TELEGRAM_AUTO' WHERE id = ?").run(
+      cleanGroup,
+      Number(variationId)
+    );
+  } else {
+    db.prepare("UPDATE product_variations SET telegram_group_id = NULL, delivery_mode = CASE WHEN delivery_mode = 'TELEGRAM_AUTO' THEN stock_type ELSE delivery_mode END WHERE id = ?").run(
+      Number(variationId)
+    );
+  }
   return db.prepare('SELECT * FROM product_variations WHERE id = ?').get(Number(variationId));
 }
 
@@ -176,11 +239,68 @@ function getAccessLogByInviteLink(link) {
     .get(String(link || '').trim());
 }
 
+function findAccessLogByQuery(rawQuery) {
+  ensureTelegramSchema();
+  const db = getDb();
+  const text = String(rawQuery || '').trim();
+  if (!text) return null;
+
+  const linkMatch = text.match(/https?:\/\/t\.me\/[^\s]+/i);
+  if (linkMatch) {
+    const byLink = getAccessLogByInviteLink(linkMatch[0]);
+    if (byLink) return byLink;
+  }
+
+  const cleanOrder = text.replace(/^#/, '').trim();
+  const byOrder = db
+    .prepare('SELECT * FROM tg_access_logs WHERE order_id = ? COLLATE NOCASE ORDER BY id DESC LIMIT 1')
+    .get(cleanOrder);
+  if (byOrder) return byOrder;
+
+  if (/^\d{5,20}$/.test(cleanOrder)) {
+    const byUser = db
+      .prepare('SELECT * FROM tg_access_logs WHERE user_id = ? OR discord_id = ? ORDER BY id DESC LIMIT 1')
+      .get(cleanOrder, cleanOrder);
+    if (byUser) return byUser;
+  }
+
+  return null;
+}
+
+function getRecentAccessLogs(limit = 10) {
+  ensureTelegramSchema();
+  return getDb().prepare('SELECT * FROM tg_access_logs ORDER BY id DESC LIMIT ?').all(Number(limit || 10));
+}
+
 function getInviteLinksByOrderId(orderId) {
   ensureTelegramSchema();
   return getDb()
     .prepare('SELECT * FROM tg_invite_links WHERE order_id = ? ORDER BY id DESC')
     .all(String(orderId || '').trim());
+}
+
+function getTelegramStats() {
+  ensureTelegramSchema();
+  const db = getDb();
+  const groupsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM tg_groups').get()?.cnt || 0);
+  const linkedVarsCount = Number(
+    db.prepare('SELECT COUNT(*) AS cnt FROM product_variations WHERE is_active = 1 AND telegram_group_id IS NOT NULL').get()?.cnt || 0
+  );
+  const linksGenerated = Number(db.prepare('SELECT COUNT(*) AS cnt FROM tg_invite_links').get()?.cnt || 0);
+  const accessesLogged = Number(db.prepare('SELECT COUNT(*) AS cnt FROM tg_access_logs').get()?.cnt || 0);
+  const admins = listTelegramAdmins();
+
+  return {
+    configured: Boolean(TELEGRAM_TOKEN),
+    online: pollingActive && Boolean(botIdentity),
+    botUsername: botIdentity?.username ? `@${botIdentity.username}` : 'Desconectado',
+    groupsCount,
+    linkedVarsCount,
+    linksGenerated,
+    accessesLogged,
+    adminsCount: 1 + admins.extraIds.length,
+    accessChannelId: String(getSetting('log_telegram_access_channel_id', '') || '').trim(),
+  };
 }
 
 // -------------------- CLIENTE HTTP NATIVO DA API DO TELEGRAM --------------------
@@ -249,7 +369,7 @@ function sendTgMessage(chatId, text, extra = {}) {
   });
 }
 
-// -------------------- CRIAÇÃO DE LINKS (COM ANTI-FLOOD) --------------------
+// -------------------- CRIAÇÃO DE LINKS (INDIVIDUAL E LOTE) --------------------
 
 async function createRawInviteLink(groupId, { name = null, tries = 0 } = {}) {
   const wait = floodUntil - Date.now();
@@ -286,6 +406,57 @@ async function createRawInviteLink(groupId, { name = null, tries = 0 } = {}) {
     }
     return null;
   }
+}
+
+async function generateBatchInviteLinks(groupId, targetCount = 100, { onProgress = null } = {}) {
+  if (!TELEGRAM_TOKEN) throw new Error('TELEGRAM_BOT_TOKEN não configurado.');
+  const qty = Math.max(1, Math.min(100, Number(targetCount || 100)));
+  const WORKERS = Math.min(10, qty);
+  const links = [];
+  let fails = 0;
+  let started = 0;
+  let lastProgress = 0;
+  floodCount = 0;
+  fatalError = null;
+  const t0 = Date.now();
+
+  const worker = async () => {
+    while (started < qty && fails < 15 && !fatalError) {
+      started += 1;
+      const link = await createRawInviteLink(groupId);
+      if (link) {
+        links.push(link);
+        fails = 0;
+        if (typeof onProgress === 'function' && Date.now() - lastProgress > 2000) {
+          lastProgress = Date.now();
+          onProgress(links.length, qty);
+        }
+      } else {
+        started -= 1;
+        fails += 1;
+      }
+    }
+  };
+
+  for (let round = 1; round <= 5 && links.length < qty && !fatalError; round++) {
+    started = links.length;
+    fails = 0;
+    await Promise.all(Array.from({ length: WORKERS }, () => worker()));
+    if (links.length < qty && !fatalError) {
+      await sleep(3000);
+    }
+  }
+
+  const secs = ((Date.now() - t0) / 1000).toFixed(1);
+  console.log(`[TELEGRAM] ${links.length}/${qty} links gerados em ${secs}s (flood: ${floodCount}x)`);
+
+  return {
+    links,
+    requested: qty,
+    secs,
+    floodCount,
+    fatalError,
+  };
 }
 
 async function createOrderInviteLink({
@@ -586,7 +757,7 @@ async function handleStartCommand(msg) {
 
   await sendTgMessage(
     msg.chat.id,
-    '🛠 <b>Painel Estoquista — WW SENSI</b>\n\nIntegrado ao banco do Discord. O que deseja fazer?',
+    '🛠 <b>Painel Estoquista — WW SENSI</b>\n\nIntegrado ao banco do Discord (gerenciável também pelo /painel). O que deseja fazer?',
     {
       parse_mode: 'HTML',
       reply_markup: { inline_keyboard: buttons },
@@ -601,55 +772,20 @@ async function handleBatchGenerate(chatId, product) {
     { parse_mode: 'HTML' }
   );
 
-  const targetCount = 100;
-  const WORKERS = 10;
-  const links = [];
-  let fails = 0;
-  let started = 0;
-  let lastEdit = 0;
-  floodCount = 0;
-  fatalError = null;
-  const t0 = Date.now();
-
-  const worker = async () => {
-    while (started < targetCount && fails < 15 && !fatalError) {
-      started += 1;
-      const link = await createRawInviteLink(product.group_id);
-      if (link) {
-        links.push(link);
-        fails = 0;
-
-        if (Date.now() - lastEdit > 2000) {
-          lastEdit = Date.now();
-          tgApi('editMessageText', {
-            chat_id: chatId,
-            message_id: loadingMsg.message_id,
-            text: `⚡ Gerando links para <b>${escapeHTML(product.name)}</b>...\n<b>${links.length}/${targetCount}</b>`,
-            parse_mode: 'HTML',
-          }).catch(() => {});
-        }
-      } else {
-        started -= 1;
-        fails += 1;
-      }
-    }
-  };
-
-  for (let round = 1; round <= 5 && links.length < targetCount && !fatalError; round++) {
-    started = links.length;
-    fails = 0;
-    await Promise.all(Array.from({ length: WORKERS }, () => worker()));
-    if (links.length < targetCount && !fatalError) {
-      await sleep(3000);
-    }
-  }
-
-  const secs = ((Date.now() - t0) / 1000).toFixed(1);
-  console.log(`[TELEGRAM] ${links.length} links gerados em ${secs}s (flood: ${floodCount}x)`);
+  const res = await generateBatchInviteLinks(product.group_id, 100, {
+    onProgress: (done, total) => {
+      tgApi('editMessageText', {
+        chat_id: chatId,
+        message_id: loadingMsg.message_id,
+        text: `⚡ Gerando links para <b>${escapeHTML(product.name)}</b>...\n<b>${done}/${total}</b>`,
+        parse_mode: 'HTML',
+      }).catch(() => {});
+    },
+  });
 
   tgApi('deleteMessage', { chat_id: chatId, message_id: loadingMsg.message_id }).catch(() => {});
 
-  if (links.length === 0) {
+  if (res.links.length === 0) {
     await sendTgMessage(
       chatId,
       '❌ Não consegui gerar nenhum link.\n\nVerifique se o bot é <b>administrador</b> do grupo com a permissão <b>Convidar usuários via link</b>.',
@@ -659,29 +795,29 @@ async function handleBatchGenerate(chatId, product) {
   }
 
   const incomplete =
-    links.length < targetCount
-      ? `\n⚠️ Lote incompleto: ${links.length} de ${targetCount} links.` +
-        (fatalError
-          ? `\nMotivo: ${escapeHTML(fatalError)}`
+    res.links.length < res.requested
+      ? `\n⚠️ Lote incompleto: ${res.links.length} de ${res.requested} links.` +
+        (res.fatalError
+          ? `\nMotivo: ${escapeHTML(res.fatalError)}`
           : '\nO Telegram não liberou todos. Gere outro lote para completar.')
       : '';
 
-  const linksText = `<pre>${links.join('\n')}</pre>`;
+  const linksText = `<pre>${res.links.join('\n')}</pre>`;
 
   if (linksText.length > 4000) {
     await sendTgMessage(
       chatId,
-      `✅ <b>Lote de ${links.length} Links Concluído (${escapeHTML(product.name)}):</b>${incomplete}`,
+      `✅ <b>Lote de ${res.links.length} Links Concluído (${escapeHTML(product.name)}):</b>${incomplete}`,
       { parse_mode: 'HTML' }
     );
-    for (let i = 0; i < links.length; i += 50) {
-      const chunk = links.slice(i, i + 50).join('\n');
+    for (let i = 0; i < res.links.length; i += 50) {
+      const chunk = res.links.slice(i, i + 50).join('\n');
       await sendTgMessage(chatId, `<pre>${chunk}</pre>`, { parse_mode: 'HTML' });
     }
   } else {
     await sendTgMessage(
       chatId,
-      `✅ <b>Lote de ${links.length} Links Gerado com Sucesso! (${escapeHTML(product.name)})</b>${incomplete}\n<i>Clique no bloco abaixo para copiar todos de uma vez:</i>\n\n${linksText}`,
+      `✅ <b>Lote de ${res.links.length} Links Gerado com Sucesso! (${escapeHTML(product.name)})</b>${incomplete}\n<i>Clique no bloco abaixo para copiar todos de uma vez:</i>\n\n${linksText}`,
       { parse_mode: 'HTML' }
     );
   }
@@ -755,7 +891,7 @@ async function handleCallbackQuery(q) {
 
     await sendTgMessage(
       chatId,
-      '⚡ <b>Vincular Entrega Automática Telegram → Discord</b>\n\nEscolha a variação do produto no Discord para vincular a um grupo do Telegram (gera link único na hora da venda):',
+      '⚡ <b>Vincular Entrega Automática Telegram → Discord</b>\n\nEscolha a variação do produto no Discord para vincular a um grupo do Telegram:',
       { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } }
     );
     return;
@@ -792,7 +928,7 @@ async function handleCallbackQuery(q) {
       return;
     }
 
-    const grp = db.prepare('SELECT * FROM tg_groups WHERE id = ?').get(grpKey);
+    const grp = getTelegramGroupByKeyOrId(grpKey);
     if (!grp) {
       await sendTgMessage(chatId, '❌ Grupo não encontrado.');
       return;
@@ -823,7 +959,7 @@ async function handleCallbackQuery(q) {
 
   if (data.startsWith('editprod_')) {
     const prodId = data.replace('editprod_', '');
-    const product = db.prepare('SELECT * FROM tg_groups WHERE id = ?').get(prodId);
+    const product = getTelegramGroupByKeyOrId(prodId);
     if (!product) {
       await sendTgMessage(chatId, '❌ Grupo não encontrado.');
       return;
@@ -854,7 +990,7 @@ async function handleCallbackQuery(q) {
 
   if (data.startsWith('delprod_')) {
     const prodId = data.replace('delprod_', '');
-    db.prepare('DELETE FROM tg_groups WHERE id = ?').run(prodId);
+    deleteTelegramGroup(prodId);
     await sendTgMessage(
       chatId,
       '✅ Grupo removido com sucesso!\n<i>Obs: se o grupo receber nova mensagem, ele será cadastrado de novo automaticamente.</i>',
@@ -882,7 +1018,7 @@ async function handleCallbackQuery(q) {
 
   if (data.startsWith('gen_')) {
     const prodId = data.replace('gen_', '');
-    const product = db.prepare('SELECT * FROM tg_groups WHERE id = ?').get(prodId);
+    const product = getTelegramGroupByKeyOrId(prodId);
     if (!product) {
       await sendTgMessage(chatId, '❌ Grupo não encontrado.');
       return;
@@ -920,21 +1056,10 @@ async function handlePrivateAdminMessage(msg) {
   if (!st || !isAdmin(userId)) return;
 
   ensureTelegramSchema();
-  const db = getDb();
 
   if (st.step === 'check_log_link') {
     adminState.delete(userId);
-    const linkMatch = text.match(/https?:\/\/t\.me\/[^\s]+/i);
-    let log = null;
-
-    if (linkMatch) {
-      log = getAccessLogByInviteLink(linkMatch[0]);
-    } else {
-      const cleanOrder = text.replace(/^#/, '').trim();
-      log = db
-        .prepare('SELECT * FROM tg_access_logs WHERE order_id = ? COLLATE NOCASE ORDER BY id DESC LIMIT 1')
-        .get(cleanOrder);
-    }
+    const log = findAccessLogByQuery(text);
 
     if (!log) {
       await sendTgMessage(
@@ -968,34 +1093,36 @@ async function handlePrivateAdminMessage(msg) {
 
   if (st.step === 'edit_prod_name_only') {
     adminState.delete(userId);
-    db.prepare("UPDATE tg_groups SET name = ?, updated_at = datetime('now') WHERE id = ?").run(text, st.prodId);
-    await sendTgMessage(msg.chat.id, `✅ Nome alterado para <b>${escapeHTML(text)}</b> com sucesso!`, {
-      parse_mode: 'HTML',
-    });
+    try {
+      renameTelegramGroup(st.prodId, text);
+      await sendTgMessage(msg.chat.id, `✅ Nome alterado para <b>${escapeHTML(text)}</b> com sucesso!`, {
+        parse_mode: 'HTML',
+      });
+    } catch (err) {
+      await sendTgMessage(msg.chat.id, `❌ ${escapeHTML(err.message)}`, { parse_mode: 'HTML' });
+    }
     return;
   }
 
   if (st.step === 'add_admin' && Number(userId) === MASTER_ADMIN) {
     adminState.delete(userId);
-    const newId = Number(text);
-    if (!Number.isInteger(newId)) {
-      await sendTgMessage(msg.chat.id, '❌ ID inválido. Envie apenas números.');
-      return;
+    try {
+      addTelegramAdmin(text);
+      await sendTgMessage(msg.chat.id, '✅ Admin adicionado com sucesso.');
+    } catch (err) {
+      await sendTgMessage(msg.chat.id, `❌ ${err.message}`);
     }
-    db.prepare('INSERT OR IGNORE INTO tg_admins (id) VALUES (?)').run(newId);
-    await sendTgMessage(msg.chat.id, '✅ Admin adicionado com sucesso.');
     return;
   }
 
   if (st.step === 'remove_admin' && Number(userId) === MASTER_ADMIN) {
     adminState.delete(userId);
-    const remId = Number(text);
-    if (!Number.isInteger(remId)) {
-      await sendTgMessage(msg.chat.id, '❌ ID inválido. Envie apenas números.');
-      return;
+    try {
+      removeTelegramAdmin(text);
+      await sendTgMessage(msg.chat.id, '✅ Admin removido com sucesso.');
+    } catch (err) {
+      await sendTgMessage(msg.chat.id, `❌ ${err.message}`);
     }
-    db.prepare('DELETE FROM tg_admins WHERE id = ?').run(remId);
-    await sendTgMessage(msg.chat.id, '✅ Admin removido com sucesso.');
   }
 }
 
@@ -1008,7 +1135,7 @@ function handleMyChatMember(upd) {
   if (newStatus === 'administrator' || newStatus === 'member') {
     upsertTelegramGroup(chat.id, chat.title);
   } else if (newStatus === 'left' || newStatus === 'kicked') {
-    getDb().prepare('DELETE FROM tg_groups WHERE group_id = ?').run(String(chat.id));
+    deleteTelegramGroup(String(chat.id));
   }
 }
 
@@ -1179,6 +1306,7 @@ async function startTelegramBot(discordClient = null) {
 
   try {
     const me = await tgApi('getMe');
+    botIdentity = me;
     console.log(`[TELEGRAM] Conectado como @${me.username} (id ${me.id})`);
 
     const wh = await tgApi('getWebhookInfo').catch(() => null);
@@ -1210,10 +1338,22 @@ module.exports = {
   startTelegramBot,
   stopTelegramBot,
   listTelegramGroups,
+  getTelegramGroupByKeyOrId,
+  renameTelegramGroup,
+  deleteTelegramGroup,
+  listTelegramAdmins,
+  addTelegramAdmin,
+  removeTelegramAdmin,
   linkVariationToGroup,
+  createRawInviteLink,
+  generateBatchInviteLinks,
   createOrderInviteLink,
+  generateAccessLogImage,
   getAccessLogsByOrderId,
   getAccessLogsByDiscordId,
   getAccessLogByInviteLink,
+  findAccessLogByQuery,
+  getRecentAccessLogs,
   getInviteLinksByOrderId,
+  getTelegramStats,
 };
