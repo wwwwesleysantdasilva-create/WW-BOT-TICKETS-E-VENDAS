@@ -55,8 +55,8 @@ const getBrazilDateParts = () => {
 export const createLearningManager = ({
   client,
   askGemini,
-  knowledge,
-  salesKb,
+  getKnowledge = () => "",
+  getSalesKb = () => "",
   staffRoleId,
   dataDir = "./data",
   learningChannelId = "",
@@ -104,6 +104,10 @@ export const createLearningManager = ({
   let store = loadStore();
   let sessions = loadSessions();
 
+  const reloadStore = () => {
+    store = loadStore();
+  };
+
   const saveStore = () => {
     try {
       const tmp = `${filePath}.tmp`;
@@ -127,6 +131,7 @@ export const createLearningManager = ({
   };
 
   const nextId = () => {
+    reloadStore();
     store.seq += 1;
     return `L-${String(store.seq).padStart(4, "0")}`;
   };
@@ -374,7 +379,6 @@ Responda APENAS com JSON válido:
 
       if (cap.lines.length < 3) return { extracted: 0, reason: "Poucas mensagens úteis." };
 
-      // Também registra para a revisão diária consolidada
       if (cap.hasGenReply || cap.hasHumanStaff) {
         const idx = sessions.findIndex((s) => s.threadId === thread.id);
         const entry = {
@@ -391,6 +395,7 @@ Responda APENAS com JSON válido:
         saveSessions();
       }
 
+      reloadStore();
       const transcript = cap.lines.join("\n").slice(0, 6000);
       const existingSummary = store.lessons
         .filter((l) => l.status !== "rejected")
@@ -404,13 +409,15 @@ Responda APENAS com JSON válido:
         .map((l) => `- ${l.title}`)
         .join("\n");
 
+      const currentKb = mode === "sales" ? getSalesKb() : getKnowledge();
+
       const contextText =
         `TIPO DE TÓPICO: ${mode === "sales" ? "Carrinho de Vendas" : "Ticket de Suporte"}\n` +
         `ORIGEM: ${cap.hasHumanStaff ? "Teve intervenção da equipe humana" : "Conduzido pela IA"}\n\n` +
         `LIÇÕES JÁ EXISTENTES (não repetir):\n${existingSummary || "(nenhuma)"}\n\n` +
         `LIÇÕES REJEITADAS ANTERIORMENTE (não sugerir de novo):\n${rejectedSummary || "(nenhuma)"}\n\n` +
         `RESUMO DA BASE ATUAL (não repetir o que já está aqui):\n` +
-        `${(mode === "sales" ? salesKb : knowledge).slice(0, 4500)}\n\n` +
+        `${String(currentKb || "").slice(0, 4500)}\n\n` +
         `TRANSCRIÇÃO DO ATENDIMENTO:\n${transcript}`;
 
       const raw = await askGemini([{ role: "user", text: contextText }], {
@@ -468,6 +475,7 @@ Responda APENAS com JSON válido:
     dailyReviewRunning = true;
 
     try {
+      reloadStore();
       const { dateKey } = getBrazilDateParts();
       const ch = await getLearningChannel();
       if (!ch?.isTextBased?.()) return { reviewed: 0, created: 0, skipped: true };
@@ -582,6 +590,8 @@ Responda APENAS com JSON válido:
   const startDailyScheduler = () => {
     if (dailyTimer) return;
     dailyTimer = setInterval(() => {
+      const cfg = bridge?.getGenSettings?.();
+      if (cfg && (!cfg.enabled || !cfg.dailyReviewEnabled)) return;
       const { dateKey, hour } = getBrazilDateParts();
       if (hour >= DAILY_REVIEW_HOUR_BRT && store.lastDailyReviewDate !== dateKey) {
         runDailySelfReview({ force: false }).catch(() => {});
@@ -620,6 +630,7 @@ Responda APENAS com JSON válido:
       return true;
     }
 
+    reloadStore();
     const [action, lessonId] = id.split(":");
     const lesson = store.lessons.find((l) => l.id === lessonId);
     if (!lesson) {
@@ -690,6 +701,7 @@ Responda APENAS com JSON válido:
     }
 
     if (/^!licoes$/i.test(content)) {
+      reloadStore();
       const approved = store.lessons.filter((l) => l.status === "approved");
       if (!approved.length) {
         await msg.reply({ content: "Nenhuma lição aprovada ainda.", allowedMentions: { parse: [] } });
@@ -705,6 +717,7 @@ Responda APENAS com JSON válido:
 
     const remMatch = content.match(/^!remover\s+(L-\d+)$/i);
     if (remMatch) {
+      reloadStore();
       const targetId = remMatch[1].toUpperCase();
       const idx = store.lessons.findIndex((l) => l.id === targetId);
       if (idx === -1) {
@@ -754,6 +767,7 @@ Responda APENAS com JSON válido:
   };
 
   return {
+    reloadStore,
     getApprovedPromptBlock,
     schedulePassiveLearning,
     analyzeThreadNow,
